@@ -311,8 +311,9 @@ class DevelopTab(QtWidgets.QWidget):
 
     def _build_controls(self):
         self.sections = []
-        self.hist = DTL.Histogram()
+        self.hist = DTL.Histogram(mode=core.load_state().get("scope_mode", "waveform"))
         self.hist.toggled.connect(lambda _: self.request(True))
+        self.hist.modeChanged.connect(lambda m: core.save_state({"scope_mode": m}))
         self.panel.addWidget(self.hist)
         self.panel.addWidget(hbox(hint("Sections:", wrap=False), button("Open all", lambda: self._all(True)),
                                   button("Close all", lambda: self._all(False)), None))
@@ -726,6 +727,13 @@ class DevelopTab(QtWidgets.QWidget):
                                   "two fingers to scroll, Ctrl+wheel to zoom, double-click for 100% / fit, "
                                   "F = fit, 1 = 100%."))
         self.panel.addStretch(1)
+        # a long look or lens name must not make the panel wider than its column (the right
+        # edge, with the scope's white-clip triangle, was cut off): lists size to a few letters
+        # and show the full name when opened
+        for cb in self.panel.parentWidget().findChildren(QtWidgets.QComboBox):
+            cb.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(8)
+            cb.setSizePolicy(QtWidgets.QSizePolicy.Expanding, cb.sizePolicy().verticalPolicy())
         self.sync_controls()
 
     def _all(self, open_):

@@ -783,6 +783,16 @@ def _():
         dv.sync_controls()
         dv.request(True)
         assert wait(lambda: dv.hist.hist is not None), "no histogram"
+        assert dv.hist.wave is not None and dv.hist.wave.shape[0] == 3, "no waveform"
+        from unveil import develop_tools as DTL_
+        for m in DTL_.SCOPE_MODES:                        # every scope draws, and the choice is remembered
+            dv.hist.set_mode(m)
+            dv.hist.grab()
+            assert core.load_state().get("scope_mode") == m
+        inner_w = dv.panel.parentWidget().minimumSizeHint().width()
+        assert inner_w <= 400, f"the right panel needs {inner_w} px, wider than its 380 px column"
+        par = DTL_._wave_rgb(dv.hist.wave, "parade")
+        assert par.shape[1] == dv.hist.wave.shape[2] * 3 + 4 and par.dtype == np.uint8
         # remembered with the photo; a look keeps spots, crop and detail
         dv.flush_settings()
         saved = DS.get(f)

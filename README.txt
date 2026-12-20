@@ -18,6 +18,13 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.7.3
+  - Develop's histogram is now a scope with three views, like darktable's: Histogram
+    (each channel drawn as its own coloured line instead of overlapping filled
+    colours), Waveform (the photo from left to right, brightness going up) and RGB
+    parade (red, green and blue waveforms side by side). Click the names under the
+    scope to switch; Unveil remembers your choice. Waveform is the default.
+
 New in 1.7.2
   - Canon CR3 photos (R6 Mark II) show in colour in the Library and Review: their
     thumbnails come from the camera's own JPEG inside the file (it was falling back

@@ -265,83 +265,193 @@ class CropTool:
         p.drawText(QtCore.QPointF(X0 + 6, Y1 - 6), f"{ow} x {oh}")
 
 
-class Histogram(QtWidgets.QWidget):
-    """The finished photo's red, green and blue histogram (whole photo, after
-    the look). The triangles show clipping: lit when part of the photo is pure
-    black / pure white in a channel; click one to show where on the photo."""
-    toggled = QtCore.Signal(bool)
+SCOPE_MODES = ("histogram", "waveform", "parade")
+SCOPE_LABELS = {"histogram": "Histogram", "waveform": "Waveform", "parade": "RGB parade"}
+# channel colours: additive, so where all three meet it reads white, not a rainbow band
+SCOPE_RGB = ((235, 70, 60), (70, 205, 80), (70, 120, 255))
 
-    def __init__(self, parent=None):
+
+def _wave_rgb(wave, mode):
+    """uint8 RGB picture (levels x columns, brightest level on top) of a waveform:
+    each channel's density in its own colour, added together; for 'parade' the
+    three channels side by side."""
+    w = np.asarray(wave, np.float64)                      # 3 x levels x cols
+    top = max(1e-9, float(np.percentile(w[w > 0], 99.5)) if (w > 0).any() else 1.0)
+    v = np.sqrt(np.clip(w / top, 0, 1))[:, ::-1, :]       # level 0 at the bottom
+    lv, cols = v.shape[1:]
+    if mode == "parade":
+        out = np.zeros((lv, cols * 3 + 4, 3), np.float64)
+        for c in range(3):
+            x0 = c * (cols + 2)
+            out[:, x0:x0 + cols, :] += v[c][..., None] * np.array(SCOPE_RGB[c], np.float64)[None, None, :]
+    else:
+        out = np.zeros((lv, cols, 3), np.float64)
+        for c in range(3):
+            out += v[c][..., None] * np.array(SCOPE_RGB[c], np.float64)[None, None, :]
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+class Histogram(QtWidgets.QWidget):
+    """Scopes of the finished photo (whole photo, after the look), like darktable's:
+    Histogram (each channel as its own coloured line), Waveform (left to right is the
+    photo left to right, height is brightness) and RGB parade (the waveform of each
+    channel side by side). Click the names at the bottom to switch. The triangles
+    show clipping: lit when part of the photo is pure black / pure white in a
+    channel; click one to show where on the photo."""
+    toggled = QtCore.Signal(bool)
+    modeChanged = QtCore.Signal(str)
+
+    def __init__(self, parent=None, mode="waveform"):
         super().__init__(parent)
-        self.setMinimumHeight(86)
-        self.setMaximumHeight(110)
+        self.setMinimumHeight(150)
+        self.setMaximumHeight(190)
         self.hist = None
+        self.wave = None
+        self._wave_img = None
         self.lo = self.hi = 0.0
         self.show_clip = False
-        self.setToolTip("Histogram of the finished photo (after the look). Left triangle: pure black, "
-                        "right: pure white in a channel. Click either triangle to show the clipped "
-                        "parts on the photo (blue = black, red = white).")
+        self.mode = mode if mode in SCOPE_MODES else "waveform"
+        self._label_rects = {}
+        self.setToolTip("Scopes of the finished photo (after the look). Histogram: how much of the photo is "
+                        "at each brightness, per channel. Waveform: the photo from left to right, brightness "
+                        "going up. RGB parade: the waveform of red, green and blue side by side. Click the "
+                        "names at the bottom to switch.\nLeft triangle: pure black, right: pure white in a "
+                        "channel. Click either triangle to show the clipped parts on the photo (blue = black, "
+                        "red = white).")
 
-    def set_data(self, hist, lo, hi):
-        self.hist, self.lo, self.hi = hist, lo, hi
+    def set_data(self, hist, lo, hi, wave=None):
+        self.hist, self.lo, self.hi, self.wave = hist, lo, hi, wave
+        self._wave_img = None
         self.update()
 
+    def set_mode(self, mode):
+        if mode in SCOPE_MODES and mode != self.mode:
+            self.mode = mode
+            self._wave_img = None
+            self.modeChanged.emit(mode)
+            self.update()
+
     def mousePressEvent(self, e):
-        if e.position().x() < 24 or e.position().x() > self.width() - 24:
+        pos = e.position()
+        for m, rect in self._label_rects.items():
+            if rect.contains(pos):
+                self.set_mode(m)
+                return
+        if pos.y() < 24 and (pos.x() < 24 or pos.x() > self.width() - 24):
             self.show_clip = not self.show_clip
             self.toggled.emit(self.show_clip)
             self.update()
 
+    def _grid(self, p, r, vertical):
+        p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 22), 1))
+        for k in (1, 2, 3):
+            if vertical:
+                x = r.left() + r.width() * k / 4
+                p.drawLine(QtCore.QPointF(x, r.top()), QtCore.QPointF(x, r.bottom()))
+            else:
+                y = r.top() + r.height() * k / 4
+                p.drawLine(QtCore.QPointF(r.left(), y), QtCore.QPointF(r.right(), y))
+
+    def _draw_histogram(self, p, r):
+        self._grid(p, r, vertical=True)
+        h = np.asarray(self.hist, np.float64)
+        top = max(1e-9, float(np.percentile(h[:, 2:-2], 99.7)) * 1.1)
+        n = h.shape[1]
+        for c in (2, 1, 0):
+            col = QtGui.QColor(*SCOPE_RGB[c])
+            line = QtGui.QPainterPath()
+            for i in range(n):
+                x = r.left() + r.width() * i / (n - 1)
+                y = r.bottom() - r.height() * min(1.0, h[c, i] / top)
+                line.moveTo(x, y) if i == 0 else line.lineTo(x, y)
+            fill = QtGui.QPainterPath(line)
+            fill.lineTo(r.right(), r.bottom())
+            fill.lineTo(r.left(), r.bottom())
+            fill.closeSubpath()
+            col.setAlpha(34)
+            p.fillPath(fill, col)
+            col.setAlpha(235)
+            p.setPen(QtGui.QPen(col, 1.6))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(line)
+
+    def _draw_wave(self, p, r):
+        if self._wave_img is None:
+            rgb = np.ascontiguousarray(_wave_rgb(self.wave, self.mode))
+            hh, ww = rgb.shape[:2]
+            self._wave_img = QtGui.QImage(rgb.data, ww, hh, 3 * ww, QtGui.QImage.Format_RGB888).copy()
+        p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, True)
+        p.setCompositionMode(QtGui.QPainter.CompositionMode_Plus)
+        p.drawImage(r, self._wave_img)
+        p.setCompositionMode(QtGui.QPainter.CompositionMode_SourceOver)
+        self._grid(p, r, vertical=False)
+
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
-        r = self.rect().adjusted(1, 1, -1, -1)
-        p.fillRect(r, QtGui.QColor("#15161a"))
-        if self.hist is not None:
-            h = np.asarray(self.hist, np.float64)
-            top = max(1e-9, float(np.percentile(h[:, 2:-2], 99.7)) * 1.1)
-            p.setCompositionMode(QtGui.QPainter.CompositionMode_Plus)
-            for c, col in enumerate(((200, 60, 60), (60, 190, 60), (70, 110, 230))):
-                path = QtGui.QPainterPath(QtCore.QPointF(r.left(), r.bottom()))
-                n = h.shape[1]
-                for i in range(n):
-                    x = r.left() + r.width() * i / (n - 1)
-                    y = r.bottom() - r.height() * min(1.0, h[c, i] / top)
-                    path.lineTo(x, y)
-                path.lineTo(r.right(), r.bottom())
-                path.closeSubpath()
-                p.fillPath(path, QtGui.QColor(*col, 200))
-            p.setCompositionMode(QtGui.QPainter.CompositionMode_SourceOver)
+        full = self.rect().adjusted(1, 1, -1, -1)
+        p.fillRect(full, QtGui.QColor("#15161a"))
+        fm = p.fontMetrics()
+        lab_h = fm.height() + 2
+        r = QtCore.QRectF(full.left() + 2, full.top() + 6, full.width() - 4, full.height() - 8 - lab_h)
+        if self.mode == "histogram" and self.hist is not None:
+            self._draw_histogram(p, r)
+        elif self.mode != "histogram" and self.wave is not None:
+            self._draw_wave(p, r)
+        # mode names along the bottom
+        self._label_rects = {}
+        x = full.left() + 6
+        y = full.bottom() - 3
+        for m in SCOPE_MODES:
+            txt = SCOPE_LABELS[m]
+            wtxt = fm.horizontalAdvance(txt)
+            on = m == self.mode
+            p.setPen(QtGui.QColor(COLORS.get("accent", "#4da3ff") if on else "#7d8290"))
+            p.drawText(QtCore.QPointF(x, y), txt)
+            self._label_rects[m] = QtCore.QRectF(x - 3, y - fm.ascent() - 2, wtxt + 6, fm.height() + 4)
+            x += wtxt + 14
         for left, val in ((True, self.lo), (False, self.hi)):
             lit = val > 0.0005
             col = QtGui.QColor("#ffffff" if lit else "#555a66")
             if self.show_clip:
                 col = QtGui.QColor(COLORS.get("accent", "#4da3ff"))
-            x = r.left() + 4 if left else r.right() - 4
+            x = full.left() + 4 if left else full.right() - 4
             d = 1 if left else -1
-            tri = QtGui.QPolygonF([QtCore.QPointF(x, r.top() + 4), QtCore.QPointF(x + d * 12, r.top() + 4),
-                                   QtCore.QPointF(x, r.top() + 16)])
+            tri = QtGui.QPolygonF([QtCore.QPointF(x, full.top() + 4), QtCore.QPointF(x + d * 12, full.top() + 4),
+                                   QtCore.QPointF(x, full.top() + 16)])
             p.setPen(Qt.NoPen)
             p.setBrush(col)
             p.drawPolygon(tri)
             if lit:
                 p.setPen(QtGui.QColor("#cfd3dc"))
                 txt = f"{val * 100:.1f}%"
-                fm = p.fontMetrics()
                 tx = x + 16 if left else x - 16 - fm.horizontalAdvance(txt)
-                p.drawText(QtCore.QPointF(tx, r.top() + 15), txt)
+                p.drawText(QtCore.QPointF(tx, full.top() + 15), txt)
         p.end()
 
 
-def histogram(img, bins=128):
-    """(3 x bins counts, share pure black, share pure white) of a float RGB image."""
+def histogram(img, bins=128, cols=256, levels=96):
+    """(3 x bins counts, share pure black, share pure white, 3 x levels x cols waveform
+    counts) of a float RGB image. The waveform: for each column band of the photo,
+    how many pixels of each channel sit at each brightness."""
+    img = np.asarray(img)
     a = np.clip(img.reshape(-1, 3), 0, 1)
     idx = np.minimum((a * bins).astype(np.int32), bins - 1)
     h = np.stack([np.bincount(idx[:, c], minlength=bins) for c in range(3)]).astype(np.float64)
     h /= max(1, a.shape[0])
     lo = float((a <= 0.002).any(1).mean())
     hi = float((a >= 0.998).any(1).mean())
-    return h, lo, hi
+    wave = None
+    if img.ndim == 3 and img.shape[0] > 0 and img.shape[1] > 0:
+        hh, ww = img.shape[:2]
+        cols = max(1, min(cols, ww))
+        col_of = np.minimum((np.arange(ww) * cols) // ww, cols - 1).astype(np.int32)
+        colidx = np.broadcast_to(col_of[None, :], (hh, ww)).reshape(-1)
+        lev = np.minimum((a * levels).astype(np.int32), levels - 1)
+        wave = np.stack([np.bincount(lev[:, c] * cols + colidx, minlength=levels * cols).reshape(levels, cols)
+                         for c in range(3)]).astype(np.float32)
+        wave /= max(1.0, hh * ww / cols)                  # share of a column's pixels
+    return h, lo, hi, wave
 
 
 class MaskTool:
