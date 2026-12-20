@@ -133,6 +133,7 @@ def spots_in_result(p, W, H_, dust=(), focal35=None):
 
 class DevelopTab(QtWidgets.QWidget):
     status = QtCore.Signal(str)
+    notice = QtCore.Signal(str, str, float, bool)   # long work finished: title, text, seconds, warning
 
     def __init__(self, main):
         super().__init__()
@@ -1723,6 +1724,13 @@ class DevelopTab(QtWidgets.QWidget):
         else:
             self.status.emit(f"Saved {Path(f).name} ({secs:.0f} s) in {Path(f).parent}" + (f" - {note}" if note else ""))
         core.alog(f"Develop: video {f}: {note or 'saved'} in {secs:.1f}s")
+        if note == "stopped":
+            self.notice.emit("Video export stopped", "Nothing was saved.", secs, True)
+        elif note.startswith("failed"):
+            self.notice.emit("Video export failed", f"{Path(f).name}: {note}", secs, True)
+        else:
+            self.notice.emit("Video export finished", f"Saved {Path(f).name}" + (f" - {note}" if note else ""),
+                             secs, False)
 
     def send_to_gimp(self):
         """Save this photo with its look as a 16-bit TIFF in <output>/GIMP and open it in GIMP."""

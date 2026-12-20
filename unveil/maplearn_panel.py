@@ -64,6 +64,10 @@ class MapLearnSection(Section):
                                "read, never changed.")
         self.stop_btn = button("Stop", lambda: self.stop.set())
         self.stop_btn.setEnabled(False)
+        self.dark_btn = button("Start a map from dark frames...", self.start_darks,
+                               "For a camera the map doesn't have yet (or to add to one): pick a folder of "
+                               "RAW dark frames shot with the body or lens cap on, long-exposure noise "
+                               "reduction off, several frames at each ISO and shutter speed.")
         self.check_btn = button("Check map again", self.start_check,
                                 "Work out the suggested changes again from what has been learned "
                                 "(after an Undo, for example).")
@@ -74,7 +78,7 @@ class MapLearnSection(Section):
         bw = QtWidgets.QWidget()
         bl = QtWidgets.QHBoxLayout(bw)
         bl.setContentsMargins(0, 0, 0, 0)
-        for b in (self.scan_btn, self.stop_btn, self.check_btn):
+        for b in (self.scan_btn, self.dark_btn, self.stop_btn, self.check_btn):
             bl.addWidget(b)
         bl.addWidget(self.bar, 1)
         self.row(bw)
@@ -100,7 +104,7 @@ class MapLearnSection(Section):
         al.addStretch(1)
         self.row(aw)
         self.row(hint(
-            "Each photo is read once, so later runs only look at new photos. A spot is only suggested if it "
+            "RAW photos and camera JPEGs are both used (each has its own list). Each photo is read once, so later runs only look at new photos. A spot is only suggested if it "
             "keeps coming back across several shooting sessions, and the suggestion is first checked on photos "
             "it didn't learn from. Updates only add to the map. Best extra material: 5-10 lens-cap shots at "
             "ISO 1600-6400 (1/60 s and 2 s) with the camera warm. Photos already cleaned keep their result "
@@ -121,10 +125,16 @@ class MapLearnSection(Section):
         mp = map_path()
         try:
             import ir_hotpixel_fix as H
-            maps, _ = H.load_map(mp)
-            parts = [f"{k}: {int(v.sum())}" for k, v in maps.items() if k.startswith("raw_")]
+            maps, meta = H.load_map(mp)
+            names = {"raw_4352x2868": "Nikon D90"}
+            names.update({k[len("camera_"):]: v for k, v in meta.items() if k.startswith("camera_")})
+            parts = []
+            for k in sorted(m for m in maps if m.startswith("raw_") and not m.endswith(H.INTERMITTENT)):
+                it = maps.get(k + H.INTERMITTENT)
+                parts.append(f"{names.get(k, k)}: {int(maps[k].sum())} always-hot"
+                             + (f", {int(it.sum())} sometimes-hot" if it is not None else ""))
             nb = len(ML.backups(store_dir() / "backups", mp.stem))
-            self.map_lbl.setText(f"{mp}  ({'; '.join(parts) or 'no RAW lists'})" +
+            self.map_lbl.setText(f"{mp}  ({'; '.join(parts) or 'no RAW cameras yet'})" +
                                  (f"  -  {nb} backup{'s' if nb != 1 else ''}" if nb else ""))
             self.undo_btn.setEnabled(nb > 0 and not self.running)
         except Exception as e:
@@ -152,16 +162,20 @@ class MapLearnSection(Section):
     def _busy(self, what):
         self.running = what
         on = what is not None
-        for b in (self.scan_btn, self.check_btn, self.forget_btn):
+        for b in (self.scan_btn, self.dark_btn, self.check_btn, self.forget_btn):
             b.setEnabled(not on)
-        self.stop_btn.setEnabled(what == "scan")
+        self.stop_btn.setEnabled(what in ("scan", "darks"))
         if on:
             self.apply_btn.setEnabled(False)
             self.undo_btn.setEnabled(False)
-        self.bar.setVisible(what == "scan")
+        self.bar.setVisible(what in ("scan", "darks"))
 
     def busy_tasks(self):
-        return [("Learning hot pixels from photos", False)] if self.running == "scan" else []
+        if self.running == "scan":
+            return [("Learning hot pixels from photos", False)]
+        if self.running == "darks":
+            return [("Reading dark frames for the hot-pixel map", False)]
+        return []
 
     # ------------------------------------------------------------ work
     def start_scan(self, *_):
@@ -186,6 +200,35 @@ class MapLearnSection(Section):
                 self._check(st)
             except Exception as e:
                 core.alog(f"Map training failed: {e}", "error", exc=True)
+                self.bridge.message.emit("failed", str(e))
+        threading.Thread(target=work, daemon=True).start()
+
+    def start_darks(self, *_, folder=None):
+        start = core.load_state().get("maplearn_darks") or (self._folders()[0] if self._folders() else "")
+        d = folder or QtWidgets.QFileDialog.getExistingDirectory(self, "Folder with dark frames (RAW)", start)
+        if not d:
+            return
+        core.save_state({"maplearn_darks": d})
+        self.stop.clear()
+        self.proposal = None
+        self._scan_t0 = time.time()
+        self._busy("darks")
+        self.report.setPlainText(f"Reading dark frames in {d}...")
+        core.alog(f"Map training: dark frames in {d}")
+
+        def work():
+            import ir_hotpixel_fix as H
+            import ir_maplearn as ML
+            try:
+                mp = map_path()
+                maps = H.load_map(mp)[0] if mp.is_file() else {}
+                pr = ML.darks_proposal([d], maps, stop=self.stop,
+                                       progress=lambda i, n, name: self.bridge.message.emit("progress", (i, n, name)))
+                self._scan_note = ""
+                self._last_read = ""
+                self.bridge.message.emit("proposal", pr)
+            except Exception as e:
+                core.alog(f"Dark-frame map failed: {e}", "error", exc=True)
                 self.bridge.message.emit("failed", str(e))
         threading.Thread(target=work, daemon=True).start()
 
@@ -242,7 +285,8 @@ class MapLearnSection(Section):
                             " photosites. Open Settings > Hot-pixel map training to apply it.")
                 else:
                     text = "No changes needed: the map already covers what the photos show."
-                self.notice.emit("Hot-pixel map training finished",
+                self.notice.emit("Dark frames read" if v.get("note") == "from dark frames"
+                                 else "Hot-pixel map training finished",
                                  (getattr(self, "_last_read", "") + "\n" + text).strip(), time.time() - t0, False)
         elif kind == "failed":
             t0, self._scan_t0 = getattr(self, "_scan_t0", None), None

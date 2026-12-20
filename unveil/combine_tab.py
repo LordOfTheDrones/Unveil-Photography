@@ -156,6 +156,10 @@ class CombineTab(QtWidgets.QWidget):
         self.burst_sharpen = QtWidgets.QCheckBox("Sharpen the larger sizes a little")
         self.burst_sharpen.setChecked(st.get("burst_sharpen", True))
         s.row(self.burst_sharpen)
+        self.burst_split = QtWidgets.QCheckBox("Shots of different scenes: merge each scene into its own photo")
+        self.burst_split.setToolTip("Off: only the shots that match the sharpest one are merged, the rest left out.")
+        self.burst_split.setChecked(st.get("burst_split", True))
+        s.row(self.burst_split)
         self.burst_btn = accent(button("Merge and save...", self.run_burst))
         self.burst_stop = button("Stop", self._burst_cancel)
         self.burst_stop.setEnabled(False)
@@ -444,6 +448,7 @@ class CombineTab(QtWidgets.QWidget):
             raw_wb = "as-shot"
         noise = self.burst_noise.currentText()
         motion, sharpen = self.burst_motion.isChecked(), self.burst_sharpen.isChecked()
+        split = self.burst_split.isChecked()
         self.status.emit(f"Merging {len(files)} shots...")
 
         def prog(f):
@@ -452,9 +457,24 @@ class CombineTab(QtWidgets.QWidget):
         def work():
             t0 = time.time()
             try:
-                img, notes = CB.burst_run(files, mp, size, noise, raw_wb, sharpen, motion, progress=prog,
-                                          stop=lambda: self._stop_burst)
-                C.save_result(out, img, files[0])
+                if split:
+                    results = CB.burst_scenes(files, mp, size, noise, raw_wb, sharpen, motion, progress=prog,
+                                              stop=lambda: self._stop_burst)
+                else:
+                    img, notes = CB.burst_run(files, mp, size, noise, raw_wb, sharpen, motion, progress=prog,
+                                              stop=lambda: self._stop_burst)
+                    results = [(img, notes, files)]
+                saved = []
+                for i, (img, notes, used) in enumerate(results):
+                    o = Path(out) if i == 0 else Path(out).with_name(f"{Path(out).stem}_scene{i + 1}{Path(out).suffix}")
+                    if any(o.resolve() == Path(p).resolve() for p in files):
+                        continue                                  # never over an original
+                    C.save_result(str(o), img, used[0])
+                    saved.append(str(o))
+                img, notes = results[0][0], list(results[0][1])
+                if len(results) > 1:
+                    notes.append(f"{len(results)} scenes found: also saved " +
+                                 ", ".join(Path(o).name for o in saved[1:]))
                 self.bridge.message.emit("burst_done", (img, notes, out, time.time() - t0))
             except Exception as e:
                 if str(e) != "stopped":
@@ -480,7 +500,7 @@ class CombineTab(QtWidgets.QWidget):
         if hasattr(self, "burst_list"):
             st.update(burst=self._burst_files(), burst_size=self.burst_size.currentText(),
                       burst_noise=self.burst_noise.currentText(), burst_motion=self.burst_motion.isChecked(),
-                      burst_sharpen=self.burst_sharpen.isChecked())
+                      burst_sharpen=self.burst_sharpen.isChecked(), burst_split=self.burst_split.isChecked())
         for key, m in getattr(self, "multi", {}).items():
             st[f"{key}_files"] = self._multi_files(key)
             st[f"{key}_opt"] = m["opt"].isChecked()

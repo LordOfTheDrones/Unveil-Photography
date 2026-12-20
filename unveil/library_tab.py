@@ -35,6 +35,7 @@ SHOW = ("All photos", "Not tagged", "Not cleaned yet", "Cleaned", "Flagged as bl
 
 class LibraryTab(QtWidgets.QWidget):
     status = QtCore.Signal(str)
+    notice = QtCore.Signal(str, str, float, bool)   # long work finished: title, text, seconds, warning
     openInDevelop = QtCore.Signal(str)
     sendToGimp = QtCore.Signal(list)
 
@@ -79,6 +80,10 @@ class LibraryTab(QtWidgets.QWidget):
         top.addWidget(QtWidgets.QLabel("Library"))
         top.addWidget(self.root_edit, 1)
         top.addWidget(button("Browse...", self._browse_root))
+        top.addWidget(button("Refresh", self._refresh_now, "Read the folders and photos again from disk (Ctrl+R)"))
+        sc = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+R"), self)
+        sc.setContext(Qt.WidgetWithChildrenShortcut)
+        sc.activated.connect(self._refresh_now)
         top.addWidget(accent(button("Import from card...", self.import_dialog,
                                     "Copy new photos from a memory card into your photo folder")))
         lay.addLayout(top)
@@ -264,6 +269,13 @@ class LibraryTab(QtWidgets.QWidget):
     def _set_root_from_edit(self):
         if Path(self.root_edit.text()).is_dir():
             self.set_root(self.root_edit.text())
+
+    def _refresh_now(self):
+        """Folders and the open folder's photos read again from disk."""
+        self.refresh_folders()
+        if self.folder:
+            self.load_folder()
+        self.status.emit("Library read again from disk.")
 
     def set_root(self, root):
         self.root_edit.setText(str(root))
@@ -703,6 +715,8 @@ class LibraryTab(QtWidgets.QWidget):
             err, done = payload if isinstance(payload, tuple) else (payload, [])
             self._after_import(sorted({Path(p).parent for p in done}))
             self.status.emit(f"Import stopped: {err}" + (f" ({len(done)} photos were copied first)" if done else ""))
+            self.notice.emit("Card import stopped", f"{err}" + (f" ({len(done)} photos were copied first)" if done else ""),
+                             time.time() - getattr(self, "_import_t0", time.time()), True)
 
     # ================================================================ tags, ratings, labels
     def _update_items(self, entries):
@@ -1022,6 +1036,7 @@ class LibraryTab(QtWidgets.QWidget):
         self.batch_btn.setEnabled(False)
         self.batch_stop_btn.setEnabled(True)
         self._batch_out = o["out_dir"]
+        self._batch_t0 = time.time()
         core.alog(f"Batch develop: {len(todo)} photos -> {o['out_dir']} ({o['mode']}, {o['fmt']})")
         n = len(todo)
 
@@ -1048,6 +1063,9 @@ class LibraryTab(QtWidgets.QWidget):
         self.batch_lbl.setText(text + f" Saved in {getattr(self, '_batch_out', '')}")
         self.status.emit(text)
         core.alog(f"Batch develop: {text}")
+        self.notice.emit("Develop selected stopped" if stopped else "Develop selected finished",
+                         text + f"\nSaved in {getattr(self, '_batch_out', '')}",
+                         time.time() - getattr(self, "_batch_t0", time.time()), bool(stopped or failed))
         if done:
             self.load_folder()                    # show the new 'edited' marks
 
@@ -1144,6 +1162,7 @@ class LibraryTab(QtWidgets.QWidget):
             return
         self.import_stop.clear()
         self.importing = len(todo)
+        self._import_t0 = time.time()
 
         def work():
             done = []
@@ -1162,6 +1181,7 @@ class LibraryTab(QtWidgets.QWidget):
         if tag:
             LB.tags().set(done, tag)
         msg = f"Imported {len(done)} photo{'s' if len(done) != 1 else ''} ({ndup} already there skipped)."
+        self.notice.emit("Card import finished", msg, time.time() - getattr(self, "_import_t0", time.time()), False)
         if queue_it and done:
             clean = self.main.clean
             s = clean.settings()

@@ -18,6 +18,23 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.7
+  - Hot-pixel map for another camera: Settings > Hot-pixel map training > "Start a
+    map from dark frames...". Pick a folder of RAW dark frames (body or lens cap on,
+    long-exposure noise reduction off, about 5 frames at each ISO and shutter speed).
+    Spots hot in most frames become "always hot"; spots that only show up in some
+    settings (long exposures, high ISO) become "sometimes hot". Frames with light in
+    them are left out. Every camera lives in the same map file (each by its sensor
+    size), so cleaning picks the right one by itself. "Learn from new photos" then
+    keeps that camera's map up to date like the D90's.
+  - Map training also learns from camera JPEGs (their own list, separate from RAW).
+  - Night burst: shots at different ISO or shutter speeds (auto ISO) now count by how
+    noisy they are, the cleanest shot is the reference, and clipped highlights of a
+    brighter shot are left out. With "merge each scene into its own photo" on,
+    shots of different scenes become separate photos (name_scene2, ...).
+  - Library: Refresh button (Ctrl+R) reads the folders and photos again.
+  - Notifications also for Develop selected, card import and video export.
+
 New in 1.6.5
   - Desktop notifications when long work finishes: cleaning (one set or the queue,
     with the blur-check result if it ran), Review's blur check, and hot-pixel map

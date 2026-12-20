@@ -1790,11 +1790,18 @@ def _():
         if progress:
             progress(0.5)
         return (scene(300, 200, 3).astype(np.uint16) * 257), ["Merged 3 of 3 shots"]
+
+    def fake_scenes(paths, *a, **k):
+        img, notes = fake_run(paths, *a, **k)
+        return [(img, notes, list(paths)[:2]), (img, ["other scene"], list(paths)[2:])]
     w = MainWindow()
     real_save, real_run, real_raw = QtWidgets.QFileDialog.getSaveFileName, CBm.burst_run, Hm.is_raw
+    real_scenes = CBm.burst_scenes
     try:
         cb = w.combine
         CBm.burst_run = fake_run
+        CBm.burst_scenes = fake_scenes
+        cb.burst_split.setChecked(True)
         Hm.is_raw = lambda p: True
         QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (str(out), ""))
         cb.burst_list.clear()
@@ -1808,12 +1815,13 @@ def _():
             app.processEvents()
             time.sleep(0.02)
         assert out.is_file(), cb.burst_notes.text()
+        assert (d / "burst_out_scene2.tif").is_file() and "2 scenes found" in cb.burst_notes.text()
         assert seen["size"] == 2.0 and seen["noise"] == "High quality (slower)" and len(seen["paths"]) == 3, seen
         st = core.load_state().get("combine", {})
         assert st.get("burst_size", "").startswith("2 x") and len(st.get("burst", [])) == 3, st
     finally:
         QtWidgets.QFileDialog.getSaveFileName = real_save
-        CBm.burst_run, Hm.is_raw = real_run, real_raw
+        CBm.burst_run, Hm.is_raw, CBm.burst_scenes = real_run, real_raw, real_scenes
         w.combine.burst_list.clear()
         w.combine._remember()
         w.server.close()
@@ -2150,6 +2158,94 @@ def _():
     return f"{found}/30 recurring photosites found, 0 false; random-only and 2-session stores offer nothing"
 
 
+@check("map training: camera JPEGs get their own sometimes-hot list")
+def _():
+    import os
+    import ir_maplearn as ML
+    from PIL import Image
+    d = TMP / "jpeglearn"
+    d.mkdir(exist_ok=True)
+    rng = np.random.default_rng(3)
+    W_, H_ = 400, 300
+    spots = [(int(rng.integers(20, W_ - 20)), int(rng.integers(20, H_ - 20))) for _ in range(6)]
+    t0 = 1.79e9
+    for s_ in range(4):
+        for i in range(20):
+            img = np.clip(rng.normal(60, 4, (H_, W_, 3)), 0, 255)
+            img = cv2.GaussianBlur(img, (0, 0), 1.0)
+            for k, (x, y) in enumerate(spots):
+                if (i + k) % 4 != 0:                          # each spot shows in 3 photos of 4
+                    img[y - 1:y + 1, x - 1:x + 1] = (250, 200, 210)
+            p = d / f"S{s_}" / f"DSC_{i:04d}.JPG"
+            p.parent.mkdir(exist_ok=True)
+            Image.fromarray(img.astype(np.uint8)).save(p, quality=95)
+            os.utime(p, (t0 + s_ * 86400 + i * 20,) * 2)
+    (d / "Processed").mkdir(exist_ok=True)                    # Unveil's own outputs are skipped
+    Image.fromarray(np.zeros((H_, W_, 3), np.uint8)).save(d / "Processed" / "DSC_0001_clean.JPG")
+    st = ML.Store(d / "store")
+    new, failed = ML.scan(st, [d], workers=1)
+    assert new == 80 and failed == 0, (new, failed)
+    key = f"rgb_{W_}x{H_}"
+    maps = {key: np.zeros((H_, W_), bool)}
+    pr = ML.propose(ML.Store(d / "store"), maps)
+    assert pr["ok"], pr["text"]
+    inter = pr["maps"][key + H.INTERMITTENT]
+    found = sum(bool(inter[y - 2:y + 2, x - 2:x + 2].any()) for x, y in spots)
+    ys, xs = np.nonzero(inter)
+    false = sum(1 for y, x in zip(ys, xs) if min(abs(x - sx) + abs(y - sy) for sx, sy in spots) > 3)
+    assert found == 6 and false == 0 and not pr["added"][key][0], (found, false, pr["text"])
+    return f"{found}/6 recurring JPEG spots found ({int(inter.sum())} centres), 0 false, cleaned copies skipped"
+
+
+@check("map training: a new camera's map is started from dark frames, in the same map file")
+def _():
+    import ir_maplearn as ML
+    d = TMP / "darks"
+    d.mkdir(exist_ok=True)
+    rng = np.random.default_rng(5)
+    W_, H_ = 300, 200
+    npx = W_ * H_
+    hot = rng.choice(npx, 40, replace=False)               # hot in every frame
+    warm = rng.choice(npx, 25, replace=False)              # hot only in the 2 s frames
+    frames = {}
+    for iso, e in ((800, 1 / 60), (3200, 1 / 60), (3200, 2.0)):
+        for i in range(5):
+            p = d / f"IMG_{iso}_{e:g}_{i}.CR3"
+            p.write_bytes(b"x")
+            lin = np.r_[hot, rng.choice(npx, 30, replace=False)]          # plus random noise specks
+            if e > 1:
+                lin = np.r_[lin, warm]
+            frames[str(p)] = (np.unique(lin).astype(np.int32), iso, e, 0.002)
+    (d / "IMG_light.CR3").write_bytes(b"x")                 # a frame with light in it
+    frames[str(d / "IMG_light.CR3")] = (np.zeros(0, np.int32), 800, 1 / 60, 0.4)
+    real = ML.dark_one
+    ML.dark_one = lambda p: (str(p), "raw_300x200", *frames[str(p)], None,
+                             "Canon EOS R6m2")
+    try:
+        d90 = np.zeros((2868, 4352), bool)
+        d90[5, 5] = True
+        maps = {"raw_4352x2868": d90}
+        pr = ML.darks_proposal([d], maps, workers=1)
+    finally:
+        ML.dark_one = real
+    assert pr["ok"] and "1 left out because they aren't dark" in pr["text"], pr["text"]
+    perm = pr["maps"]["raw_300x200"].ravel()
+    inter = pr["maps"]["raw_300x200" + H.INTERMITTENT].ravel()
+    assert perm[hot].all() and int(perm.sum()) == 40, (int(perm[hot].sum()), int(perm.sum()))
+    assert inter[warm].all() and int(inter.sum()) == 25 and not perm[warm].any()
+    assert pr["maps"]["raw_4352x2868"][5, 5] and pr["maps"]["raw_4352x2868"].sum() == 1   # D90 kept as is
+    mp = d / "map.npz"
+    H.save_map(mp, maps, {"made": "test"})
+    ML.apply(pr, mp, d / "bak")
+    m, meta = H.load_map(mp)
+    assert set(m) >= {"raw_4352x2868", "raw_300x200", "raw_300x200" + H.INTERMITTENT}
+    assert meta.get("camera_raw_300x200") == "Canon EOS R6m2" and meta["made"] == "test"
+    # map training now accepts that camera's photos
+    st = ML.Store(d / "store")
+    assert "doesn't have yet" not in ML.propose(st, m)["text"]
+    return "40 always-hot + 25 long-exposure photosites found for the new camera; D90 lists untouched"
+
+
 @check("map training: Settings section checks, updates and undoes the map (needs Qt)")
 def _():
     try:
@@ -2195,6 +2291,9 @@ def _():
         assert w.busy_tasks() or sec.running is None
         wait(lambda: sec.running is None)
         assert "Read 0 new photos" in sec.report.toPlainText(), sec.report.toPlainText()
+        sec.start_darks(folder=str(d / "empty"))              # dark frames: an empty folder just reports
+        wait(lambda: sec.running is None)
+        assert "No dark frames found" in sec.report.toPlainText(), sec.report.toPlainText()
     finally:
         MP.store_dir, MP.map_path, QtWidgets.QMessageBox.question = real
         w.server.close()
@@ -2243,6 +2342,10 @@ def _():
         w.review.notice.emit("Blur check finished", "Checked 200 photos: 4 flagged.", 120.0, False)
         w.settings_tab.maplearn.notice.emit("Hot-pixel map training finished", "No changes needed.", 200.0, False)
         assert [t for t, _, _ in n.sent[-2:]] == ["Blur check finished", "Hot-pixel map training finished"]
+        w.library.notice.emit("Develop selected finished", "Developed 12 of 12 photos.", 90.0, False)
+        w.develop.notice.emit("Video export finished", "Saved clip.mp4", 75.0, False)
+        assert [t for t, _, _ in n.sent[-2:]] == ["Develop selected finished", "Video export finished"]
+        w.library._refresh_now()                                   # Refresh button / Ctrl+R
         # switched off, or "only in the background" with Unveil in front: nothing
         k = len(n.sent)
         N.save_settings(enabled=False)
@@ -2629,7 +2732,7 @@ def _burst_render(truth, Hm, sw, sh, scale=1.0, OS=4, blur=0.5):
     return cv2.GaussianBlur(img, (0, 0), blur * scale)
 
 
-def _burst(n, sw=480, sh=320, level=0.08, seed=1, mover=False):
+def _burst(n, sw=480, sh=320, level=0.08, seed=1, mover=False, levels=None):
     import ir_burst as IB
     rng = np.random.default_rng(seed)
     truth = _burst_scene(sw * 4, sh * 4, seed)
@@ -2647,7 +2750,7 @@ def _burst(n, sw=480, sh=320, level=0.08, seed=1, mover=False):
         m = np.empty((sh, sw), np.float32)
         m[0::2, 0::2], m[0::2, 1::2], m[1::2, 0::2], m[1::2, 1::2] = (img[0::2, 0::2, 0], img[0::2, 1::2, 1],
                                                                       img[1::2, 0::2, 1], img[1::2, 1::2, 2])
-        m *= level
+        m *= levels[k] if levels else level
         g = 7.5 / 4095
         e = rng.poisson(np.maximum(m, 0) / g) * g + rng.normal(0, 3.5 / 4095, m.shape)
         u16 = (np.clip(np.round(np.clip(e, 0, 1) * 4095) * 16, 0, 65535)).astype(np.uint16)
@@ -2691,6 +2794,49 @@ def _():
     assert cam2.shape[:2] == (2 * sh, 2 * sw) and dz > enl + 0.2, (dz, enl)
     return (f"line-up within {worst:.2f} px; vs a clean scene: 1 shot {single:.1f} dB, 2 shots {m2:.1f}, "
             f"8 shots {m8:.1f}; 2x drizzle {dz:.1f} dB against {enl:.1f} for the same-size merge enlarged")
+
+
+@check("night burst: shots at other ISO / shutter count by their noise, clipped highlights are left out")
+def _():
+    import ir_burst as IB
+    sw, sh = 480, 320
+
+    def score(levels, weight=True):
+        IB.NOISE_WEIGHT = weight
+        try:
+            truth, frames, Hs = _burst(len(levels), sw, sh, levels=levels)
+            cam, notes = IB.merge_frames(frames, 1.0, finish=False)
+        finally:
+            IB.NOISE_WEIGHT = True
+        ri = int(notes[0].split(": ")[1][1:].split()[0])
+        t = _burst_render(truth, Hs[ri], sw, sh) * levels[ri]
+        a, t = cam[16:-16, 16:-16], t[16:-16, 16:-16]
+        return 10 * np.log10(t.max() ** 2 / np.mean((a - t) ** 2)), ri, a, t
+    lv = [0.08, 0.08, 0.08, 0.02, 0.02]                  # two shots 2 stops darker (auto ISO)
+    w, ri, _, _ = score(lv)
+    p, _, _, _ = score(lv, False)
+    assert ri <= 2, f"a dark, noisy shot became the reference ({ri})"
+    assert w > p + 0.3, (w, p)
+    _, ri2, a, t = score([0.08, 0.08, 0.08, 1.6])        # one shot 4 stops brighter, highlights clipped
+    hi = t.max(2) > 0.6 * 0.08
+    err = float(np.abs(a - t)[hi].mean()) / 0.08
+    assert ri2 != 3 and err < 0.15, (ri2, err)
+    return (f"two darker shots: {w:.1f} dB weighted by noise against {p:.1f} dB counted equally; "
+            f"clipped brighter shot: highlights within {err * 100:.0f}% (it isn't the reference)")
+
+
+@check("night burst: shots of two different scenes are merged separately")
+def _():
+    import ir_burst as IB
+    _, a, _ = _burst(3, seed=1)
+    _, b0, _ = _burst(2, seed=7)
+    b = [IB.Frame.from_mosaic(np.ascontiguousarray(f.u16[::-1, ::-1]), "RGGB", f"other{k}")   # another view
+         for k, f in enumerate(b0)]
+    groups, left = IB.group_frames(a + b)
+    sizes = sorted(len(g) for g in groups)
+    assert sizes == [2, 3] and not left, (sizes, [f.name for f in left])
+    assert all(len({f.name[0] for f in g}) == 1 for g in groups)
+    return "3 + 2 shots split into their two scenes"
 
 
 @check("night burst: moving things don't ghost, a shot of another scene is left out, a finished photo comes out")

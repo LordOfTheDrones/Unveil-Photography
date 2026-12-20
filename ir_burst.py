@@ -41,7 +41,8 @@ SIZES = {"Same size": 1.0, "1.5 x larger (more detail)": 1.5, "2 x larger (most 
 NOISE = {"Off": None, "Light": ("pyr", 0.6, 0.8), "Normal": ("pyr", 1.0, 1.0),
          "High quality (slower)": ("nlm", 1.0, 1.0)}
 DZ_G, DZ_RB, DZ_PRIOR = 0.4, 0.5, 0.2   # drizzle footprints (x size, output pixels) and fill-in weight
-MIN_MATCH = 0.5               # ECC correlation below this: the frame isn't of the same scene / too blurred
+MIN_MATCH = 0.7               # ECC correlation below this: the frame isn't of the same scene / too blurred
+                              # (0.5 let a skyline shot onto a Gas Works burst: big plain skies match a bit)
 
 
 class _RawInfo:
@@ -93,6 +94,9 @@ class Frame:
         self.grey = cv2.resize(g, (self.w // 2, self.h // 2), interpolation=cv2.INTER_AREA)
         self.sharp = _sharpness(self.grey)
         self.level = float(np.median(self.grey[::4, ::4])) + 1e-6
+        self.noise = _noise_sigma(self.grey)
+        # brightest colour per half-size pixel: where it clips, a brighter shot can't be used
+        self.peak = cv2.resize(rgb.max(2), (self.w // 2, self.h // 2), interpolation=cv2.INTER_AREA)
 
     @classmethod
     def from_mosaic(cls, u16, pattern="RGGB", name="frame", info=None, wb=None):
@@ -115,6 +119,27 @@ class Frame:
         u = cv2.copyMakeBorder(self.u16, 4, 4, 4, 4, cv2.BORDER_REFLECT_101)
         rgb = cv2.cvtColor(u, self.code)[4:-4, 4:-4]
         return cv2.multiply(rgb, (1 / 65535.0,) * 3 + (0.0,), dtype=cv2.CV_32F)
+
+
+CLIP = 0.95                                            # a colour this bright (of the raw range) is clipped
+NOISE_WEIGHT = True                                    # weight shots at other ISO / shutter by their noise
+
+
+def _noise_sigma(g):
+    """Noise of a grey frame (Immerkaer's estimate on the smoothest tiles); only used to
+    compare shots of the same scene taken at different ISO or shutter speed."""
+    k = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], np.float32)
+    c = np.abs(cv2.filter2D(np.ascontiguousarray(g, np.float32), -1, k))
+    t = 32
+    h, w = (g.shape[0] // t) * t, (g.shape[1] // t) * t
+    if h == 0 or w == 0:
+        return float(np.median(c)) / 1.35 + 1e-9
+    ct = c[:h, :w].reshape(h // t, t, w // t, t).transpose(0, 2, 1, 3).reshape(-1, t * t)
+    m = g[:h, :w].reshape(h // t, t, w // t, t).mean((1, 3)).ravel()
+    ok = (m > 0.003) & (m < 0.8)
+    if ok.sum() < 8:
+        ok[:] = True
+    return float(np.percentile(np.median(ct[ok], 1), 20)) / (0.6745 * 6) + 1e-9
 
 
 def _sharpness(g):
@@ -253,8 +278,104 @@ def merge(paths, hotpixel_map=None, size=1.0, noise="Normal", raw_wb="as-shot", 
     return merge_frames(frames, size, noise, sharpen, motion, progress, stop, log)
 
 
+def _ref_order(frames):
+    """Indexes of the frames, best reference first: the sharpest - but a darker, noisier
+    shot looks "sharp" from its grain (only shots within 25% of the cleanest
+    signal-to-noise compete on sharpness), and a brighter shot with clipped highlights
+    can't be the reference either."""
+    clip = [float((f.peak[::2, ::2] >= CLIP).mean()) for f in frames]
+    ok = [i for i in range(len(frames)) if clip[i] <= max(0.002, 1.5 * min(clip))]
+    snr = [f.level / f.noise for f in frames]
+    best = max(snr[i] for i in ok)
+    clean = [i in ok and snr[i] >= best / 1.25 for i in range(len(frames))]
+    return sorted(range(len(frames)), key=lambda i: (i not in ok, not clean[i], -frames[i].sharp))
+
+
+def group_frames(frames, log=None, stop=None):
+    """Split shots into scenes: the sharpest shot not yet placed and every remaining
+    shot that lines up with it form one group (2 shots or more); a shot that lines up
+    with nothing is left out. Returns (groups, left_out)."""
+    rest = [frames[i] for i in _ref_order(frames)] if frames else []
+    groups, left = [], []
+    tones = {}
+
+    def tone(f):
+        t = tones.get(id(f))
+        if t is None:
+            t = tones[id(f)] = _tone(f.grey, f.level)
+        return t
+    while len(rest) >= 2:
+        if stop is not None and stop():
+            raise RuntimeError("stopped")
+        ref = rest[0]
+        members = [ref] + [f for f in rest[1:] if (f.h, f.w) == (ref.h, ref.w) and align(tone(ref), tone(f))[0] is not None]
+        if len(members) >= 2:
+            groups.append(sorted(members, key=lambda f: f.name))
+            rest = [f for f in rest if f not in members]
+            rest = [rest[i] for i in _ref_order(rest)] if rest else rest
+        else:
+            left.append(ref)
+            rest = rest[1:]
+    left += rest
+    if log:
+        log(f"{len(groups)} scene(s): " + "; ".join(", ".join(f.name for f in g) for g in groups)
+            + (f"; left out: {', '.join(f.name for f in left)}" if left else ""))
+    return groups, left
+
+
+def merge_scenes(paths, hotpixel_map=None, size=1.0, noise="Normal", raw_wb="as-shot", sharpen=True,
+                 motion=True, progress=None, stop=None, log=None):
+    """Like merge(), but shots of different scenes are merged separately.
+    Returns [(uint16 RGB image, notes, [paths])], biggest group first."""
+    paths = list(paths)
+    if len(paths) < 2:
+        raise ValueError("choose at least two shots of the same scene")
+    frames = []
+    for k, p in enumerate(paths):
+        if stop is not None and stop():
+            raise RuntimeError("stopped")
+        if progress:
+            progress(0.2 * k / len(paths))
+        frames.append(Frame(p, hotpixel_map, raw_wb))
+    groups, left = group_frames(frames, log, stop)
+    if not groups:
+        raise ValueError("no two shots could be lined up - are they of the same scene?")
+    groups.sort(key=lambda g: -len(g))
+    out = []
+    todo = list(groups)
+    gi = 0
+    while todo:
+        g = todo.pop(0)
+        lo = 0.2 + 0.8 * min(gi, 3) / 4
+        used = []
+        try:
+            img, notes = merge_frames(g, size, noise, sharpen, motion,
+                                      (lambda x, lo=lo: progress(lo + 0.2 * x)) if progress else None,
+                                      stop, log, used_names=used)
+        except ValueError:                                   # this group didn't hold together after all
+            left += g
+            continue
+        gi += 1
+        out.append((img, notes, [f.path for f in g if f.name in used]))
+        rest = [f for f in g if f.name not in used]          # left out by the merge: maybe a scene of their own
+        if len(rest) >= 2:
+            more, single = group_frames(rest, log, stop)
+            todo += more
+            left += single
+        else:
+            left += rest
+    if not out:
+        raise ValueError("no two shots could be lined up - are they of the same scene?")
+    for i, (img, notes, used) in enumerate(out):
+        if len(out) > 1:
+            notes.insert(0, f"Scene {i + 1} of {len(out)}: {len(used)} shots")
+    if left:
+        out[0][1].append("Left out (no other shot of that scene): " + ", ".join(sorted(f.name for f in left)))
+    return out
+
+
 def merge_frames(frames, size=1.0, noise="Normal", sharpen=True, motion=True, progress=None, stop=None,
-                 log=None, finish=True):
+                 log=None, finish=True, used_names=None):
     """The merge itself, on loaded Frames. finish=False: returns (camera RGB float in
     the reference frame's sensor orientation, at the chosen size, notes) - no colour,
     curve, noise reduction or sharpening (for tests)."""
@@ -277,7 +398,7 @@ def merge_frames(frames, size=1.0, noise="Normal", sharpen=True, motion=True, pr
     frames = same
     # the sharpest shot is the reference - unless it isn't of the same scene as the
     # rest (then the next sharpest is tried)
-    order = sorted(range(len(frames)), key=lambda i: -frames[i].sharp)
+    order = _ref_order(frames)
     best_try = None
     tones = {}
     failed = set()                                     # pairs already found not to line up
@@ -312,10 +433,23 @@ def merge_frames(frames, size=1.0, noise="Normal", sharpen=True, motion=True, pr
             wt = (_motion_weight(ref_t, _tone(np.where(valid, warped, 0) * gain, ref.level), valid)
                   if motion else valid.astype(np.float32))
             kept = float(wt[valid].mean()) if valid.any() else 0.0
+            # clipped parts of a brighter shot are left out (its values there are too low)
+            pk = cv2.warpPerspective(f.peak, Hh, (hw, hh), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                                     borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+            clipped = pk >= CLIP
+            if clipped.any():
+                wt = np.where(cv2.dilate(clipped.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0, 0, wt)
+            # shots at another ISO or shutter speed: weight by how noisy they are once matched
+            # in brightness (inverse variance), so a noisier shot can't spoil a cleaner one
+            nw = float(np.clip((ref.noise / max(gain * f.noise, 1e-9)) ** 2, 1 / 16, 16.0)) if NOISE_WEIGHT else 1.0
+            if abs(nw - 1) > 0.15:
+                wt = wt * np.float32(nw)
             shift = _to_full(Hh) @ np.array([ref.w / 2, ref.h / 2, 1.0])
             shift = shift[:2] / shift[2] - (ref.w / 2, ref.h / 2)
             lnotes.append(f"{f.name}: lined up (match {cc:.2f}, moved {math.hypot(*shift):.1f} px"
                           + (f", brightness x{gain:.2f}" if abs(gain - 1) > 0.03 else "")
+                          + (f", weight x{nw:.2f} for its noise" if abs(nw - 1) > 0.15 else "")
+                          + (f", {100 * clipped.mean():.1f}% clipped left out" if clipped.mean() > 0.001 else "")
                           + (f", {100 * (1 - kept):.0f}% left out for movement" if kept < 0.97 else "") + ")")
             used.append((f, _to_full(Hh), gain, wt))
         if best_try is None or len(used) > len(best_try[1]):
@@ -323,6 +457,8 @@ def merge_frames(frames, size=1.0, noise="Normal", sharpen=True, motion=True, pr
         if len(used) - 1 >= max(1, (len(frames) - 1) // 2):     # at least half the others match it
             break
     ref, used, lnotes = best_try
+    if used_names is not None:
+        used_names[:] = [f.name for f, _, _, _ in used]
     hh, hw = ref.grey.shape
     if len(used) < 2:
         raise ValueError("fewer than two shots could be lined up - are they of the same scene?")
@@ -374,8 +510,8 @@ def merge_frames(frames, size=1.0, noise="Normal", sharpen=True, motion=True, pr
     merged = np.where(den2[..., None] > 1e-3, acc / np.maximum(den2, 1e-6)[..., None], mean1)
     del acc, mean1
     n_eff = float(np.median(den2[::8, ::8]))
-    notes.insert(1, f"Merged {len(used)} of {n_in} shots; typically {n_eff:.1f} shots' worth at each "
-                    f"pixel (noise about {1 / math.sqrt(max(n_eff, 1)):.2f} x a single shot)"
+    notes.insert(1, f"Merged {len(used)} of {n_in} shots; typically {n_eff:.1f} reference shots' worth at each "
+                    f"pixel (noise about {1 / math.sqrt(max(n_eff, 1)):.2f} x the reference alone)"
                  + (f"; {rej / (h * w) * 100:.3f}% of values dropped as outliers" if rej else ""))
 
     # ---- larger: Bayer drizzle

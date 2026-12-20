@@ -108,7 +108,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.clean.cleaned.connect(self._after_clean)
         from .notify import Notifier                     # desktop notifications when long work finishes
         self.notifier = Notifier(self)
-        for src in (self.clean, self.review, self.settings_tab.maplearn):
+        for src in (self.clean, self.review, self.settings_tab.maplearn, self.library, self.develop):
             src.notice.connect(lambda title, text, secs, warn: self.notifier.finished(title, text, secs, warn=warn))
         self.review.openInDevelop.connect(self.open_in_develop)
         self.library.openInDevelop.connect(self.open_in_develop)

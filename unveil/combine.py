@@ -210,6 +210,15 @@ def burst_run(paths, hotpixel_map=None, size=1.0, noise="Normal", raw_wb="as-sho
                     progress=progress, stop=stop)
 
 
+def burst_scenes(paths, hotpixel_map=None, size=1.0, noise="Normal", raw_wb="as-shot", sharpen=True, motion=True,
+                 progress=None, stop=None):
+    """Like burst_run, but shots of different scenes become separate photos.
+    Returns [(uint16 RGB, notes, paths of that scene)], biggest scene first."""
+    import ir_burst as IB
+    return IB.merge_scenes(paths, hotpixel_map, size=size, noise=noise, raw_wb=raw_wb, sharpen=sharpen,
+                           motion=motion, progress=progress, stop=stop)
+
+
 # ================================================================== HDR merge
 def _brightness(img):
     return float(np.median(mono(img)[::4, ::4]))

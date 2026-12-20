@@ -44,6 +44,43 @@ def _hp():
 
 
 # ----------------------------------------------------------------- scanning
+JPEG_EXTS = {".jpg", ".jpeg"}
+SKIP_PARTS = {"processed", "color", "gimp", "combine"}       # Unveil's own outputs aren't camera photos
+
+
+def is_camera_jpeg(p):
+    p = Path(p)
+    return (p.suffix.lower() in JPEG_EXTS and "_clean" not in p.stem.lower()
+            and not any(part.lower() in SKIP_PARTS for part in p.parts[:-1]))
+
+
+def _scan_jpeg(path):
+    """Hot-pixel spots in a camera JPEG: (key, centre linear index, excess) - centres only,
+    for the JPEG "sometimes-hot" list (repaired only where a spot is visible)."""
+    import cv2
+    H = _hp()
+    rgb, _ = H.load_rgb(path)
+    h, w = rgb.shape[:2]
+    if h > w:
+        raise ValueError("stored upright - skipped")
+    hit = H.detect_rgb(rgb)
+    mx = rgb.max(axis=2)
+    exc = mx.astype(np.int16) - cv2.medianBlur(mx, 5).astype(np.int16)
+    n, labels = cv2.connectedComponents(hit.astype(np.uint8), connectivity=8)
+    if n <= 1:
+        return f"rgb_{w}x{h}", np.zeros(0, np.int32), np.zeros(0, np.int16)
+    lab = labels.ravel()
+    ex = exc.ravel().astype(np.int32)
+    idx = np.nonzero(lab)[0]
+    order = np.lexsort((-ex[idx], lab[idx]))               # by blob, brightest first
+    idx = idx[order]
+    first = np.r_[True, lab[idx][1:] != lab[idx][:-1]]
+    cen = idx[first]
+    if len(cen) > MAX_HITS:
+        cen = cen[np.argsort(-ex[cen])[:MAX_HITS]]
+    return f"rgb_{w}x{h}", cen.astype(np.int32), np.clip(ex[cen], 0, 32767).astype(np.int16)
+
+
 def scan_one(path):
     """(path, key, lin, excess, iso, exposure) for one RAW photo, or (path, None, reason...)."""
     H = _hp()
@@ -54,6 +91,10 @@ def scan_one(path):
             m = M.read(path)
         except Exception:
             m = {}
+        if is_camera_jpeg(path):
+            key, lin, ex = _scan_jpeg(path)
+            iso = m.get("iso")
+            return path, key, lin, ex, int(iso) if iso else -1, float(m.get("exposure") or -1)
         fr = H.RawFrame(path)
         try:
             if not fr.bayer:
@@ -177,7 +218,8 @@ class Store:
                 f"newest from {t}.")
 
 
-def list_raws(folders, recursive=True):
+def list_raws(folders, recursive=True, jpegs=False):
+    """RAW photos (not DNGs, which are usually Unveil's cleaned copies) - and camera JPEGs if asked."""
     H = _hp()
     out, seen = [], set()
     for d in folders:
@@ -187,7 +229,8 @@ def list_raws(folders, recursive=True):
         it = d.rglob("*") if recursive else d.iterdir()
         for p in it:
             try:
-                if p.is_file() and H.is_raw(p) and p.suffix.lower() != ".dng" and str(p) not in seen:
+                if p.is_file() and str(p) not in seen and (
+                        (H.is_raw(p) and p.suffix.lower() != ".dng") or (jpegs and is_camera_jpeg(p))):
                     seen.add(str(p))
                     out.append(p)
             except OSError:
@@ -195,12 +238,13 @@ def list_raws(folders, recursive=True):
     return sorted(out)
 
 
-def scan(store, folders, progress=None, stop=None, workers=None, recursive=True):
-    """Read the photos in `folders` that the store hasn't seen. Returns (new, failed)."""
+def scan(store, folders, progress=None, stop=None, workers=None, recursive=True, jpegs=True):
+    """Read the photos in `folders` that the store hasn't seen (RAW, and camera JPEGs for
+    the JPEG lists). Returns (new, failed)."""
     import concurrent.futures as cf
     import multiprocessing as mp
     todo, ids = [], set()
-    for p in list_raws(folders, recursive):              # new photos; a copy of the same photo counts once
+    for p in list_raws(folders, recursive, jpegs):              # new photos; a copy of the same photo counts once
         try:
             fid = store.file_id(p)
         except OSError:
@@ -247,6 +291,29 @@ def scan(store, folders, progress=None, stop=None, workers=None, recursive=True)
 
 
 # ----------------------------------------------------------------- proposing
+def _centres(mask, count, shape):
+    """One pixel per cluster of candidates: the one hot in the most photos."""
+    import cv2
+    m = mask.reshape(shape).astype(np.uint8)
+    if not m.any():
+        return mask
+    n, lab = cv2.connectedComponents(m, connectivity=8)
+    lab = lab.ravel()
+    idx = np.nonzero(lab)[0]
+    order = np.lexsort((-count[idx], lab[idx]))
+    idx = idx[order]
+    first = np.r_[True, lab[idx][1:] != lab[idx][:-1]]
+    out = np.zeros(mask.size, bool)
+    out[idx[first]] = True
+    return out
+
+
+def label(key):
+    """raw_4352x2868 -> "RAW 4352x2868", rgb_4288x2848 -> "camera JPEGs 4288x2848"."""
+    kind, _, size = key.partition("_")
+    return ("RAW " if kind == "raw" else "camera JPEGs " if kind == "rgb" else key + " ") + size.split("_")[0]
+
+
 def sessions_of(frames):
     """Session number per frame (by photo time, a new session after a 6-hour gap) and the sessions."""
     t = np.array([f["time"] for f in frames], float)
@@ -270,7 +337,7 @@ def _counts(F, L, E, sel, sess, npx):
     return cnt, exs, nses
 
 
-def _rules(F, L, E, sel_frames, iso, sess, mapped, perm, npx):
+def _rules(F, L, E, sel_frames, iso, sess, mapped, perm, npx, min_sess=3):
     """(new intermittent, new permanent) from the photos in sel_frames."""
     hi = sel_frames & ((iso >= HI_ISO) | (iso < 0))
     lo = sel_frames & ~hi
@@ -282,8 +349,8 @@ def _rules(F, L, E, sel_frames, iso, sess, mapped, perm, npx):
     if n_hi:
         hi_min = max(8, int(np.ceil(0.02 * n_hi)))
         strong = max(30, int(np.ceil(0.10 * n_hi)))
-        new |= free & (ch >= hi_min) & (nsh >= 3) & (cl >= 1)
-        new |= free & (ch >= strong) & (nsh >= 3)
+        new |= free & (ch >= hi_min) & (nsh >= min_sess) & (cl >= 1)
+        new |= free & (ch >= strong) & (nsh >= min_sess)
     if n_lo:
         lo_min = max(3, int(np.ceil(0.01 * n_lo)))
         mean_ex = np.divide(el, np.maximum(cl, 1))
@@ -297,6 +364,7 @@ def _rules(F, L, E, sel_frames, iso, sess, mapped, perm, npx):
 def propose(store, maps, log=None):
     """dict with 'maps' (the updated map, or None), 'text' (a report), 'added' {key: (perm, inter)},
     'ok' (passed the hold-out check)."""
+    import cv2
     H = _hp()
     say_lines = []
 
@@ -312,7 +380,8 @@ def propose(store, maps, log=None):
         say("No photos learned from yet: scan some first.")
     for key in keys:
         if key not in maps:
-            say(f"{key}: photos from a camera this map isn't for - left out.")
+            say(f"{key}: photos from a camera the map doesn't have yet - left out. "
+                "Start its map from dark frames first (\"Start a map from dark frames...\").")
             continue
         perm = maps[key].astype(bool).ravel()
         inter_key = key + H.INTERMITTENT
@@ -325,8 +394,23 @@ def propose(store, maps, log=None):
         sess, sessions = sessions_of(rows)
         alls = np.ones(len(rows), bool)
         mapped = perm | inter
+        if not key.startswith("raw_"):                        # JPEG spot centres can sit a pixel off
+            mapped = mapped | cv2.dilate(inter.reshape(maps[key].shape).astype(np.uint8),
+                                         np.ones((3, 3), np.uint8)).ravel().astype(bool)
         nhit = np.bincount(F, minlength=len(rows))
-        say(f"{key}: {len(rows)} photos in {len(sessions)} sessions; "
+        F0, L0 = F, L                                         # one entry per spot (for the hold-out check)
+        if not key.startswith("raw_"):
+            # a JPEG spot's centre wanders by a pixel between photos: count a spot at every pixel
+            # within one pixel of it (once per photo), then keep the middle of each cluster
+            wk = maps[key].shape[1]
+            offs = np.array([dy * wk + dx for dy in (-1, 0, 1) for dx in (-1, 0, 1)], np.int64)
+            L9 = (L[:, None] + offs[None, :]).ravel()
+            F9 = np.repeat(F, 9)
+            E9 = np.repeat(E, 9)
+            ok = (L9 >= 0) & (L9 < npx)
+            pair, first = np.unique(F9[ok] * npx + L9[ok], return_index=True)
+            F, L, E = pair // npx, pair % npx, E9[ok][first]
+        say(f"{label(key)}: {len(rows)} photos in {len(sessions)} sessions; "
             f"hot photosites found per photo: median {int(np.median(nhit))}.")
         hi = (iso >= HI_ISO) | (iso < 0)
         ch, _, _ = _counts(F, L, E, hi, sess, npx)
@@ -337,6 +421,8 @@ def propose(store, maps, log=None):
             say("  Not enough yet to suggest changes: needs at least 60 photos from 3 or more shooting sessions.")
             continue
         new_i, new_p, n_hi, n_lo = _rules(F, L, E, alls, iso, sess, mapped, perm, npx)
+        if not key.startswith("raw_"):                        # JPEG lists: spot centres, sometimes-hot only
+            new_i, new_p = _centres(new_i | new_p, ch + cl, maps[key].shape), np.zeros_like(new_p)
         say(f"  Suggested: +{int(new_i.sum())} sometimes-hot, +{int(new_p.sum())} always-hot "
             f"(from {n_hi} photos at ISO {HI_ISO}+ and {n_lo} below).")
         anything |= bool(new_i.any() or new_p.any())
@@ -345,16 +431,21 @@ def propose(store, maps, log=None):
         for half in (0, 1):
             train = (sess % 2) == half
             test = ~train
-            ti, tp, _, _ = _rules(F, L, E, train, iso, sess, mapped, perm, npx)
+            # half the sessions: one session fewer is asked for
+            ti, tp, _, _ = _rules(F, L, E, train, iso, sess, mapped, perm, npx,
+                                  min_sess=2 if len(sessions) < 7 else 3)
             cand = ti | tp
+            if not key.startswith("raw_"):                   # a spot centre can wander by a pixel
+                cand = cv2.dilate(cand.reshape(maps[key].shape).astype(np.uint8), np.ones((3, 3), np.uint8)
+                                  ).ravel().astype(bool)
             if not cand.any():
                 continue
             tl = test & ~hi
             if tl.sum() < 10:                           # few lower-ISO photos to test on: use all of them
                 tl = test
-            f = tl[F]
-            unm = ~mapped[L[f]]
-            on = cand[L[f]] & unm
+            f = tl[F0]
+            unm = ~mapped[L0[f]]
+            on = cand[L0[f]] & unm
             chance = unm.sum() * cand.sum() / max(1, (~mapped).sum())
             if unm.sum():
                 ratios.append(on.sum() / max(chance, 0.5))
@@ -396,6 +487,8 @@ def apply(proposal, map_path, backup_dir, note=""):
     if map_path.is_file():
         bak.write_bytes(map_path.read_bytes())
     meta = dict(meta)
+    meta.update(proposal.get("meta") or {})
+    note = note or proposal.get("note", "")
     n = 1 + sum(1 for k in meta if k.startswith("learned_"))
     meta[f"learned_{n}"] = (f"{time.strftime('%Y-%m-%d')}: " + ", ".join(
         f"{k} +{a} always-hot +{b} sometimes-hot" for k, (a, b) in proposal["added"].items()) + (f"; {note}" if note else ""))
@@ -419,3 +512,165 @@ def undo(map_path, backup_dir):
     map_path.write_bytes(last.read_bytes())
     last.rename(last.with_suffix(".restored"))
     return last
+
+
+# ----------------------------------------------------------------- dark frames
+DARK_MIN_FRAC = 0.004                    # hot if >= 0.4 % of the raw range above its neighbours
+DARK_MAX_LEVEL = 0.02                    # median above 2 % (or its brightest 1 % above 6 %): not dark
+
+
+def dark_one(path):
+    """(path, key, lin, iso, exposure, level, error) for one dark frame."""
+    H = _hp()
+    path = str(path)
+    try:
+        import ir_meta as M
+        try:
+            m = M.read(path)
+        except Exception:
+            m = {}
+        fr = H.RawFrame(path)
+        try:
+            if not fr.bayer:
+                return path, None, None, None, None, None, "not a Bayer sensor", ""
+            mos = fr.mosaic
+            rng = max(1.0, fr.white - fr.black)
+            sample = mos[::7, ::7]
+            level = max(float(np.median(sample) - fr.black) / rng,               # a dark frame is dark everywhere:
+                        float(np.percentile(sample, 99) - fr.black) / rng / 3)    # no lamps, no bright sky
+            hit = H.detect_raw(fr, 8.0, DARK_MIN_FRAC)
+            ys, xs = np.nonzero(hit)
+            lin = (ys.astype(np.int64) * mos.shape[1] + xs).astype(np.int32)
+            iso = m.get("iso")
+            return (path, fr.key, lin, int(iso) if iso else -1, float(m.get("exposure") or -1), level, None,
+                    str(m.get("camera") or m.get("model") or ""))
+        finally:
+            fr.close()
+    except Exception as e:
+        return path, None, None, None, None, None, f"{type(e).__name__}: {e}", ""
+
+
+def _setting(iso, exposure):
+    e = float(exposure or -1)
+    return (int(iso or -1), round(e, 4) if e > 0 else -1)
+
+
+def _shutter(e):
+    if e <= 0:
+        return "?"
+    return f"1/{round(1 / e)} s" if e < 0.5 else f"{e:g} s"
+
+
+def darks_proposal(folders, maps, progress=None, stop=None, workers=None, recursive=True):
+    """Read the dark frames in `folders` (lens or body cap on) and propose map lists for their camera:
+    always-hot = hot in half the frames of 2+ settings (or of all the frames); sometimes-hot = hot in half
+    the frames of one setting with 3+ frames (e.g. only in long exposures). Merged with `maps`
+    (nothing removed). Same dict as propose()."""
+    import concurrent.futures as cf
+    import multiprocessing as mp
+    H = _hp()
+    files = list_raws(folders, recursive)
+    total = len(files)
+    say_lines = []
+
+    def say(s=""):
+        say_lines.append(s)
+
+    if progress:
+        progress(0, total, "")
+    res = []
+    n = workers or max(1, min(12, (os.cpu_count() or 2) - 2))
+    if total:
+        if n <= 1 or total < 4:
+            for i, p in enumerate(files):
+                if stop is not None and stop.is_set():
+                    break
+                res.append(dark_one(p))
+                if progress:
+                    progress(i + 1, total, Path(p).name)
+        else:
+            with cf.ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn")) as ex:
+                futs = [ex.submit(dark_one, str(p)) for p in files]
+                try:
+                    for fu in cf.as_completed(futs):
+                        res.append(fu.result())
+                        if progress:
+                            progress(len(res), total, Path(res[-1][0]).name)
+                        if stop is not None and stop.is_set():
+                            break
+                finally:
+                    for fu in futs:
+                        fu.cancel()
+    bad = [r for r in res if r[1] is None]
+    light = [r for r in res if r[1] is not None and r[5] > DARK_MAX_LEVEL]
+    good = [r for r in res if r[1] is not None and r[5] <= DARK_MAX_LEVEL]
+    say(f"Read {len(res)} of {total} RAW files" + (" (stopped)" if len(res) < total else "") + ".")
+    if bad:
+        say(f"  {len(bad)} couldn't be read, e.g. {Path(bad[0][0]).name}: {bad[0][6]}")
+    if light:
+        say(f"  {len(light)} left out because they aren't dark (light got in), e.g. {Path(light[0][0]).name}.")
+    new_maps = {k: v.copy() for k, v in maps.items()}
+    added, cams, checked = {}, {}, 0
+    for key in sorted({r[1] for r in good}):
+        rows = [r for r in good if r[1] == key]
+        models = sorted({r[7] for r in rows if r[7]})
+        if models:
+            cams[key] = models[0]
+        w, h = (int(v) for v in key.split("_")[1].split("x"))
+        npx = w * h
+        groups = {}
+        for r in rows:
+            groups.setdefault(_setting(r[3], r[4]), []).append(r)
+        total_cnt = np.zeros(npx, np.int32)
+        half_in = np.zeros(npx, np.int16)                    # settings where the photosite is hot in half the frames
+        half_in_big = np.zeros(npx, np.int16)                # ... of settings with 3+ frames
+        say(f"\n{key}{' (' + cams[key] + ')' if key in cams else ''}: {len(rows)} dark frames "
+            f"in {len(groups)} setting(s):")
+        for (iso, e), rs in sorted(groups.items()):
+            cnt = np.zeros(npx, np.int32)
+            for r in rs:
+                np.add.at(cnt, r[2].astype(np.int64), 1)
+            total_cnt += cnt
+            need = max(2, int(np.ceil(0.5 * len(rs))))             # 2 frames: hot in both
+            half = cnt >= need
+            if len(rs) >= 2:                                 # a lone frame can't tell hot from noise
+                half_in += half
+            if len(rs) >= 3:
+                half_in_big += half
+            say(f"  ISO {iso if iso > 0 else '?'}, {_shutter(e)}: {len(rs)} frame{'s' if len(rs) != 1 else ''}, "
+                + (f"{int(half.sum())} hot photosites (in {need} frames or more)" if len(rs) >= 2 else
+                   "only one frame - used only together with the others"))
+        if len(rows) < 3:
+            say("  Too few dark frames: shoot at least 3 (5 per setting is better).")
+            continue
+        checked += 1
+        perm_new = (half_in >= 2) | (total_cnt >= max(2, int(np.ceil(0.5 * len(rows)))))
+        inter_new = (half_in_big >= 1) & ~perm_new
+        shape = (h, w)
+        perm = maps.get(key)
+        inter = maps.get(key + H.INTERMITTENT)
+        perm = np.zeros(npx, bool) if perm is None else perm.astype(bool).ravel()
+        inter = np.zeros(npx, bool) if inter is None else inter.astype(bool).ravel()
+        a = perm_new & ~perm
+        b = inter_new & ~perm & ~inter & ~perm_new
+        say("  A camera new to this map." if key not in maps else
+            f"  The map already has {int(perm.sum())} always-hot and {int(inter.sum())} sometimes-hot for it.")
+        say(f"  Suggested: +{int(a.sum())} always-hot, +{int(b.sum())} sometimes-hot photosites.")
+        if a.any() or b.any():
+            new_maps[key] = (perm | a).reshape(shape)
+            new_maps[key + H.INTERMITTENT] = ((inter & ~a) | b).reshape(shape)
+            added[key] = (int(a.sum()), int(b.sum()))
+    ok = bool(added)
+    if ok:
+        say("\nApplying adds them to the map file. Nothing is removed; the current map is kept as a "
+            "backup and can be restored with Undo. Then use \"Learn from new photos\" with ordinary "
+            "photos from the same camera to find the spots that only show up sometimes.")
+    elif checked:
+        say("\nNothing to add: the map already has these photosites.")
+    elif good:
+        pass
+    else:
+        say("\nNo dark frames found. Shoot RAW with the body or lens cap on, long-exposure noise "
+            "reduction off.")
+    return {"maps": new_maps if ok else None, "added": added, "ok": ok, "text": "\n".join(say_lines),
+            "meta": {f"camera_{k}": v for k, v in cams.items() if k in added}, "note": "from dark frames"}

@@ -116,8 +116,8 @@ class NotifySection(QtWidgets.QWidget):
         s = settings()
         lay = QtWidgets.QGridLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        self.on = QtWidgets.QCheckBox("Show a desktop notification when long work finishes "
-                                      "(cleaning, blur check, hot-pixel map training)")
+        self.on = QtWidgets.QCheckBox("Show a desktop notification when long work finishes (cleaning, blur "
+                                      "check, map training, Develop selected, card import, video export)")
         self.on.setChecked(bool(s["enabled"]))
         self.secs = QtWidgets.QSpinBox()
         self.secs.setRange(0, 3600)
