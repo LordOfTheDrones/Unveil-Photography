@@ -37,6 +37,7 @@ class LibraryTab(QtWidgets.QWidget):
     status = QtCore.Signal(str)
     notice = QtCore.Signal(str, str, float, bool)   # long work finished: title, text, seconds, warning
     openInDevelop = QtCore.Signal(str)
+    prefetchPhoto = QtCore.Signal(str)              # a RAW photo is selected: Develop can decode it ahead
     sendToGimp = QtCore.Signal(list)
 
     def __init__(self, main):
@@ -129,6 +130,11 @@ class LibraryTab(QtWidgets.QWidget):
         self.grid.setWordWrap(True)
         self.grid.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         self.grid.itemSelectionChanged.connect(self._show_selected)
+        self._pf_timer = QtCore.QTimer(self)        # not while arrowing through the photos
+        self._pf_timer.setSingleShot(True)
+        self._pf_timer.setInterval(350)
+        self._pf_timer.timeout.connect(self._prefetch_selected)
+        self.grid.itemSelectionChanged.connect(self._pf_timer.start)
         self.grid.itemDoubleClicked.connect(lambda it: self.openInDevelop.emit(str(self._entry(it)["path"])))
         self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self._grid_menu)
@@ -543,6 +549,11 @@ class LibraryTab(QtWidgets.QWidget):
                 out.append(e["twin"])
         return out
 
+    def _prefetch_selected(self):
+        sel = self._selected()
+        if len(sel) == 1 and H.is_raw(Path(sel[0]["path"])):
+            self.prefetchPhoto.emit(str(sel[0]["path"]))
+
     def _show_selected(self):
         sel = self._selected()
         if not sel:
@@ -639,7 +650,7 @@ class LibraryTab(QtWidgets.QWidget):
             st = os.stat(src)
         except OSError:
             return None
-        key = f"{os.path.normcase(os.path.abspath(src))}|{st.st_size}|{int(st.st_mtime)}|{TW}x{TH}|upright"
+        key = f"{os.path.normcase(os.path.abspath(src))}|{st.st_size}|{int(st.st_mtime)}|{TW}x{TH}|upright" + ("|colour" if str(src).lower().endswith(".cr3") else "")   # CR3 were grey before 1.7.2
         return self.thumb_dir / (hashlib.md5(key.encode("utf-8")).hexdigest() + ".jpg")
 
     def _thumb_worker(self):

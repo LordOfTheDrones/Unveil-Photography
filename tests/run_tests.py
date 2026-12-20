@@ -883,6 +883,50 @@ def _():
     assert m3["camera"] == "Canon EOS R6m2" and m3["iso"] == 400, m3
 
 
+@check("CR3 (Canon R6 Mark II): colour previews and thumbnails from the JPEGs inside, turned upright")
+def _():
+    import struct
+    import ir_focus as F
+    from unveil import review_util as RU
+    big = np.zeros((400, 600, 3), np.uint8)
+    big[..., 2] = 220                                    # red in BGR
+    big[:, :300, 1] = 90
+    big = cv2.add(big, np.random.default_rng(1).integers(0, 30, big.shape, dtype=np.uint8))
+    small = np.zeros((108, 162, 3), np.uint8)
+    small[..., 0] = 200                                  # blue
+    small = cv2.add(small, np.random.default_rng(2).integers(0, 40, small.shape, dtype=np.uint8))
+    jb = cv2.imencode(".jpg", big)[1].tobytes()
+    js = cv2.imencode(".jpg", small)[1].tobytes()
+    cmt1 = _tiff_blob([(0x010F, "ascii", "Canon"), (0x0110, "ascii", "Canon EOS R6m2"), (0x0112, "short", 6)])
+    canon_uuid = bytes.fromhex("85c0b687820f11e08111f4ce462b6a48")
+    prvw_uuid = bytes.fromhex("eaf42b5e1c984b88b9fbb7dc406e4d16")
+    prvw = _box("PRVW", b"\0\0\0\0" + struct.pack(">HHHHI", 1, 162, 108, 1, len(js)) + js)
+
+    def build(off):
+        stsz = _box("stsz", struct.pack(">IIII", 0, 0, 1, len(jb)))
+        co64 = _box("co64", struct.pack(">IIQ", 0, 1, off))
+        trak = _box("trak", _box("tkhd", b"\0" * 84) + _box("mdia", _box("minf", _box("stbl",
+                    _box("stsd", b"\0" * 16) + stsz + co64))))
+        moov = _box("moov", _box("uuid", canon_uuid + _box("CMT1", cmt1)) + trak)
+        return _box("ftyp", b"crx \0\0\0\1crx isom") + moov + _box("uuid", prvw_uuid + b"\0" * 8 + prvw)
+    head = build(0)
+    head = build(len(head) + 8)                          # the JPEG starts right after mdat's header
+    f = TMP / "4E2A0001.CR3"
+    f.write_bytes(head + _box("mdat", jb + b"\0" * 4096))
+    b = F.raw_preview_bytes(f)
+    assert b == jb, "full-size JPEG not found"
+    assert F.cr3_preview_bytes(f, small=True) == js, "1620x1080 preview not found"
+    assert F.raw_orientation(f) == 6
+    rgb = RU.load_rgb(f, 300)
+    assert rgb.shape[0] > rgb.shape[1], rgb.shape        # portrait: turned upright
+    r, g, bl = (float(rgb[..., k].mean()) for k in range(3))
+    assert r > 150 and r > bl + 100 and g > 20, (r, g, bl)   # colour, not grey
+    tif = TMP / "not_cr3.NEF"
+    tif.write_bytes(_tiff_blob([(0x0112, "short", 3)]))
+    assert F.cr3_preview_bytes(tif) is None and F.raw_orientation(tif) == 3
+    return f"full JPEG {len(jb)} bytes and preview found, orientation 6, thumbnail in colour {rgb.shape[1]}x{rgb.shape[0]}"
+
+
 LENSFUN_XML = """<lensdatabase version="1">
   <mount><name>Canon RF</name><compat>Canon EF</compat></mount>
   <camera><maker>Canon</maker><model>Canon EOS R6m2</model><model lang="en">EOS R6 Mark II</model>
@@ -2411,6 +2455,64 @@ def _():
         w.deleteLater()
         app.processEvents()
     return f"{len(n.sent)} notifications sent as expected; quick, estimate and switched-off work stayed quiet"
+
+
+@check("develop: a RAW photo selected in the Library is decoded ahead, so double-click opens it quickly (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil.app import MainWindow
+    from unveil.core import C as CC
+
+    def wait(cond, secs=20):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            if cond():
+                return True
+            time.sleep(0.02)
+        return False
+    d = TMP / "prefetch"
+    d.mkdir(exist_ok=True)
+    a, b = d / "IMG_A.CR3", d / "IMG_B.CR3"
+    for p in (a, b):
+        p.write_bytes(b"not really a raw file")
+    calls = []
+    real = CC.load_photo
+
+    def fake(path, mp=None, raw_wb="as-shot", headroom=1.0, **k):
+        calls.append((Path(path).name, raw_wb))
+        time.sleep(0.4)
+        img = (np.full((200, 300, 3), 20000, np.uint16) + np.arange(300, dtype=np.uint16)[None, :, None] * 50)
+        return img, {"path": str(path), "name": Path(path).name, "kind": "raw", "headroom": float(headroom)}
+    CC.load_photo = fake
+    w = MainWindow()
+    try:
+        dv = w.develop
+        w.library.prefetchPhoto.emit(str(a))             # selected in the Library
+        assert wait(lambda: dv._pf is not None and dv._pf["event"].is_set()), "not decoded ahead"
+        assert calls == [("IMG_A.CR3", calls[0][1])], calls
+        w.open_in_develop(str(a))                         # double-click
+        assert wait(lambda: not dv.loading and dv.base is not None), "didn't open"
+        assert len(calls) == 1, calls                     # used the decoded copy
+        assert dv._pf is None                             # handed over once, memory freed
+        # still decoding when the double-click comes: it waits for it instead of starting again
+        dv.prefetch(b)
+        w.open_in_develop(str(b))
+        assert wait(lambda: not dv.loading and Path(dv.src_info.get("path", "")).name == "IMG_B.CR3"), "B didn't open"
+        assert len(calls) == 2, calls
+        # the open photo isn't decoded again
+        dv.prefetch(b)
+        assert dv._pf is None and len(calls) == 2
+    finally:
+        CC.load_photo = real
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+    return f"{len(calls)} decodes for 2 photos opened (both decoded ahead)"
 
 
 @check("every built-in look copes with black, white, flat, dark and tiny photos")

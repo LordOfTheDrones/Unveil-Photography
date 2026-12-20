@@ -112,6 +112,7 @@ class MainWindow(QtWidgets.QMainWindow):
             src.notice.connect(lambda title, text, secs, warn: self.notifier.finished(title, text, secs, warn=warn))
         self.review.openInDevelop.connect(self.open_in_develop)
         self.library.openInDevelop.connect(self.open_in_develop)
+        self.library.prefetchPhoto.connect(self.develop.prefetch)
         self.library.sendToGimp.connect(self.send_to_gimp)
         if hasattr(self.review, "sendToGimp"):
             self.review.sendToGimp.connect(self.send_to_gimp)

@@ -170,6 +170,9 @@ class DevelopTab(QtWidgets.QWidget):
         self.loading = False
         self.provisional = False
         self.load_token = 0
+        self._pf_lock = threading.Lock()
+        self._pf = None                    # a RAW photo decoded ahead (see prefetch)
+        self._pf_next = None
         self._pcache = {}
         self._quick_q = 2                # while dragging: preview drawn at 1/q resolution (2-4, adapts)
         self.src_ver = 0                 # bumped whenever the photo being shown changes
@@ -1262,6 +1265,100 @@ class DevelopTab(QtWidgets.QWidget):
         if f:
             self.load(f)
 
+    # ================================================================ decoding ahead
+    def _predict_raw(self, path):
+        """(engine, raw white balance) that load() will use for this photo, worked out
+        without touching the controls: its saved edit, else its filter tag, else the
+        current choice."""
+        wb_txt, eng = self.rawwb_box.currentText(), self.engine_box.currentText()
+        rs = DS.get(path)
+        if rs:
+            if rs.get("raw_wb") in core.RAW_WB_CHOICES:
+                wb_txt = rs["raw_wb"]
+            if rs.get("engine") in RAW_ENGINES:
+                eng = rs["engine"]
+        else:
+            wb_name = LB.FILTERS.get(LB.tags().get(path), (None, None, None))[1]
+            if wb_name and wb_name in core.RAW_WB_CHOICES:
+                wb_txt = wb_name
+        return RAW_ENGINES.get(eng, "unveil"), core.RAW_WB_CHOICES.get(wb_txt, "as-shot")
+
+    @staticmethod
+    def _pf_key(path, mp, raw_wb, hr):
+        try:
+            st = Path(path).stat()
+            ms = Path(mp).stat().st_mtime if mp else 0
+        except OSError:
+            return None
+        return (str(Path(path)), st.st_size, int(st.st_mtime), str(mp), ms, str(raw_wb), float(hr))
+
+    def prefetch(self, path):
+        """Start decoding a RAW photo in the background (the Library calls this when a
+        photo is selected), so a double-click opens it in about a second. Only one is
+        kept; a newer request replaces it."""
+        try:
+            path = Path(path)
+            if not H.is_raw(path) or not path.is_file() or self.loading:
+                return
+            if str(path) == str(self.src_info.get("path")):
+                return
+            eng, raw_wb = self._predict_raw(path)
+            if eng != "unveil":
+                return
+            mp = core.load_settings().get("map")
+            mp = mp if mp and Path(mp).is_file() else None
+            key = self._pf_key(path, mp, raw_wb, C.RAW_HEADROOM)
+            if key is None:
+                return
+            with self._pf_lock:
+                pf = self._pf
+                if pf is not None and pf["key"] == key:
+                    return
+                if pf is not None and not pf["event"].is_set():
+                    self._pf_next = (path, mp, raw_wb, key)    # after the one being decoded
+                    return
+                self._pf = {"key": key, "event": threading.Event(), "result": None}
+                job = self._pf
+            threading.Thread(target=self._pf_run, args=(job, path, mp, raw_wb), daemon=True).start()
+        except Exception as e:
+            core.alog(f"Develop: no decoding ahead for {path}: {e}", "warning")
+
+    def _pf_run(self, job, path, mp, raw_wb):
+        while True:
+            t0 = time.time()
+            try:
+                job["result"] = C.load_photo(path, mp, raw_wb=raw_wb, headroom=C.RAW_HEADROOM)
+                job["secs"] = time.time() - t0
+                core.alog(f"Develop: decoded {Path(path).name} ahead in {job['secs']:.1f}s")
+            except Exception as e:
+                core.alog(f"Develop: decoding {Path(path).name} ahead failed: {e}", "warning")
+            finally:
+                job["event"].set()
+            with self._pf_lock:
+                nxt, self._pf_next = self._pf_next, None
+                if nxt is None:
+                    return
+                path, mp, raw_wb, key = nxt
+                job = {"key": key, "event": threading.Event(), "result": None}
+                self._pf = job                       # the older one is dropped (memory)
+
+    def _take_prefetch(self, key):
+        """The decoded photo for key if it was decoded ahead (waits if it's still being
+        decoded), else None. It's handed over once."""
+        with self._pf_lock:
+            pf = self._pf
+            if pf is None or key is None or pf["key"] != key:
+                return None
+        pf["event"].wait()
+        with self._pf_lock:
+            if self._pf is pf:
+                self._pf = None
+        res = pf.get("result")
+        if res is None:
+            return None
+        img, info = res
+        return img, dict(info)
+
     def load(self, path, keep_view=False, fresh=False):
         path = Path(path)
         if not self.accepts(path):
@@ -1343,7 +1440,14 @@ class DevelopTab(QtWidgets.QWidget):
                     info.update(path=str(path), name=path.name, kind="raw", dt_ev=dt_ev, headroom=hr,
                                 raw_wb=raw_wb if raw_wb != "as-shot" else None)
                 else:
-                    img, info = C.load_photo(path, mp, raw_wb=raw_wb, headroom=hr)
+                    got = self._take_prefetch(self._pf_key(path, mp, raw_wb, hr)) if H.is_raw(path) else None
+                    if got is not None:
+                        img, info = got
+                        how = "decoded ahead"
+                    else:
+                        img, info = C.load_photo(path, mp, raw_wb=raw_wb, headroom=hr)
+                        how = "decoded"
+                    core.alog(f"Develop: {path.name} {how} in {time.time() - t0:.1f}s")
                 meta = LN.meta_for(path)
                 try:
                     dust = DM.spots_for(img, path)

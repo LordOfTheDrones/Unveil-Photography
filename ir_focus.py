@@ -109,6 +109,105 @@ def load_grey(path, long_side=WORK_SIZE):
     return img
 
 
+def _cr3_parts(path):
+    """Where the pieces of a Canon CR3 file (ISO base media, not TIFF) are:
+    {"full": (offset, length) of the full-size JPEG (track 1), "prvw": the
+    1620x1080 preview JPEG, "cmt1": the TIFF block holding IFD0 (orientation)}.
+    Only the first megabyte or so is read. Returns None for other files."""
+    import struct
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(min(2_000_000, max(0, os.path.getsize(path))))
+    except OSError:
+        return None
+    if head[4:8] != b"ftyp":
+        return None
+    out = {}
+
+    def walk(off, end, inside=()):
+        while off + 8 <= end:
+            sz, typ = struct.unpack(">I4s", head[off:off + 8])
+            hdr = 8
+            if sz == 1:
+                if off + 16 > end:
+                    return
+                sz = struct.unpack(">Q", head[off + 8:off + 16])[0]
+                hdr = 16
+            elif sz == 0:
+                sz = end - off
+            if sz < hdr:
+                return
+            typ = typ.decode("latin1")
+            body = off + hdr
+            if typ == "uuid":
+                if head[off + 8:off + 12] == bytes.fromhex("eaf42b5e"):   # preview box: 8 bytes before PRVW
+                    body += 8
+                body += 16
+            if typ in ("moov", "trak", "mdia", "minf", "stbl") or typ == "uuid":
+                if "full" not in out or typ != "trak":
+                    walk(body, min(off + sz, len(head)), inside + (typ,))
+            elif typ == "CMT1" and "cmt1" not in out:
+                out["cmt1"] = (body, sz - hdr)
+            elif typ == "PRVW" and "prvw" not in out and body + 16 <= len(head):
+                ln = struct.unpack(">I", head[body + 12:body + 16])[0]   # after 0, 1, width, height, 1
+                out["prvw"] = (body + 16, ln)
+            elif typ == "stsz" and "trak" in inside and "full_len" not in out:
+                ss, cnt = struct.unpack(">II", head[body + 4:body + 12])
+                out["full_len"] = ss or (struct.unpack(">I", head[body + 12:body + 16])[0] if cnt else 0)
+            elif typ == "co64" and "trak" in inside and "full" not in out and "full_len" in out:
+                out["full"] = (struct.unpack(">Q", head[body + 8:body + 16])[0], out.pop("full_len"))
+            if typ == "mdat":
+                return
+            off += sz
+    try:
+        walk(0, len(head))
+    except struct.error:
+        pass
+    out.pop("full_len", None)
+    out["_head"] = head
+    return out
+
+
+def _cr3_orientation(parts):
+    import struct
+    if not parts or "cmt1" not in parts:
+        return 1
+    off, ln = parts["cmt1"]
+    t = parts["_head"][off:off + ln]
+    try:
+        bo = "<" if t[:2] == b"II" else ">"
+        p = struct.unpack(bo + "I", t[4:8])[0]
+        n = struct.unpack(bo + "H", t[p:p + 2])[0]
+        for k in range(min(n, 500)):
+            e = t[p + 2 + 12 * k:p + 14 + 12 * k]
+            if struct.unpack(bo + "H", e[:2])[0] == 0x0112:
+                o = struct.unpack(bo + "H", e[8:10])[0]
+                return o if 1 <= o <= 8 else 1
+    except struct.error:
+        pass
+    return 1
+
+
+def cr3_preview_bytes(path, small=False):
+    """The full-size JPEG inside a CR3 (or with small=True the 1620x1080 one), or None."""
+    parts = _cr3_parts(path)
+    if not parts:
+        return None
+    for k in (("prvw", "full") if small else ("full", "prvw")):
+        if k in parts:
+            off, ln = parts[k]
+            if 1000 < ln < 200_000_000:
+                try:
+                    with open(path, "rb") as fh:
+                        fh.seek(off)
+                        b = fh.read(ln)
+                    if b[:2] == b"\xff\xd8":
+                        return b
+                except OSError:
+                    pass
+    return None
+
+
 def raw_orientation(path):
     """EXIF Orientation (1-8) of a TIFF-based raw file (NEF, DNG...), or 1. The
     preview JPEG inside a raw file is stored unrotated; this says how to turn it."""
@@ -116,6 +215,8 @@ def raw_orientation(path):
     try:
         with open(path, "rb") as fh:
             head = fh.read(8)
+            if head[4:8] == b"ftyp":                 # Canon CR3
+                return _cr3_orientation(_cr3_parts(path))
             if head[:2] not in (b"II", b"MM"):
                 return 1
             bo = "<" if head[:2] == b"II" else ">"
@@ -176,11 +277,14 @@ def display_orientation(path):
 def raw_preview_bytes(path):
     """The largest JPEG preview inside a TIFF-based raw file (NEF, DNG, CR2, ARW...),
     read without loading the whole raw file: walks IFD0 and its sub-IFDs for
-    JPEGInterchangeFormat (0x0201/0x0202) entries."""
+    JPEGInterchangeFormat (0x0201/0x0202) entries. Canon CR3 files (not TIFF-based)
+    give their full-size JPEG from track 1."""
     import struct
     try:
         with open(path, "rb") as fh:
             head = fh.read(8)
+            if head[4:8] == b"ftyp":
+                return cr3_preview_bytes(path)
             if head[:2] not in (b"II", b"MM"):
                 return None
             bo = "<" if head[:2] == b"II" else ">"

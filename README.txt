@@ -18,6 +18,15 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.7.2
+  - Canon CR3 photos (R6 Mark II) show in colour in the Library and Review: their
+    thumbnails come from the camera's own JPEG inside the file (it was falling back
+    to a grey copy), turned upright for portrait shots.
+  - Opening a RAW photo in Develop is quicker: when you select a photo in the Library
+    Unveil starts decoding it in the background, so a double-click a moment later
+    opens it in about a second. The camera's own JPEG now also shows straight away
+    for CR3 files while the RAW is developed.
+
 New in 1.7.1
   - The Library can hold several folders (for example one per camera): "Add folder..."
     next to Library, "Remove..." or right-click a top folder to take it out again

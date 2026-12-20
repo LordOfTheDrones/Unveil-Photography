@@ -546,7 +546,7 @@ class ReviewTab(QtWidgets.QWidget):
             st = os.stat(src)
         except OSError:
             return None
-        key = f"{os.path.normcase(os.path.abspath(src))}|{st.st_size}|{int(st.st_mtime)}|{TW}x{TH}|upright"
+        key = f"{os.path.normcase(os.path.abspath(src))}|{st.st_size}|{int(st.st_mtime)}|{TW}x{TH}|upright" + ("|colour" if str(src).lower().endswith(".cr3") else "")   # CR3 were grey before 1.7.2
         return self.thumb_dir / (hashlib.md5(key.encode("utf-8")).hexdigest() + ".jpg")
 
     def _prune_thumb_cache(self, keep=20000):
