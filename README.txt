@@ -18,6 +18,14 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.7.1
+  - The Library can hold several folders (for example one per camera): "Add folder..."
+    next to Library, "Remove..." or right-click a top folder to take it out again
+    (nothing on disk is changed). Each folder shows at the top of the folder list.
+    A folder already inside the library isn't added twice. Photos imported from a
+    card outside the library join it as a new folder. Hot-pixel map training starts
+    with all the library folders.
+
 New in 1.7
   - Hot-pixel map for another camera: Settings > Hot-pixel map training > "Start a
     map from dark frames...". Pick a folder of RAW dark frames (body or lens cap on,

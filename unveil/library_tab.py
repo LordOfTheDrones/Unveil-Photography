@@ -74,12 +74,14 @@ class LibraryTab(QtWidgets.QWidget):
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
         top = QtWidgets.QHBoxLayout()
-        self.root_edit = QtWidgets.QLineEdit()
-        self.root_edit.setPlaceholderText("Folder that holds your photo folders")
-        self.root_edit.editingFinished.connect(self._set_root_from_edit)
+        self.roots_lbl = QtWidgets.QLabel("")
+        self.roots_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
         top.addWidget(QtWidgets.QLabel("Library"))
-        top.addWidget(self.root_edit, 1)
-        top.addWidget(button("Browse...", self._browse_root))
+        top.addWidget(self.roots_lbl, 1)
+        top.addWidget(button("Add folder...", self._browse_root,
+                             "Add another folder of photos to the library (e.g. a second camera's folder)"))
+        top.addWidget(button("Remove...", self._remove_root_dialog,
+                             "Take a folder out of the library (the folder and its photos aren't touched)"))
         top.addWidget(button("Refresh", self._refresh_now, "Read the folders and photos again from disk (Ctrl+R)"))
         sc = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+R"), self)
         sc.setContext(Qt.WidgetWithChildrenShortcut)
@@ -111,11 +113,10 @@ class LibraryTab(QtWidgets.QWidget):
         lay.addWidget(self.count_lbl)
 
         split = QtWidgets.QSplitter(Qt.Horizontal)
-        self.tree = QtWidgets.QTreeView()
-        self.fs = None
-        self._new_fs_model()
-        self.tree.setHeaderHidden(True)
-        self.tree.clicked.connect(lambda ix: self.open_folder(self.fs.filePath(ix)))
+        from .foldertree import FolderTree
+        self.tree = FolderTree()
+        self.tree.folderClicked.connect(self.open_folder)
+        self.tree.removeRoot.connect(self.remove_root)
         split.addWidget(self.tree)
 
         self.grid = QtWidgets.QListWidget()
@@ -255,20 +256,78 @@ class LibraryTab(QtWidgets.QWidget):
 
     def _restore(self):
         st = core.load_state()
-        root = st.get("library_root") or self._default_root()
-        self.set_root(root)
+        roots = [r for r in (st.get("library_roots") or []) if r]
+        if not roots:                                       # older versions kept one folder
+            roots = [st.get("library_root") or self._default_root()]
+        self.set_roots(roots)
         last = st.get("library_folder")
         if last and Path(last).is_dir():
             self.open_folder(last)
 
-    def _browse_root(self):
-        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Library folder", self.root_edit.text())
-        if d:
-            self.set_root(d)
+    def roots(self):
+        return list(self.tree.roots)
 
-    def _set_root_from_edit(self):
-        if Path(self.root_edit.text()).is_dir():
-            self.set_root(self.root_edit.text())
+    def set_roots(self, roots):
+        seen, out = set(), []
+        for r in roots:
+            k = os.path.normcase(os.path.abspath(str(r)))
+            if k not in seen:
+                seen.add(k)
+                out.append(str(r))
+        self.tree.set_roots(out)
+        self.roots_lbl.setText("; ".join(out) if out else "No folders yet - click Add folder...")
+        self.roots_lbl.setToolTip("\n".join(out))
+        core.save_state({"library_roots": out, "library_root": out[0] if out else ""})
+
+    def set_root(self, root):
+        """Make `root` the only library folder (older single-folder behaviour)."""
+        self.set_roots([root])
+
+    def add_root(self, root):
+        if self.tree.root_of(root) and os.path.normcase(os.path.abspath(self.tree.root_of(root))) \
+                == os.path.normcase(os.path.abspath(str(root))):
+            return
+        # a folder inside one that's already there doesn't need its own entry; one that holds
+        # library folders replaces them
+        if self.tree.root_of(root):
+            self.tree.reveal(root)
+            return
+        inside = [r for r in self.roots() if self._is_under(r, root)]
+        self.set_roots([r for r in self.roots() if r not in inside] + [str(root)])
+        self.status.emit(f"Added {root} to the library.")
+
+    def remove_root(self, root):
+        rs = [r for r in self.roots() if os.path.normcase(os.path.abspath(r)) != os.path.normcase(os.path.abspath(root))]
+        self.set_roots(rs)
+        if self.folder and self._is_under(self.folder, root):
+            self.folder = None
+            self.grid.clear()
+            self.entries = []
+        self.status.emit(f"Took {root} out of the library (nothing on disk was changed).")
+
+    @staticmethod
+    def _is_under(path, root):
+        try:
+            Path(path).resolve().relative_to(Path(root).resolve())
+            return True
+        except (ValueError, OSError):
+            return False
+
+    def _browse_root(self):
+        start = self.folder or (self.roots()[0] if self.roots() else "")
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Add a folder of photos to the library", str(start))
+        if d:
+            self.add_root(d)
+
+    def _remove_root_dialog(self):
+        rs = self.roots()
+        if not rs:
+            return
+        r, ok = QtWidgets.QInputDialog.getItem(self, "Remove from the library",
+                                               "Folder to take out of the library\n(it isn't deleted or changed):",
+                                               rs, 0, False)
+        if ok and r:
+            self.remove_root(r)
 
     def _refresh_now(self):
         """Folders and the open folder's photos read again from disk."""
@@ -277,72 +336,17 @@ class LibraryTab(QtWidgets.QWidget):
             self.load_folder()
         self.status.emit("Library read again from disk.")
 
-    def set_root(self, root):
-        self.root_edit.setText(str(root))
-        ix = self.fs.setRootPath(str(root))
-        self.tree.setRootIndex(ix)
-        core.save_state({"library_root": str(root)})
-
-    def _new_fs_model(self):
-        """A fresh folder model for the tree (the old one's cache can miss folders
-        made by a copy from a card, especially on Windows and network drives)."""
-        old = self.fs
-        self.fs = QtWidgets.QFileSystemModel(self)
-        self.fs.setFilter(QtCore.QDir.AllDirs | QtCore.QDir.NoDotAndDotDot)
-        self.tree.setModel(self.fs)
-        for c in (1, 2, 3):
-            self.tree.hideColumn(c)
-        if old is not None:
-            old.deleteLater()
-
-    def _expanded_folders(self):
-        """Paths of the folders open in the tree now, so a refresh can open them again."""
-        out, todo = [], [self.tree.rootIndex()]
-        while todo:
-            ix = todo.pop()
-            for r in range(self.fs.rowCount(ix)):
-                ch = self.fs.index(r, 0, ix)
-                if self.tree.isExpanded(ch):
-                    out.append(self.fs.filePath(ch))
-                    todo.append(ch)
-        return out
-
     def refresh_folders(self, select=None):
         """Re-read the folder tree from disk (new folders appear, deleted ones go),
         keep the open folders open and show `select` (or the current folder)."""
-        expanded = self._expanded_folders() if self.fs is not None else []
-        root = self.root_edit.text().strip()
-        self._new_fs_model()
-        if root:
-            self.tree.setRootIndex(self.fs.setRootPath(root))
-        for f in expanded:
-            if Path(f).is_dir():
-                self._reveal(f, expand=True)
         target = select or self.folder
-        if target and Path(target).is_dir():
-            self._reveal(target)
+        self.tree.refresh(select=str(target) if target and Path(target).is_dir() else None)
 
     def _reveal(self, folder, expand=False):
-        ix = self.fs.index(str(folder))
-        if not ix.isValid():
-            return False
-        p = ix.parent()
-        while p.isValid():
-            self.tree.expand(p)
-            p = p.parent()
-        if expand:
-            self.tree.expand(ix)
-        else:
-            self.tree.setCurrentIndex(ix)
-            self.tree.scrollTo(ix)
-        return True
+        return self.tree.reveal(folder, expand=expand, select=not expand)
 
     def _inside_root(self, folder):
-        try:
-            Path(folder).resolve().relative_to(Path(self.root_edit.text()).resolve())
-            return True
-        except (ValueError, OSError):
-            return False
+        return self.tree.root_of(folder) is not None
 
     def open_folder(self, folder):
         if self.folder is not None and Path(folder) != self.folder and self.sim:
@@ -1202,9 +1206,9 @@ class LibraryTab(QtWidgets.QWidget):
         """Show the folders the import made or added to: re-read the tree from disk
         and open the first one (also after an import that stopped part-way)."""
         if folders and not self._inside_root(folders[0]):
-            # imported outside the library folder: show the import folder's parent instead
+            # imported outside the library: the import folder joins the library
             dest = Path(getattr(self, "_import_opts", (folders[0].parent,))[0])
-            self.set_root(dest.parent if dest.parent != dest else dest)
+            self.add_root(str(dest))
         self.refresh_folders(select=folders[0] if folders else None)
         if folders:
             self.open_folder(folders[0])

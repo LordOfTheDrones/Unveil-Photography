@@ -45,7 +45,8 @@ class MapLearnSection(Section):
         self.folders = QtWidgets.QListWidget()
         self.folders.setMaximumHeight(70)
         st = core.load_state()
-        for f in st.get("maplearn_folders") or [st.get("library_root") or str(core.HERE.parent.parent)]:
+        for f in (st.get("maplearn_folders") or st.get("library_roots")
+                  or [st.get("library_root") or str(core.HERE.parent.parent)]):
             self.folders.addItem(f)
         side = QtWidgets.QVBoxLayout()
         side.addWidget(button("Add folder...", self._add_folder))

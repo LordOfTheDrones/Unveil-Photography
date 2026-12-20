@@ -1970,9 +1970,9 @@ def _():
             app.processEvents()
             time.sleep(0.02)
         assert lib.folder == new, f"opened {lib.folder}"
-        ix = lib.fs.index(str(new))
-        assert ix.isValid() and lib.tree.currentIndex() == ix, "new folder not selected in the tree"
-        assert lib.tree.isExpanded(ix.parent()), "parent folder not opened"
+        assert lib.tree.item_for(str(new)) is not None and Path(lib.tree.current_path()) == new, \
+            "new folder not selected in the tree"
+        assert lib.tree.is_expanded(str(root / "Unprocessed")), "parent folder not opened"
         t = time.time()
         while len(getattr(lib, "entries", [])) < 3 and time.time() - t < 30:
             app.processEvents()
@@ -1982,14 +1982,62 @@ def _():
         extra = root / "Unprocessed" / "106NCD90"
         extra.mkdir()
         lib.refresh_folders()
-        assert lib.fs.index(str(extra)).isValid() and lib.folder == new
-        assert lib.tree.isExpanded(lib.fs.index(str(root / "Unprocessed")))
+        assert lib.tree.item_for(str(extra)) is not None and lib.folder == new
+        assert lib.tree.is_expanded(str(root / "Unprocessed"))
     finally:
         QtWidgets.QMessageBox.question = real
         w.server.close()
         w.deleteLater()
         app.processEvents()
     return "105NCD90 shown and opened after import"
+
+
+@check("library tab: the library can hold several folders (e.g. two cameras) (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import core
+    from unveil.app import MainWindow
+    a = TMP / "multi" / "ND90" / "Unprocessed" / "100NCD90"
+    b = TMP / "multi" / "CR6MII" / "100CANON"
+    for f in (a, b):
+        f.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(b / "IMG_0001.jpg"), cv2.cvtColor(scene(300, 200, 1), cv2.COLOR_RGB2BGR))
+    w = MainWindow()
+    try:
+        lib = w.library
+        lib.set_roots([str(TMP / "multi" / "ND90")])
+        lib.add_root(str(TMP / "multi" / "CR6MII"))
+        assert len(lib.roots()) == 2 and lib.tree.topLevelItemCount() == 2, lib.roots()
+        lib.add_root(str(b))                                      # already inside the library: no new entry
+        assert len(lib.roots()) == 2
+        assert core.load_state()["library_roots"] == lib.roots()
+        assert lib.tree.reveal(str(b)) and Path(lib.tree.current_path()) == b
+        lib.open_folder(b)
+        t = time.time()
+        while len(getattr(lib, "entries", [])) < 1 and time.time() - t < 20:
+            app.processEvents()
+            time.sleep(0.02)
+        assert len(lib.entries) == 1
+        assert lib._inside_root(str(a)) and not lib._inside_root(str(TMP))
+        # restored the same way on the next start
+        w2_roots = core.load_state()["library_roots"]
+        lib.set_roots([])
+        lib.set_roots(w2_roots)
+        assert lib.tree.topLevelItemCount() == 2
+        lib.remove_root(str(TMP / "multi" / "CR6MII"))
+        assert lib.roots() == [str(TMP / "multi" / "ND90")] and lib.folder is None and b.is_dir()
+        # a folder that holds library folders replaces them
+        lib.add_root(str(TMP / "multi"))
+        assert lib.roots() == [str(TMP / "multi")], lib.roots()
+    finally:
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+    return "two folders shown, kept between starts, one removed (nothing deleted)"
 
 
 @check("library tab: right-click sets the filter tag of every selected photo (needs Qt)")
