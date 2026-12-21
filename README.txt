@@ -18,6 +18,16 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.7.4
+  - Two new filter tags in the Library: 470nm (hyper color: near-natural colour with an
+    infrared tint) and 850nm (deep infrared, black and white), each with its own looks.
+  - A filter card: in Develop (under the look list) and in the Library's "Filter used"
+    section, a line says what the photo's filter gives - the look to expect, how much
+    colour is left, about how many stops it costs and what to try first.
+  - Light check: for RAW photos, Develop reads the sensor's own colour balance and warns
+    when the light had almost no infrared (LED or fluorescent lighting) - those photos
+    come out dim and hard to white balance, and the infrared looks won't do much.
+
 New in 1.7.3
   - Develop's histogram is now a scope with three views, like darktable's: Histogram
     (each channel drawn as its own coloured line instead of overlapping filled

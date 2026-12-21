@@ -164,6 +164,10 @@ class LibraryTab(QtWidgets.QWidget):
         s.row(self.tag_box, button("Tag selected", self.tag_selected), None)
         s.row(hint("Select a run of photos (Shift+click) and tag the filter. Develop then opens them with the "
                    "matching RAW white balance and lists that filter's looks first; Clean selected uses it too."))
+        self.filter_card = hint("")                    # what the chosen filter gives
+        s.row(self.filter_card)
+        self.tag_box.currentIndexChanged.connect(
+            lambda _: self.filter_card.setText(LB.filter_card(self.tag_box.currentData() or "")))
         rl.addWidget(s)
 
         s = Section("Rating and label", key="library:rating")

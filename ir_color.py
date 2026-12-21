@@ -97,6 +97,10 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
         fr = H.RawFrame(path)
         try:
             if fr.bayer:
+                try:
+                    info["raw_stats"] = raw_stats(fr)
+                except Exception:
+                    pass
                 info["repaired"] = clean_raw_frame(fr, hotpixel_map)
             wb = H.resolve_wb(fr.raw, H.parse_raw_wb(raw_wb))
             out = H.render_bayer(fr.raw, 16, wb=wb, headroom=headroom)
@@ -131,6 +135,41 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
         info["rotated_from"] = o
     info["kind"] = "image"
     return np.ascontiguousarray(img), info
+
+
+def raw_stats(fr, step=4):
+    """What the sensor recorded before any white balance: mean of each colour channel
+    (0..1 of the raw range, black subtracted, clipped photosites left out), the share
+    clipped and the mean level. Read from every step-th photosite of each colour.
+    Used to tell the light: infrared reaches all three colour channels alike, while
+    LED and fluorescent light has almost none (see light_check)."""
+    raw = fr.raw
+    m = raw.raw_image_visible
+    cols = raw.raw_colors_visible
+    desc = raw.color_desc.decode("latin1") if isinstance(raw.color_desc, bytes) else str(raw.color_desc)
+    blacks = list(raw.black_level_per_channel)
+    white = float(raw.white_level)
+    sums = {}
+    clip = tot = 0
+    for dy in (0, 1):
+        for dx in (0, 1):
+            c = int(cols[dy, dx])
+            letter = desc[c] if c < len(desc) else "G"
+            letter = "G" if letter in "G" else letter
+            blk = float(blacks[c] if c < len(blacks) else blacks[0])
+            sub = m[dy::2 * step, dx::2 * step].astype(np.float32)
+            rng = max(1.0, white - blk)
+            hi = sub >= blk + 0.98 * rng
+            clip += int(hi.sum())
+            tot += sub.size
+            v = (sub[~hi] - blk) / rng
+            s0, n0 = sums.get(letter, (0.0, 0))
+            sums[letter] = (s0 + float(np.clip(v, 0, None).sum()), n0 + int(v.size))
+    mean = {k: (s / n if n else 0.0) for k, (s, n) in sums.items()}
+    out = {k: round(mean.get(k, 0.0), 6) for k in "RGB"}
+    out["clip"] = round(clip / max(1, tot), 5)
+    out["level"] = round((out["R"] + 2 * out["G"] + out["B"]) / 4, 6)
+    return out
 
 
 def exif_orientation(path):
@@ -1903,8 +1942,27 @@ BUILTIN_PRESETS = [
      "params": {"mixer": SWAP_RB, "auto_levels": True, "shadow_tone": -25, "highlight_tone": 25}},
     {"name": "Swap + infrared film glow (LifePixel film glow)", "filters": ["590", "665", "720"],
      "params": {"mixer": SWAP_RB, "auto_levels": True, "glow": 30, "glow_radius": 0.8}},
-    {"name": "Infrared black & white", "filters": ["720", "665", "any"],
+    {"name": "Infrared black & white", "filters": ["720", "665", "850", "any"],
      "params": {"mono": True, "gray": [70, 30, 0], "auto_levels": True, "contrast": 25}},
+    {"name": "Infrared black & white - 850nm (bright foliage, dark sky)", "filters": ["850", "720"],
+     "about": "Deep infrared (850nm and longer) records almost no colour, so the three channels are mixed "
+              "evenly into black and white: leaves and grass glow white, blue sky and water go dark.",
+     "params": {"mono": True, "gray": [34, 33, 33], "auto_levels": True, "contrast": 22, "gamma": 1.05}},
+    {"name": "Infrared black & white - 850nm, soft glow", "filters": ["850", "720"],
+     "about": "The 850nm black and white with a soft glow around the bright foliage, like infrared film.",
+     "params": {"mono": True, "gray": [34, 33, 33], "auto_levels": True, "contrast": 16, "glow": 25,
+                "glow_radius": 0.8}},
+    {"name": "Hyper color 470nm - natural colour, infrared tint", "filters": ["470"],
+     "about": "A 470nm filter passes blue, green and red as well as infrared, so colours stay close to "
+              "natural (skin looks right) with an infrared tint in foliage. No channel swap: neutral "
+              "midtones and a little vibrance.",
+     "params": {"auto_levels": True, "auto_color": True, "vibrance": 15}},
+    {"name": "Hyper color 470nm - golden foliage", "filters": ["470"],
+     "about": "Natural colour from a 470nm filter with the infrared-lit foliage pushed to gold and the sky "
+              "kept blue.",
+     "params": {"auto_levels": True, "auto_color": True, "vibrance": 10,
+                "ranges": _rng(Yellows={"hue": -8, "sat": 20}, Greens={"hue": -15, "sat": 10},
+                               Blues={"sat": 10})}},
 ]
 
 

@@ -784,6 +784,18 @@ def _():
         dv.request(True)
         assert wait(lambda: dv.hist.hist is not None), "no histogram"
         assert dv.hist.wave is not None and dv.hist.wave.shape[0] == 3, "no waveform"
+        from unveil import library as LB_
+        LB_.tags().set([f], "720")                        # a tagged photo shows what its filter gives
+        try:
+            dv.load(f, keep_view=False)
+            assert wait(lambda: not dv.loading and dv.base is not None), "reload failed"
+            assert dv.filter_lbl.isVisibleTo(dv) and "2 stops" in dv.filter_lbl.text(), dv.filter_lbl.text()
+            assert not dv.light_lbl.isVisibleTo(dv)       # a TIFF has no RAW channels to judge
+        finally:
+            LB_.tags().set([f], "")
+        dv.load(f, keep_view=False)
+        assert wait(lambda: not dv.loading and dv.base is not None), "reload failed"
+        assert not dv.filter_lbl.isVisibleTo(dv)
         from unveil import develop_tools as DTL_
         for m in DTL_.SCOPE_MODES:                        # every scope draws, and the choice is remembered
             dv.hist.set_mode(m)
@@ -935,6 +947,71 @@ def _():
     tif.write_bytes(_tiff_blob([(0x0112, "short", 3)]))
     assert F.cr3_preview_bytes(tif) is None and F.raw_orientation(tif) == 3
     return f"full JPEG {len(jb)} bytes and preview found, orientation 6, thumbnail in colour {rgb.shape[1]}x{rgb.shape[0]}"
+
+
+@check("filters: 470nm and 850nm tags, filter cards (look, colour, stops) and their looks")
+def _():
+    from unveil import library as LB
+    for k in ("470", "850"):
+        assert k in LB.FILTERS and k in LB.FILTER_INFO, k
+    for k in LB.FILTERS:
+        if k:
+            assert k in LB.FILTER_INFO, f"no filter card for {k}"
+    c720, c850, c470 = LB.filter_card("720"), LB.filter_card("850"), LB.filter_card("470")
+    assert "2 stops" in c720 and "4 stops" in c850 and "half a stop" in c470, (c720, c850, c470)
+    assert LB.filter_card("") == "" and LB.filter_card("nonsense") == ""
+    names = {p["name"]: p for p in C.BUILTIN_PRESETS}
+    for fam in ("470", "850"):
+        looks = [p for p in C.BUILTIN_PRESETS if fam in (p.get("filters") or [])]
+        assert len(looks) >= 2, fam
+    img = (np.random.default_rng(3).random((60, 90, 3)) * 0.8 + 0.1).astype(np.float32)
+    bw = names["Infrared black & white - 850nm (bright foliage, dark sky)"]
+    p = C.merge_params(bw["params"])
+    steps = C.build_steps(p, bw.get("steps") or [], 1.0)
+    ctx = C.measure(steps, img, img.shape[1], C.mask_context(p, img.shape[1], img.shape[0], None))
+    o = np.asarray(C.render_full((img * 65535).astype(np.uint16), steps, ctx), np.float32)
+    assert np.abs(o[..., 0] - o[..., 1]).max() < 0.02 and np.abs(o[..., 1] - o[..., 2]).max() < 0.02, "not mono"
+    return f"{len(LB.FILTERS) - 1} filter tags with cards; 720: {c720[:60]}..."
+
+
+@check("light check: little infrared in the light (LED / fluorescent) is spotted from the RAW's channels")
+def _():
+    from unveil import library as LB
+
+    class _Raw:
+        def __init__(self, r, g, b):
+            m = np.zeros((40, 60), np.uint16)
+            m[0::2, 0::2] = 512 + r
+            m[0::2, 1::2] = 512 + g
+            m[1::2, 0::2] = 512 + g
+            m[1::2, 1::2] = 512 + b
+            m[0, 0] = 16383                               # one clipped photosite: left out
+            self.raw_image_visible = m
+            self.raw_colors_visible = np.array([[0, 1], [3, 2]])
+            self.color_desc = b"RGBG"
+            self.black_level_per_channel = [512, 512, 512, 512]
+            self.white_level = 16383
+
+    class _Fr:
+        def __init__(self, *rgb):
+            self.raw = _Raw(*rgb)
+    st = C.raw_stats(_Fr(4000, 1000, 500), step=1)
+    assert abs(st["R"] - 4000 / 15871) < 1e-3 and abs(st["G"] - 1000 / 15871) < 1e-3, st
+    assert 0 < st["clip"] < 0.01
+    day590 = {"R": 0.3, "G": 0.1, "B": 0.05, "clip": 0, "level": 0.14}     # green/red 0.33: plenty of infrared
+    led590 = {"R": 0.3, "G": 0.03, "B": 0.01, "clip": 0, "level": 0.09}    # 0.1: almost only visible red
+    assert LB.light_check("590", day590) == "" and LB.light_check("590", led590)
+    day_full = {"R": 0.4, "G": 0.34, "B": 0.27, "clip": 0, "level": 0.33}
+    led_full = {"R": 0.2, "G": 0.26, "B": 0.2, "clip": 0, "level": 0.23}
+    assert LB.light_check("full", day_full) == "" and LB.light_check("full", led_full)
+    m_sun = {"exposure": 1 / 2000, "fnumber": 8, "iso": 200}
+    m_dark = {"exposure": 1 / 15, "fnumber": 3.5, "iso": 6400}
+    ir = {"R": 0.2, "G": 0.11, "B": 0.08, "clip": 0, "level": 0.12}
+    dim = {"R": 0.01, "G": 0.006, "B": 0.004, "clip": 0, "level": 0.006}
+    assert LB.light_check("720", ir, m_sun) == "" and LB.light_check("720", dim, m_dark)
+    assert LB.light_check("", led590) == "" and LB.light_check("590", None) == ""
+    assert LB.light_check("590", dict(led590, clip=0.2)) == ""            # mostly blown out: can't tell
+    return "590 LED / full-spectrum LED / dim 720 flagged; daylight left alone"
 
 
 LENSFUN_XML = """<lensdatabase version="1">

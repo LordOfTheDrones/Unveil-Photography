@@ -30,7 +30,7 @@ from . import dustmap as DM
 from . import lenses as LN
 from .core import C, F, H, R
 from .widgets import (Section, SliderRow, Bridge, PhotoCanvas, accent, button, hbox, hint,
-                      np_to_qimage, scroll_panel)
+                      np_to_qimage, scroll_panel, COLORS)
 
 Qt = QtCore.Qt
 
@@ -333,6 +333,14 @@ class DevelopTab(QtWidgets.QWidget):
         s.row(self.remember_lbl)
         self.about_lbl = hint("")
         s.row(self.about_lbl)
+        self.filter_lbl = hint("")                    # what the photo's filter tag gives
+        self.filter_lbl.setVisible(False)
+        s.row(self.filter_lbl)
+        self.light_lbl = QtWidgets.QLabel("")         # little infrared in the light (LEDs?)
+        self.light_lbl.setWordWrap(True)
+        self.light_lbl.setStyleSheet(f"color: {COLORS.get('warn', '#e0923a')};")
+        self.light_lbl.setVisible(False)
+        s.row(self.light_lbl)
         self._fill_presets()
 
         # --- Photoshop action
@@ -735,6 +743,20 @@ class DevelopTab(QtWidgets.QWidget):
             cb.setMinimumContentsLength(8)
             cb.setSizePolicy(QtWidgets.QSizePolicy.Expanding, cb.sizePolicy().verticalPolicy())
         self.sync_controls()
+
+    def _update_light_label(self, info):
+        """Warn when the RAW's own channel balance says the light had little infrared."""
+        try:
+            warn = LB.light_check(getattr(self, "_tag", ""), info.get("raw_stats"), self.meta)
+        except Exception as e:
+            core.alog(f"Develop: light check failed: {e}", "warning")
+            warn = ""
+        if info.get("raw_stats"):
+            st = info["raw_stats"]
+            core.alog(f"Develop: raw channels R {st.get('R')} G {st.get('G')} B {st.get('B')} "
+                      f"(tag {getattr(self, '_tag', '') or '-'}) -> {'little infrared' if warn else 'ok'}")
+        self.light_lbl.setText(warn)
+        self.light_lbl.setVisible(bool(warn))
 
     def _all(self, open_):
         for s in self.sections:
@@ -1407,6 +1429,11 @@ class DevelopTab(QtWidgets.QWidget):
             if fam != self.family:
                 self.family = fam
                 self._fill_presets()
+            card = LB.filter_card(tag)
+            self.filter_lbl.setText(card)
+            self.filter_lbl.setVisible(bool(card))
+            self.light_lbl.setVisible(False)
+            self._tag = tag
         raw_wb = self._raw_wb_value()
         use_dt = self._engine() == "darktable" and H.is_raw(path)
         dt = self.darktable() if use_dt else None
@@ -1534,6 +1561,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.nlf = info.pop("_nlf", None)
         self.headroom = float(info.get("headroom", 1.0) or 1.0)
         self.selected_adj = None
+        self._update_light_label(info)
         if self.base is None:                       # a video frame
             self.base = img
         if self.base_lc is None:

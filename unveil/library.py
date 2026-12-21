@@ -33,6 +33,8 @@ FILTERS = {
     "590": ("Super Color 590nm", "LifePixel Super Color 590nm", "590"),
     "665": ("665nm", "As shot (camera)", "665"),
     "720": ("Hoya R72 / 720nm", "Hoya R72 infrared", "720"),
+    "850": ("850nm (deep infrared, black and white)", "Hoya R72 infrared", "850"),
+    "470": ("470nm (hyper color)", "As shot (camera)", "470"),
     "full": ("Full spectrum (no filter)", "As shot (camera)", "full"),
     "uv": ("UV bandpass", "As shot (camera)", "uv"),
     "irchrome": ("Kolari IR Chrome", "As shot (camera)", "irchrome"),
@@ -42,6 +44,112 @@ FILTERS = {
     "ha": ("H-alpha narrowband (night sky)", "As shot (camera)", "ha"),
     "dual": ("Dual-band H-alpha + OIII (night sky)", "As shot (camera)", "dual"),
 }
+# What each filter gives (shown in Develop): (the look, how much colour is left, stops of
+# light it costs on a converted camera compared with no filter, what to try first).
+# Stops for 470-850 are the usual published figures (ir.dev's filter reference); the
+# others are left out where no reliable number exists.
+FILTER_INFO = {
+    "none": ("visible light only", "full colour", None, "the normal looks"),
+    "vis": ("visible light only (infrared blocked)", "full colour", None, "the normal looks"),
+    "470": ("near-natural colour with an infrared tint; skin looks right", "most colour", 0.5,
+            "the Hyper color looks, without a channel swap"),
+    "550": ("strong false colour: deep reds and blues", "lots of colour", 1.0,
+            "Aerochrome by white balance, or a swap"),
+    "590": ("golden-orange foliage and blue sky after a red/blue swap", "lots of colour", 1.0,
+            "a red/blue swap, Aerochrome looks"),
+    "665": ("strong colour with more infrared contrast and brighter foliage", "medium colour", 1.5,
+            "a red/blue swap, the 665nm looks"),
+    "720": ("glowing white foliage and dark sky", "a little colour", 2.0,
+            "a red/blue swap for blue sky, or black and white"),
+    "850": ("black and white: foliage glows white, sky goes dark", "almost no colour", 4.0,
+            "the 850nm black and white looks"),
+    "full": ("everything from UV to infrared at once (pink or magenta)", "colour depends on any lens filter",
+             None, "Original, or tag the filter you put on the lens"),
+    "uv": ("ultraviolet only", "false colour from the lens and filter", None, "the UV looks"),
+    "irchrome": ("Aerochrome-like red foliage straight from the camera", "lots of colour", None,
+                 "the IR Chrome looks"),
+    "candy": ("pink foliage and turquoise sky after a swap", "lots of colour", None, "the Candy Chrome looks"),
+    "blueir": ("blue light + infrared, for plant health (NDVI)", "two channels", None, "the NDVI looks"),
+    "redir": ("red light + infrared, for plant health (NDVI)", "two channels", None, "the NDVI looks"),
+    "ha": ("hydrogen-alpha (night sky nebulae)", "one deep red line", None, "the nebula looks"),
+    "dual": ("hydrogen-alpha + oxygen III (night sky)", "two lines", None, "the nebula looks"),
+}
+
+
+def filter_card(tag):
+    """One short paragraph about a filter tag for Develop, or ''."""
+    name = FILTERS.get(tag, ("", None, None))[0]
+    inf = FILTER_INFO.get(tag)
+    if not tag or not inf:
+        return ""
+    look, colour, stops, tip = inf
+    out = f"Filter: {name}. Expect {look}; {colour}."
+    if stops:
+        n = "half a stop" if stops == 0.5 else f"{stops:g} stop{'s' if stops != 1 else ''}"
+        out += f" About {n} darker than no filter."
+    out += f" Its looks are listed first; try {tip}."
+    return out
+
+
+# What the light was like. Infrared reaches the green and blue photosites too (on the
+# D90 behind a 720nm filter: green 0.56 x red, blue 0.39 x red), while the visible light
+# an orange filter passes reaches almost only red. White LEDs and fluorescent tubes
+# give almost no infrared. Tuned on 191 of the user's D90 and R6 Mark II RAW files
+# (tests/light_probe.py, Dec 21 2026): 590nm daylight green/red 0.26-0.44, 590nm city
+# night 0.17-0.26; full spectrum daylight green/red 0.75-0.96, LED-lit rooms 1.2-1.3
+# (natural colours), visible-only (hot mirror) 0.95-2.5.
+LOW_IR_GREEN_PER_RED = {"590": 0.17, "550": 0.17, "665": 0.15}
+
+
+def light_check(tag, stats, meta=None):
+    """A warning (str) when a RAW photo looks lit by LEDs or fluorescent light (little
+    infrared), else ''. stats: ir_color.raw_stats; meta: ISO, shutter, aperture."""
+    if not stats or tag not in LOW_IR_GREEN_PER_RED and tag not in ("720", "850", "full", "none"):
+        return ""
+    r, g, b = (max(1e-6, float(stats.get(k, 0))) for k in "RGB")
+    if stats.get("level", 0) < 0.002:
+        return ""                                         # too dark to tell
+    msg = ("Little infrared in this photo's light (LED, fluorescent or street lights?). Expect it to look dim "
+           "and hard to white balance; the infrared looks won't work well. Sunlight, halogen or "
+           "incandescent bulbs and flash give plenty of infrared.")
+    if tag in LOW_IR_GREEN_PER_RED:
+        # behind an orange/red filter the green and blue photosites see infrared only:
+        # almost none means the light had almost no infrared
+        if g / r < LOW_IR_GREEN_PER_RED[tag] and stats.get("clip", 0) < 0.05:
+            return msg
+        return ""
+    if tag in ("full", "none"):
+        # without a filter infrared lifts red well above green; a normal-camera balance
+        # (green above red) means the light had little infrared
+        if g / r > FULL_LOW_IR and stats.get("clip", 0) < 0.05:
+            return ("Almost no infrared reached the sensor: the colours are those of a normal camera. The light "
+                    "was probably LED or fluorescent (or a hot-mirror filter was on the lens - if so, tag the "
+                    "photo 'Visible bandpass / hot mirror'). Infrared looks won't do much here.")
+        return ""
+    ev = scene_ev(stats, meta)
+    if ev is not None and ev < DEEP_IR_MIN_EV:
+        return ("Very little light got through the infrared filter for this exposure - the light was probably "
+                "LED or fluorescent, which gives almost no infrared. Sunlight, halogen or incandescent bulbs "
+                "and flash work much better.")
+    return ""
+
+
+FULL_LOW_IR = 1.05                # green/red above this without a filter: visible-only light
+DEEP_IR_MIN_EV = -1.0             # D90 720nm photos: 2.7 (snowy overcast) to 10.4 (sun)
+
+
+def scene_ev(stats, meta):
+    """How bright the scene was in the light the sensor recorded (log2 units like an EV,
+    from the mean raw level, ISO, shutter and aperture), or None."""
+    import math
+    m = meta or {}
+    t, n, iso = m.get("exposure"), m.get("fnumber"), m.get("iso")
+    lv = float((stats or {}).get("level", 0))
+    if not (t and n and iso and lv > 0):
+        return None
+    return math.log2(lv * n * n / t * 100.0 / iso)
+
+
 LABELS = ["red", "yellow", "green", "blue", "purple"]          # Darktable's colour label order
 LABEL_COLORS = {"red": "#e5534b", "yellow": "#d6c24a", "green": "#57ab5a", "blue": "#539bf5", "purple": "#b083f0"}
 PHOTO_EXTS = set(core.PHOTO_EXTS)
