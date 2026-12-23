@@ -18,6 +18,20 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.9
+  - Your own white balance for each camera and filter: open a RAW photo of a grey or
+    white card (or sunlit foliage) taken with the filter, choose the filter in the Look
+    panel, then Adjust > "Save for this filter" and click the card. Photos from that
+    camera with that filter tag start with it from then on, also when they are cleaned.
+    The built-in 590nm and R72 values were measured on a D90; other cameras differ.
+    Measuring again doesn't change photos you have already edited.
+  - Temperature and Tint follow the colours you see after a channel swap: warmer is
+    warmer, where a red/blue swap used to turn it round. The slider's number changes
+    when you swap; the photo doesn't, and saved edits look the same.
+  - Clean and Combine keep the gradients in very strong colours, as Develop does (Clean >
+    Output has a switch). Photos already cleaned stay as they are; clean them again to
+    change them. Off for NDVI filter tags. Night-sky stacking works as before.
+
 New in 1.8
   - New Develop layout: a strip of tools at the right edge (Look, Adjust, Crop,
     Retouch, Masks, Export), each with its own short panel.

@@ -103,6 +103,11 @@ class CleanTab(QtWidgets.QWidget):
         self.layout_box = QtWidgets.QComboBox()
         self.layout_box.addItems(list(core.LAYOUT_CHOICES))
         s.row(self.layout_box, label="Arrange as")
+        self.soft_chk = QtWidgets.QCheckBox("Keep gradients in very strong colours")
+        self.soft_chk.setToolTip("RAW files: a deep infrared sky keeps its shades instead of turning into one flat "
+                                 "colour. Same as in Develop. Switch it off for photos you want to measure NDVI "
+                                 "from; sets sent from the Library with an NDVI filter tag do that by themselves.")
+        s.row(self.soft_chk)
         self.bright = QtWidgets.QDoubleSpinBox()
         self.bright.setRange(-3, 3)
         self.bright.setSingleStep(0.5)
@@ -142,7 +147,7 @@ class CleanTab(QtWidgets.QWidget):
             w.editingFinished.connect(later)
         for w in (self.format_box, self.rawwb_box, self.layout_box, self.noise_box):
             w.currentTextChanged.connect(later)
-        for w in (self.recursive_chk, self.skip_chk, self.blur_chk, self.detect_chk, self.detect_iso_chk,
+        for w in (self.recursive_chk, self.soft_chk, self.skip_chk, self.blur_chk, self.detect_chk, self.detect_iso_chk,
                   self.newonly_chk, self.diag_chk):
             w.toggled.connect(later)
         self.bright.valueChanged.connect(later)
@@ -205,6 +210,7 @@ class CleanTab(QtWidgets.QWidget):
             if s.get(key):
                 box.setCurrentText(s[key])
         self.bright.setValue(float(s.get("bright_stops") or 0))
+        self.soft_chk.setChecked(bool(s.get("soft_gamut")))
         self.skip_chk.setChecked(bool(s.get("skip_existing")))
         self.blur_chk.setChecked(bool(s.get("blur_check")))
         self.detect_chk.setChecked(bool(s.get("detect_each")))
@@ -220,7 +226,7 @@ class CleanTab(QtWidgets.QWidget):
                  raw_format=self.format_box.currentText(), raw_wb=self.rawwb_box.currentText(),
                  layout=self.layout_box.currentText(), bright_stops=float(self.bright.value()),
                  noise=self.noise_box.currentText(), skip_existing=self.skip_chk.isChecked(),
-                 blur_check=self.blur_chk.isChecked(), detect_each=self.detect_chk.isChecked(),
+                 soft_gamut=self.soft_chk.isChecked(), blur_check=self.blur_chk.isChecked(), detect_each=self.detect_chk.isChecked(),
                  detect_each_iso=1600 if self.detect_iso_chk.isChecked() else 0,
                  new_only=self.newonly_chk.isChecked(), diagnostics=self.diag_chk.isChecked(),
                  workers=0, cpu_cores=0)       # automatic: cores and memory decide

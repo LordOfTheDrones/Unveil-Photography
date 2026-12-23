@@ -306,7 +306,7 @@ class RawFrame:
                                             no_auto_bright=not auto, bright=bright)
             return self.raw.postprocess(use_camera_wb=True, output_bps=bps,
                                         no_auto_bright=not auto, bright=bright)
-        return render_bayer(self.raw, bps, auto, bright, wb=wb)
+        return render_bayer(self.raw, bps, auto, bright, wb=wb, soft_gamut=getattr(args, "soft_gamut", False))
 
     def close(self):
         self.raw.close()
@@ -2723,6 +2723,9 @@ def build_parser():
                         help="[RAW] white balance: as-shot (camera), auto (grey world per photo), "
                              "590 (LifePixel Super Color), r72 (Hoya R72) or R,G,B multipliers. "
                              "Also sets the DNG's as-shot white balance.")
+        sp.add_argument("--soft-gamut", action="store_true",
+                        help="[RAW] very saturated colours keep their gradients instead of being cut off "
+                             "(leave it out for photos NDVI is measured from)")
         sp.add_argument("--raw-border", type=int, default=10,
                         help="[RAW] pixels trimmed from each edge (noisy sensor edge, as the camera does; 0 = keep)")
         sp.add_argument("--libraw-render", action="store_true",
