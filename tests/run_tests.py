@@ -3132,6 +3132,130 @@ def _():
     return f"error {e0:.4f} -> {e1:.4f} (Normal) / {e2:.4f} (High quality)"
 
 
+@check("strong colours: RAW development and mixes keep a sky's gradient; ordinary colours and old edits don't change")
+def _():
+    import ir_hotpixel_fix as H
+
+    class Raw:                                     # a camera matrix that sends saturated colours outside sRGB
+        camera_whitebalance = np.array([1.0, 1.0, 1.0, 1.0])
+        daylight_whitebalance = np.array([1.0, 1.0, 1.0, 1.0])
+        rgb_xyz_matrix = np.vstack([np.linalg.inv(np.array([[1.8, -0.6, -0.2], [-0.3, 1.6, -0.3], [0.0, -0.7, 1.7]]))
+                                    @ np.linalg.inv(H._XYZ_SRGB), np.zeros(3)])
+
+        class sizes:
+            flip = 0
+    t = np.linspace(0, 1, 400, dtype=np.float32)
+    sky = np.stack([0.5 + 0 * t, 0.3 - 0.1 * t, 0.10 - 0.09 * t], -1)[None].repeat(4, 0)
+    cam = (sky * 65535).astype(np.uint16)
+    hard = H.finish_camera_rgb(cam, Raw, 16)
+    soft = H.finish_camera_rgb(cam, Raw, 16, soft_gamut=True)
+    flat = [int((x[0, :, 2] == 0).sum()) for x in (hard, soft)]
+    assert flat[0] > 200 and flat[1] == 0, flat
+    assert (np.diff(soft[0, :, 2].astype(int)) <= 0).all(), "still darkens steadily"
+    assert np.array_equal(hard[..., 0], soft[..., 0]), "the strongest channel stays"
+    plain = np.random.default_rng(0).uniform(0.3, 1.0, (50, 60, 3)).astype(np.float32)
+    assert np.array_equal(H.compress_gamut(plain.copy()), plain), "ordinary colours untouched"
+    black = np.zeros((3, 3, 3), np.float32) - 0.1
+    assert np.isfinite(H.compress_gamut(black)).all()
+
+    rows = [[-60, -40, 200], [0, 100, 0], [100, 0, 0]]
+    img = np.stack([0.5 + 0.4 * t, 0.5 + 0 * t, 0.4 - 0.2 * t], -1)[None].astype(np.float32)
+    a, b = C.op_mixer(img.copy(), rows), C.op_mixer(img.copy(), rows, soft=True)
+    assert (a[0, :, 0] == 0).sum() > 100 and (b[0, :, 0] == 0).sum() == 0
+    assert np.array_equal(C.op_mixer(img.copy(), C.SWAP_RB), C.op_mixer(img.copy(), C.SWAP_RB, soft=True))
+    # an edit saved before 1.7.5 has no value for it: as before
+    assert C.merge_params({"temp": 10})["gamut"] == "clip"
+    st = C.build_steps({"mixer": rows, "gamut": "soft"})
+    assert [s["soft"] for s in st if s["op"] == "mixer"] == [True]
+    from unveil import library as LB
+    assert LB.gamut_for("720") == LB.gamut_for(None) == "soft" and LB.gamut_for("blueir") == "clip"
+    return f"cut-off sky pixels {flat[0]} -> {flat[1]} of 400"
+
+
+@check("white balance: Temperature / Tint to 200; up to 100 as before")
+def _():
+    for v in range(-100, 101, 10):
+        g = C.wb_gains({"temp": v, "tint": v})
+        old = [2 ** (0.6 * v / 100), 2 ** (-0.6 * v / 100), 2 ** (-0.6 * v / 100)]
+        assert np.allclose(g, old, rtol=1e-12), (v, g, old)
+    s = [C.wb_stops(v) for v in range(-200, 201)]
+    assert (np.diff(s) > 0).all() and abs(s[-1] - 3) < 1e-9 and abs(s[0] + 3) < 1e-9
+    assert abs((C.wb_stops(100.1) - C.wb_stops(99.9)) / 0.2 - 0.006) < 1e-4, "no jump at 100"
+
+
+@check("Develop: strong colours - new photos keep gradients, old edits and NDVI don't; ticking it develops again")
+def _():
+    from PySide6 import QtWidgets
+    from unveil import develop_store as DS
+    from unveil import develop_tab as DV
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    f, f2 = TMP / "gamut_new.NEF", TMP / "gamut_old.NEF"
+    for x in (f, f2):
+        x.write_bytes(b"x" * 100)
+    calls = []
+
+    def fake(path, mp=None, raw_wb="as-shot", headroom=1.0, soft_gamut=False, **k):
+        calls.append((Path(path).name, soft_gamut))
+        return (scene(300, 200).astype(np.uint16) * 60), {"path": str(path), "name": Path(path).name, "kind": "raw",
+                                                          "headroom": headroom, "soft_gamut": soft_gamut}
+    real, C.load_photo = C.load_photo, fake
+    dv = DV.DevelopTab(Main())
+
+    def wait():
+        t0 = time.time()
+        while dv.loading and time.time() - t0 < 20:
+            app.processEvents()
+            time.sleep(0.01)
+        assert not dv.loading
+    try:
+        dv.load(f)
+        wait()
+        assert calls[-1] == (f.name, True) and dv.gamut_chk.isChecked(), calls
+        dv.gamut_chk.click()
+        wait()
+        assert calls[-1] == (f.name, False), calls
+        dv.gamut_chk.click()
+        wait()
+        assert calls[-1] == (f.name, True), calls
+        dv.apply_preset(next(p["name"] for p in C.BUILTIN_PRESETS if p["name"].startswith("Red/blue swap")))
+        assert dv._soft_gamut(), "a look leaves the choice alone"
+        dv.apply_preset(next(p["name"] for p in C.BUILTIN_PRESETS if p["name"].startswith("NDVI")))
+        wait()
+        assert calls[-1] == (f.name, False), calls
+        old = dv._snapshot()
+        old["params"].pop("gamut")
+        DS.put(f2, old)
+        assert not dv._predict_gamut(f2)
+        dv.load(f2)
+        wait()
+        assert calls[-1] == (f2.name, False) and not dv.gamut_chk.isChecked(), calls
+        dv.load(f)
+        wait()
+        assert calls[-1] == (f.name, False), "its own edit came back"
+        # a look applied while the file is still being decoded
+        DS.forget(f2)
+        dv.reset_all()
+        dv.load(f2)
+        dv.params["gamut"] = "clip"
+        wait()
+        t0 = time.time()
+        while calls[-1] != (f2.name, False) and time.time() - t0 < 20:
+            app.processEvents()
+            time.sleep(0.01)
+        wait()
+        assert calls[-2:] == [(f2.name, True), (f2.name, False)], calls
+    finally:
+        C.load_photo = real
+        DS.forget(f)
+        DS.forget(f2)
+        dv.close()
+    return f"{len(calls)} developments"
+
+
 @check("hot-pixel engine: fingerprint and cleaning history")
 def _():
     f = TMP / "fp.NEF"

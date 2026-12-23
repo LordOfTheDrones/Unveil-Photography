@@ -45,7 +45,8 @@ RETOUCH = ("spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h"
 PER_PHOTO = ("wb", "temp", "tint", "exposure") + RETOUCH          # kept when a look is applied
 LOOK_DETAIL = ("nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze",
                "tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail")
-CAMERA = ("auto_dust", "lens_on", "lens_name", "lens_dist", "lens_tca", "lens_vig", "flat", "flat_strength")
+CAMERA = ("auto_dust", "lens_on", "lens_name", "lens_dist", "lens_tca", "lens_vig", "flat", "flat_strength",
+          "gamut")
 DETAIL = LOOK_DETAIL + CAMERA
 
 
@@ -391,8 +392,16 @@ class DevelopTab(QtWidgets.QWidget):
         self.dt_timer.setSingleShot(True)
         self.dt_timer.setInterval(900)
         self.dt_timer.timeout.connect(self._redevelop)
-        self._slider(s, "Temperature", "temp", -100, 100)
-        self._slider(s, "Tint", "tint", -100, 100)
+        self.gamut_chk = QtWidgets.QCheckBox("Keep gradients in very strong colours")
+        self.gamut_chk.setToolTip("Infrared colours are often too strong for a normal photo, and get cut off: a sky "
+                                  "becomes one flat colour. This squeezes them in smoothly instead (RAW files "
+                                  "developed by Unveil, and channel mixes that subtract a channel).\n"
+                                  "Off for edits made before Unveil 1.7.5, so they look the same, and for NDVI.")
+        self.gamut_chk.clicked.connect(self._gamut_changed)
+        s.row(self.gamut_chk)
+        wide = "Beyond 100 the slider gets stronger quickly, for infrared filters far from daylight."
+        _tip(self._slider(s, "Temperature", "temp", -200, 200), wide)
+        _tip(self._slider(s, "Tint", "tint", -200, 200), wide)
         self._slider(s, "Exposure", "exposure", -3, 3, "{:+.2f} EV", 0.0)
         s.row(hint("For colour infrared, pick foliage or a grey card before swapping channels."))
 
@@ -838,6 +847,9 @@ class DevelopTab(QtWidgets.QWidget):
             chk.blockSignals(True)
             chk.setChecked(bool(self.params.get(k)))
             chk.blockSignals(False)
+        self.gamut_chk.blockSignals(True)
+        self.gamut_chk.setChecked(self._soft_gamut())
+        self.gamut_chk.blockSignals(False)
         self._update_range_hint()
         self._update_mix_label()
 
@@ -919,6 +931,10 @@ class DevelopTab(QtWidgets.QWidget):
         self.about_lbl.setText(look.get("about", ""))
         self.sync_controls()
         self._show_changed_range()
+        if any(s.get("op") == "ndvi" for s in steps) and self._soft_gamut():
+            self.params["gamut"] = "clip"           # NDVI is measured from the plain colours
+            self.sync_controls()
+            self._gamut_reload()
         self.request(True)
 
     def reset_look(self):
@@ -929,7 +945,7 @@ class DevelopTab(QtWidgets.QWidget):
     def _reset_look_params(self):
         name = C.BUILTIN_PRESETS[0]["name"]
         self.preset_box.setCurrentText(name)
-        self.params = C.default_params()
+        self.params = dict(C.default_params(), gamut=self.params["gamut"])
         self.action_steps, self.action_label = [], ""
         self.about_lbl.setText("")
         self.sync_controls()
@@ -969,7 +985,7 @@ class DevelopTab(QtWidgets.QWidget):
     def reset_all(self):
         """Sliders back to neutral. A loaded action set stays; its steps are switched off."""
         core.alog("Develop: reset all")
-        keep = {k: copy.deepcopy(self.params[k]) for k in RETOUCH + ("auto_dust",)}
+        keep = {k: copy.deepcopy(self.params[k]) for k in RETOUCH + ("auto_dust", "gamut")}
         self.params = C.default_params()
         self.params.update(keep)                  # spots and crop have their own Clear / Reset buttons
         for st in self.action_steps:
@@ -1169,9 +1185,11 @@ class DevelopTab(QtWidgets.QWidget):
         if not self._clip_settings or self.src is None:
             self.status.emit("Copy settings from a photo first.")
             return
-        before = (self.rawwb_box.currentText(), self.engine_box.currentText(), self.hl_box.currentText())
+        before = (self.rawwb_box.currentText(), self.engine_box.currentText(), self.hl_box.currentText(),
+                  self._soft_gamut())
         self._apply_snapshot(self._clip_settings)
-        after = (self.rawwb_box.currentText(), self.engine_box.currentText(), self.hl_box.currentText())
+        after = (self.rawwb_box.currentText(), self.engine_box.currentText(), self.hl_box.currentText(),
+                 self._soft_gamut())
         p = self.src_info.get("path")
         core.alog(f"Develop: pasted settings onto {p}")
         if p and H.is_raw(Path(p)) and before != after:
@@ -1224,6 +1242,21 @@ class DevelopTab(QtWidgets.QWidget):
     # ================================================================ white balance
     def _raw_wb_value(self):
         return core.RAW_WB_CHOICES.get(self.rawwb_box.currentText(), "as-shot")
+
+    def _soft_gamut(self):
+        return self.params.get("gamut") == "soft"
+
+    def _gamut_changed(self, *_):
+        self.params["gamut"] = "soft" if self.gamut_chk.isChecked() else "clip"
+        core.alog(f"Develop: strong colours -> {self.params['gamut']}")
+        self._gamut_reload()
+        self.request(True)
+
+    def _gamut_reload(self):
+        """Develop the RAW file again: strong colours are squeezed in while it is decoded."""
+        p = self.src_info.get("path")
+        if p and H.is_raw(Path(p)) and not self._dt_active():
+            self.load(p, keep_view=True)
 
     def _raw_wb_changed(self):
         core.alog(f"Develop: RAW white balance -> {self.rawwb_box.currentText()}")
@@ -1314,13 +1347,19 @@ class DevelopTab(QtWidgets.QWidget):
         return RAW_ENGINES.get(eng, "unveil"), core.RAW_WB_CHOICES.get(wb_txt, "as-shot")
 
     @staticmethod
-    def _pf_key(path, mp, raw_wb, hr):
+    def _predict_gamut(path):
+        """Whether load() will keep strong colours' gradients: the saved edit's choice, else by tag."""
+        rs = DS.get(path)
+        return ((rs.get("params") or {}).get("gamut", "clip") if rs else LB.gamut_for(LB.tags().get(path))) == "soft"
+
+    @staticmethod
+    def _pf_key(path, mp, raw_wb, hr, soft=False):
         try:
             st = Path(path).stat()
             ms = Path(mp).stat().st_mtime if mp else 0
         except OSError:
             return None
-        return (str(Path(path)), st.st_size, int(st.st_mtime), str(mp), ms, str(raw_wb), float(hr))
+        return (str(Path(path)), st.st_size, int(st.st_mtime), str(mp), ms, str(raw_wb), float(hr), bool(soft))
 
     def prefetch(self, path):
         """Start decoding a RAW photo in the background (the Library calls this when a
@@ -1337,7 +1376,8 @@ class DevelopTab(QtWidgets.QWidget):
                 return
             mp = core.load_settings().get("map")
             mp = mp if mp and Path(mp).is_file() else None
-            key = self._pf_key(path, mp, raw_wb, C.RAW_HEADROOM)
+            soft = self._predict_gamut(path)
+            key = self._pf_key(path, mp, raw_wb, C.RAW_HEADROOM, soft)
             if key is None:
                 return
             with self._pf_lock:
@@ -1345,19 +1385,19 @@ class DevelopTab(QtWidgets.QWidget):
                 if pf is not None and pf["key"] == key:
                     return
                 if pf is not None and not pf["event"].is_set():
-                    self._pf_next = (path, mp, raw_wb, key)    # after the one being decoded
+                    self._pf_next = (path, mp, raw_wb, soft, key)    # after the one being decoded
                     return
                 self._pf = {"key": key, "event": threading.Event(), "result": None}
                 job = self._pf
-            threading.Thread(target=self._pf_run, args=(job, path, mp, raw_wb), daemon=True).start()
+            threading.Thread(target=self._pf_run, args=(job, path, mp, raw_wb, soft), daemon=True).start()
         except Exception as e:
             core.alog(f"Develop: no decoding ahead for {path}: {e}", "warning")
 
-    def _pf_run(self, job, path, mp, raw_wb):
+    def _pf_run(self, job, path, mp, raw_wb, soft=False):
         while True:
             t0 = time.time()
             try:
-                job["result"] = C.load_photo(path, mp, raw_wb=raw_wb, headroom=C.RAW_HEADROOM)
+                job["result"] = C.load_photo(path, mp, raw_wb=raw_wb, headroom=C.RAW_HEADROOM, soft_gamut=soft)
                 job["secs"] = time.time() - t0
                 core.alog(f"Develop: decoded {Path(path).name} ahead in {job['secs']:.1f}s")
             except Exception as e:
@@ -1368,7 +1408,7 @@ class DevelopTab(QtWidgets.QWidget):
                 nxt, self._pf_next = self._pf_next, None
                 if nxt is None:
                     return
-                path, mp, raw_wb, key = nxt
+                path, mp, raw_wb, soft, key = nxt
                 job = {"key": key, "event": threading.Event(), "result": None}
                 self._pf = job                       # the older one is dropped (memory)
 
@@ -1434,7 +1474,11 @@ class DevelopTab(QtWidgets.QWidget):
             self.filter_lbl.setVisible(bool(card))
             self.light_lbl.setVisible(False)
             self._tag = tag
+            if not restored:
+                self.params["gamut"] = LB.gamut_for(tag)
+                self.sync_controls()
         raw_wb = self._raw_wb_value()
+        soft = self._soft_gamut()
         use_dt = self._engine() == "darktable" and H.is_raw(path)
         dt = self.darktable() if use_dt else None
         if use_dt and dt is None:
@@ -1475,12 +1519,12 @@ class DevelopTab(QtWidgets.QWidget):
                     info.update(path=str(path), name=path.name, kind="raw", dt_ev=dt_ev, headroom=hr,
                                 raw_wb=raw_wb if raw_wb != "as-shot" else None)
                 else:
-                    got = self._take_prefetch(self._pf_key(path, mp, raw_wb, hr)) if H.is_raw(path) else None
+                    got = self._take_prefetch(self._pf_key(path, mp, raw_wb, hr, soft)) if H.is_raw(path) else None
                     if got is not None:
                         img, info = got
                         how = "decoded ahead"
                     else:
-                        img, info = C.load_photo(path, mp, raw_wb=raw_wb, headroom=hr)
+                        img, info = C.load_photo(path, mp, raw_wb=raw_wb, headroom=hr, soft_gamut=soft)
                         how = "decoded"
                     core.alog(f"Develop: {path.name} {how} in {time.time() - t0:.1f}s")
                 meta = LN.meta_for(path)
@@ -1628,6 +1672,8 @@ class DevelopTab(QtWidgets.QWidget):
         self.request(True)
         if self._dt_active() and abs(float(self.params.get("exposure", 0)) - self.dt_ev) > 1e-3:
             self.dt_timer.start()                 # exposure moved while Darktable was rendering
+        if "soft_gamut" in info and bool(info["soft_gamut"]) != self._soft_gamut():
+            self._gamut_reload()                  # changed while the file was being decoded
 
     def batch_more(self):
         from . import batch as BT
@@ -1708,7 +1754,8 @@ class DevelopTab(QtWidgets.QWidget):
         look = (self.preset_box.currentText().replace("My look: ", "") or self.action_label or "color")
         if look.startswith("Original"):
             cur, base = C.merge_params(self.params), C.merge_params({})
-            if self.action_steps or any(cur.get(k) != base.get(k) for k in cur if k not in PER_PHOTO):
+            if self.action_steps or any(cur.get(k) != base.get(k) for k in cur
+                                       if k not in PER_PHOTO + ("gamut",)):
                 look = "edited"
         return "".join(ch if ch.isalnum() else "_" for ch in look.split(" (")[0]).strip("_")[:30] or "color"
 

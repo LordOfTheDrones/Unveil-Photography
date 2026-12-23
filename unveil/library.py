@@ -206,6 +206,12 @@ def raw_wb_for(path, default=None):
     return FILTERS.get(t, ("", None, None))[1] or default
 
 
+def gamut_for(tag):
+    """How a newly opened photo treats colours too saturated for sRGB (params "gamut").
+    NDVI is measured from the colours themselves, so its filters keep the plain values."""
+    return "clip" if tag in ("blueir", "redir") else "soft"
+
+
 # ================================================================ sidecars
 def sidecar(path):
     return Path(str(path) + ".xmp")
