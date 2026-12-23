@@ -8,15 +8,12 @@ next to them ("DSC_0001.NEF.xmp"); filter tags live in Unveil's data folder.
 """
 from __future__ import annotations
 
-import hashlib
 import os
 import queue
 import threading
 import time
 from pathlib import Path
 
-import cv2
-import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import batch as BT
@@ -646,38 +643,11 @@ class LibraryTab(QtWidgets.QWidget):
             self.wanted.add(p)
             self.thumb_q.put(p)
 
-    def _cache_path(self, src):
-        """Same cache as the Review tab (same key), so thumbnails are made once."""
-        if self.thumb_dir is None:
-            return None
-        try:
-            st = os.stat(src)
-        except OSError:
-            return None
-        key = f"{os.path.normcase(os.path.abspath(src))}|{st.st_size}|{int(st.st_mtime)}|{TW}x{TH}|upright" + ("|colour" if str(src).lower().endswith(".cr3") else "")   # CR3 were grey before 1.7.2
-        return self.thumb_dir / (hashlib.md5(key.encode("utf-8")).hexdigest() + ".jpg")
-
     def _thumb_worker(self):
         while True:
             src = self.thumb_q.get()
             try:
-                cp = self._cache_path(src)
-                rgb = None
-                if cp is not None and cp.exists():
-                    bgr = cv2.imdecode(np.fromfile(str(cp), np.uint8), cv2.IMREAD_COLOR)
-                    if bgr is not None:
-                        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                if rgb is None:
-                    rgb = RU.fit(RU.load_rgb(src, max(TW, TH) * 2), TW, TH)
-                    if cp is not None:
-                        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR),
-                                               [cv2.IMWRITE_JPEG_QUALITY, 85])
-                        if ok:
-                            try:
-                                buf.tofile(str(cp))
-                            except Exception:
-                                pass
-                self.bridge.message.emit("thumb", (src, np_to_qimage(rgb)))
+                self.bridge.message.emit("thumb", (src, np_to_qimage(RU.thumbnail(src, self.thumb_dir))))
             except Exception as e:
                 core.alog(f"Library: thumbnail failed for {src}: {e}", "warning")
             finally:
@@ -789,6 +759,15 @@ class LibraryTab(QtWidgets.QWidget):
         self._update_items(sel)
         core.alog(f"Library: tagged {len(sel)} photos as {tag or 'untagged'}")
         self.status.emit(f"Tagged {len(sel)} photo{'s' if len(sel) != 1 else ''}: {LB.FILTERS[tag][0]}.")
+
+    def tag_changed(self, path, tag):
+        """Develop tagged a photo: show it here too."""
+        k = os.path.normcase(str(Path(path)))
+        hit = [e for e in getattr(self, "entries", []) if k in (os.path.normcase(str(e["path"])),
+                                                                 os.path.normcase(str(e["twin"] or "")))]
+        for e in hit:
+            e["tag"] = tag
+        self._update_items(hit)
 
     def rate(self, n):
         sel = self._selected()

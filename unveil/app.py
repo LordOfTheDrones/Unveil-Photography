@@ -81,7 +81,10 @@ class MainWindow(QtWidgets.QMainWindow):
         from .settings_tab import SettingsTab
 
         self.tabs = ScrollTabs()
+        self.tabs.setObjectName("main")
+        self.tabs.setAttribute(Qt.WA_StyledBackground, True)
         self.tabs.setDocumentMode(True)
+        self.tabs.setUsesScrollButtons(True)
         self.setCentralWidget(self.tabs)
         step("Clean")
         self.clean = CleanTab(self)
@@ -103,6 +106,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.tabs.add_page(w, name)
             self.tabs.setTabToolTip(self.tabs.count() - 1, TAB_TIPS[name])
             w.status.connect(self.show_status)
+        # the tab in use may have buttons for the top bar (Develop: undo, redo, export)
+        self.tabs.setCornerWidget(self.develop.header, Qt.TopRightCorner)
+        self.tabs.currentChanged.connect(self._tab_shown)
         from .widgets import guard_all
         guard_all(self)
         self.clean.cleaned.connect(self._after_clean)
@@ -151,7 +157,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pending_close_btn = QtWidgets.QPushButton("Closing when finished \u2013 keep open")
         self.pending_close_btn.setToolTip(f"{core.APP_NAME} will close by itself when the work in progress "
                                           "has finished. Click to keep it open.")
-        self.pending_close_btn.setStyleSheet("QPushButton { color: #c9a227; font-weight: bold; }")
+        self.pending_close_btn.setStyleSheet("QPushButton { color: #e0bb45; font-weight: bold; }")
         self.pending_close_btn.clicked.connect(self._cancel_pending_close)
         self.pending_close_btn.hide()
         self.statusBar().addPermanentWidget(self.pending_close_btn)
@@ -164,6 +170,13 @@ class MainWindow(QtWidgets.QMainWindow):
             self.resize(1400, 900)
         self.tabs.setCurrentIndex(int(st.get("tab", 0)) % self.tabs.count())
         self.tabs.currentChanged.connect(lambda i: core.save_state({"tab": i}))
+        self._tab_shown()
+
+    def _tab_shown(self, *_):
+        on = self.tabs.currentWidget() is self.develop
+        self.develop.header.setVisible(on)
+        if on:
+            self.develop.canvas.setFocus()          # its keys work at once
 
     def show_status(self, text):
         self.status_lbl.setText(text)

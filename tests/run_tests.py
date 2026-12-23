@@ -801,8 +801,9 @@ def _():
             dv.hist.set_mode(m)
             dv.hist.grab()
             assert core.load_state().get("scope_mode") == m
-        inner_w = dv.panel.parentWidget().minimumSizeHint().width()
-        assert inner_w <= 400, f"the right panel needs {inner_w} px, wider than its 380 px column"
+        for page, lay in dv.pages.items():                # nothing is cut off at the panel's narrowest
+            inner_w = lay.parentWidget().minimumSizeHint().width()
+            assert inner_w <= 326, f"the {page} panel needs {inner_w} px, more than its 340 px column has"
         par = DTL_._wave_rgb(dv.hist.wave, "parade")
         assert par.shape[1] == dv.hist.wave.shape[2] * 3 + 4 and par.dtype == np.uint8
         # remembered with the photo; a look keeps spots, crop and detail
@@ -1774,6 +1775,129 @@ def _():
     pano, pn = CB.pano_stitch([big[:, 0:700], big[:, 400:1100], big[:, 800:1500]], "scans")
     assert pano.shape[1] > 1300 and pano.shape[0] > 430, pano.shape
     return f"clipped {clipped(frames[1]) * 100:.0f}% -> {clipped(out) * 100:.1f}%, panorama {pano.shape[1]}x{pano.shape[0]}"
+
+
+@check("develop tab: undo / redo, trying looks, before / after and saved size (needs Qt)")
+def _():
+    try:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtCore, QtGui, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 is not installed in this Python")
+    from unveil import core
+    from unveil.develop_tab import DevelopTab
+    from unveil import develop_store as DS
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    photos = []
+    for i in range(2):
+        f = TMP / "undo" / f"photo{i}.tif"
+        f.parent.mkdir(exist_ok=True)
+        C.save_result(f, cv2.cvtColor(scene(900, 600, seed=30 + i), cv2.COLOR_BGR2RGB).astype(np.float32) / 255)
+        photos.append(f)
+
+    class Main:
+        settings_tab = None
+
+        def app_settings(self):
+            return core.load_settings()
+    dv = DevelopTab(Main())
+
+    def wait(cond, secs=30):
+        end = time.time() + secs
+        while time.time() < end and not cond():
+            app.processEvents()
+            time.sleep(0.005)
+        return cond()
+
+    def key(k, mods=QtCore.Qt.NoModifier):
+        dv.keyPressEvent(QtGui.QKeyEvent(QtCore.QEvent.KeyPress, k, mods))
+    ctrl, shift = QtCore.Qt.ControlModifier, QtCore.Qt.ShiftModifier
+    try:
+        dv.resize(1400, 900)
+        dv.show()
+        dv.load(photos[0], fresh=True)
+        assert wait(lambda: not dv.loading and dv.base is not None), "photo did not load"
+        assert not dv.undo_btn.isEnabled()
+        start = dv._snapshot()
+        # each finished change is one step: a slider, a spot, a look
+        dv.params["contrast"] = 25.0
+        dv.request(True)
+        dv._commit_edit()
+        dv.add_spot(100, 100)
+        look = next(p["name"] for p in C.BUILTIN_PRESETS if p["name"].startswith("Red/blue"))
+        dv.apply_preset(look)
+        dv._commit_edit()
+        end = dv._snapshot()
+        assert dv.preset_box.currentText() == look and len(dv.params["spots"]) == 1
+        key(QtCore.Qt.Key_Z, ctrl)
+        assert dv.preset_box.currentText() != look and dv.params["contrast"] == 25.0 and len(dv.params["spots"]) == 1
+        key(QtCore.Qt.Key_Z, ctrl)
+        assert dv.params["spots"] == [] and dv.params["contrast"] == 25.0
+        key(QtCore.Qt.Key_Z, ctrl)
+        assert DS.same(dv._snapshot(), start) and dv.sliders["contrast"].value() == 0
+        assert not dv.undo_btn.isEnabled() and dv.redo_btn.isEnabled()
+        for _i in range(3):
+            key(QtCore.Qt.Key_Z, ctrl | shift)
+        assert DS.same(dv._snapshot(), end), "redo did not bring the edit back"
+        # the look under the mouse is only shown: nothing of the edit changes, and it isn't saved
+        other = next(k["name"] for k in dv.looks.looks if k["name"] != look and "NDVI" not in k["name"])
+        dv.show_tool("look")
+        dv._look_hovered(other)
+        dv._try_look()
+        assert dv._trying and dv.canvas.badge and dv.req["params"]["contrast"] != dv.params["contrast"] or \
+            dv.req["steps"] != dv.action_steps or dv.req["params"] != dv._eff_params(dv.params)
+        dv._commit_edit()
+        assert DS.same(dv._snapshot(), end)
+        dv._look_hovered("")
+        assert dv._trying is None and not dv.canvas.badge
+        # thumbnails of the looks come, and differ from each other
+        assert wait(lambda: len(dv.looks.thumbs) > 5), "no look thumbnails"
+        # before / after: both halves arrive, the same size, and Before is the photo without the look
+        dv.split_chk.setChecked(True)
+        assert wait(lambda: dv.canvas.before is not None), "no Before picture"
+        d = dv.canvas.divider
+        key(QtCore.Qt.Key_Right, shift)
+        assert dv.canvas.divider > d
+        dv.split_chk.setChecked(False)
+        assert wait(lambda: dv.canvas.before is None), "Before stayed on the photo"
+        # the tools: crop opens the box, another tool ends it
+        key(QtCore.Qt.Key_C)
+        assert dv.crop_mode and dv.stack.currentWidget() is dv.page_areas["crop"]
+        key(QtCore.Qt.Key_S)
+        assert not dv.crop_mode and dv.canvas.tool is dv.spot_tool
+        key(QtCore.Qt.Key_E)
+        assert dv.canvas.tool is None and dv.tool == "adjust"
+        # one group's Reset leaves the others alone
+        dv.params["saturation"] = 30.0
+        dv._reset_keys(("contrast",))
+        assert dv.params["contrast"] == 0 and dv.params["saturation"] == 30.0
+        # another photo starts with nothing to undo; asked for while one is loading, it still opens
+        dv.load(photos[1])
+        dv.load(photos[0])
+        assert wait(lambda: not dv.loading and Path(dv.src_info["path"]) == photos[0] and dv._film_wanted is None)
+        assert not dv.undo_btn.isEnabled()
+        # a smaller copy
+        out = TMP / "undo" / "small.jpg"
+        ask = QtWidgets.QFileDialog.getSaveFileName
+        QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (str(out), ""))
+        try:
+            dv.fmt_box.setCurrentIndex(next(i for i in range(dv.fmt_box.count())
+                                            if "JPEG" in dv.fmt_box.itemText(i).upper()))
+            from unveil import batch as BT
+            BT.SIZES["test"] = 300
+            dv.export_size_box.addItem("test")
+            dv.export_size_box.setCurrentText("test")
+            dv.save_dialog()
+            assert wait(lambda: out.is_file()), "nothing saved"
+        finally:
+            QtWidgets.QFileDialog.getSaveFileName = ask
+            BT.SIZES.pop("test", None)
+        assert wait(lambda: not dv._saving)
+        assert max(cv2.imread(str(out)).shape[:2]) == 300
+    finally:
+        for f in photos:
+            DS.forget(f)
+        dv.close()
 
 
 @check("develop tab: video start/end kept with its settings, Apply to more photos, smooth dragging (needs Qt)")
