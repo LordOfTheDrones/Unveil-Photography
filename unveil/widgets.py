@@ -296,6 +296,21 @@ def tool_button(name, tip, slot=None, size=20):
     return b
 
 
+def choose_wb(box, name):
+    """Select a RAW white balance in a list, filling the list with what is saved now."""
+    from . import library as LB
+    names = LB.wb_choices(name)
+    if [box.itemText(i) for i in range(box.count())] != names:
+        keep = box.currentText()
+        was = box.blockSignals(True)
+        box.clear()
+        box.addItems(names)
+        box.setCurrentText(keep if keep in names else names[0])
+        box.blockSignals(was)
+    if name in names:
+        box.setCurrentText(name)
+
+
 def even(cols, *widgets, spacing=6):
     """Buttons in a grid of equally wide columns (a widget may be (widget, span))."""
     w = QtWidgets.QWidget()

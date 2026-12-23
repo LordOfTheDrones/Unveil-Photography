@@ -971,14 +971,15 @@ class LibraryTab(QtWidgets.QWidget):
                 if raw_only.isChecked():
                     files = [f for f in files if H.is_raw(Path(f))]
                 if files:
-                    groups.setdefault(e["tag"], []).extend(str(f) for f in files)
+                    wb = LB.wb_for(next((f for f in files if H.is_raw(Path(f))), files[0]), e["tag"])
+                    groups.setdefault((e["tag"], wb), []).extend(str(f) for f in files)
             return groups
 
         def describe():
             lines = []
-            for tag, files in groups_now().items():
-                wb = LB.FILTERS.get(tag, ("", None))[1] or base.get("raw_wb")
-                lines.append(f"{len(files)} files ({LB.FILTERS.get(tag, ('Not tagged',))[0]}) - RAW white balance: {wb}")
+            for (tag, wb), files in groups_now().items():
+                lines.append(f"{len(files)} files ({LB.FILTERS.get(tag, ('Not tagged',))[0]}) - RAW white balance: "
+                             f"{wb or base.get('raw_wb')}")
             info.setText("Add to the Clean queue:\n\n" + ("\n".join(lines) or "(nothing)") +
                          f"\n\nOutput: {base.get('output')}\nOther settings as in the Clean tab.")
         raw_only.toggled.connect(describe)
@@ -988,9 +989,8 @@ class LibraryTab(QtWidgets.QWidget):
         groups = groups_now()
         if not groups:
             return
-        for tag, files in groups.items():
+        for (tag, wb), files in groups.items():
             s = dict(base)
-            wb = LB.FILTERS.get(tag, ("", None))[1]
             if wb:
                 s["raw_wb"] = wb
             if n_cleaned:
@@ -1199,10 +1199,11 @@ class LibraryTab(QtWidgets.QWidget):
             clean = self.main.clean
             s = clean.settings()
             if s.get("output"):
-                wb = LB.FILTERS.get(tag, ("", None))[1]
-                if wb:
-                    s["raw_wb"] = wb
-                clean.runner.add_job(core.make_job(s, [str(f) for f in done]))
+                groups = {}
+                for f in done:
+                    groups.setdefault(LB.wb_for(f, tag), []).append(str(f))
+                for wb, files in groups.items():
+                    clean.runner.add_job(core.make_job(dict(s, raw_wb=wb) if wb else s, files))
                 clean.refresh_queue()
                 msg += " Added to the Clean queue."
             else:

@@ -416,6 +416,18 @@ class Correction:
                 out = np.dstack(chans)
         return out
 
+    def unmap_point(self, x, y, w, h):
+        """Where a point of the corrected photo was on the original one (see map_point)."""
+        if not self.has_geometry():
+            return x, y
+        ud, _ = self._units(w, h)
+        cx, cy = (w - 1) / 2.0, (h - 1) / 2.0
+        ru = math.hypot(x - cx, y - cy) * ud * self.scale_for(w, h)
+        if ru < 1e-9:
+            return x, y
+        f = self._rd(ru) / ru * self.scale_for(w, h)
+        return cx + (x - cx) * f, cy + (y - cy) * f
+
     def map_point(self, x, y, w, h):
         """Where a point of the original photo lands on the corrected one (for dust/spots)."""
         if not self.has_geometry():

@@ -3425,6 +3425,99 @@ def _():
         dv.close()
 
 
+@check("own filter white balance: measured from the sensor, upright or turned; bad areas refused")
+def _():
+    import ir_hotpixel_fix as H
+    gains = np.array([0.31, 1.0, 2.07])
+
+    class Raw:
+        color_desc, white_level = b"RGBG", 16383
+        black_level_per_channel = [512, 510, 514, 511]
+
+        def __init__(self, flip):
+            h, w = 400, 600
+            cols = np.tile(np.array([[0, 1], [3, 2]], np.uint8), (h // 2, w // 2))
+            up = np.full((h, w) if flip in (0, 3) else (w, h), 0.02, np.float32)
+            H_, W = up.shape
+            up[int(.2 * H_):int(.4 * H_), int(.6 * W):int(.9 * W)] = 0.3          # the card, on the upright photo
+            up[int(.7 * H_):, :int(.3 * W)] = 9                                   # clipped
+            up[int(.7 * H_):, int(.7 * W):] = 0                                   # black
+            card = {0: up, 3: up[::-1, ::-1], 5: np.rot90(up, -1), 6: np.rot90(up, 1)}[flip]
+            mul = np.array([1 / gains[0], 1, 1 / gains[2], 1])[cols]
+            mul = np.where(card == np.float32(0.02), 1.0, mul)                    # around the card: another colour
+            v = card * mul * 4000 + np.array(self.black_level_per_channel)[cols]
+            self.raw_image_visible = np.clip(v + np.random.default_rng(0).normal(0, 3, v.shape), 0, 16383).astype(np.uint16)
+            self.raw_colors_visible = cols
+            self.sizes = type("S", (), {"flip": flip})
+    real = H.RawFrame
+    try:
+        for flip in (0, 3, 5, 6):
+            H.RawFrame = lambda p, flip=flip: type("F", (), {"raw": Raw(flip), "close": lambda self: None})()
+            assert np.allclose(C.measure_raw_wb("x.CR3", 0.75, 0.3), gains, rtol=0.01), flip
+            for u, v, why in ((0.1, 0.9, "too bright"), (0.9, 0.9, "too dark")):
+                try:
+                    C.measure_raw_wb("x.CR3", u, v)
+                except ValueError as e:
+                    assert why in str(e), (flip, e)
+                else:
+                    raise AssertionError((flip, why))
+    finally:
+        H.RawFrame = real
+
+
+@check("own filter white balance: per camera and filter; measuring again leaves old edits alone")
+def _():
+    from unveil import batch as BT
+    from unveil import core
+    from unveil import library as LB
+    store = LB.filter_wb()
+    real = LB.camera_of
+    LB.camera_of = lambda p: "Cam B" if "b_" in Path(p).name else "Cam A"
+    a, b = TMP / "a_1.NEF", TMP / "b_1.NEF"
+    try:
+        builtin = LB.FILTERS["590"][1]
+        assert LB.wb_for(a, "590") == builtin
+        n1 = store.add("Cam A", "590", (0.31, 1, 2.07), a)
+        assert LB.wb_for(a, "590") == n1 and LB.wb_for(b, "590") == builtin and LB.wb_for(a, "720") != n1
+        assert LB.wb_for(a.with_suffix(".JPG"), "590") == builtin
+        s = BT.settings_for(a, None, {"params": {}, "raw_wb": "As shot (camera)"}, BT.CURRENT_ALL, "590")
+        assert s["raw_wb"] == n1
+        args = core.L.build_args(dict(core.L.DEFAULTS, raw_wb=n1, input="i", output="o"), set_global=False)
+        import ir_hotpixel_fix as H
+        assert np.allclose(H.parse_raw_wb(args.raw_wb), (0.31, 1, 2.07))
+        n2 = store.add("Cam A", "590", (0.47, 1, 1.58), a)
+        assert n2 != n1 and LB.wb_for(a, "590") == n2
+        assert n1 not in LB.wb_choices() and n1 in LB.wb_choices(n1) and n2 in LB.wb_choices()
+        assert core.RAW_WB_CHOICES[n1].startswith("0.31"), "an edit made with the first one keeps it"
+        for n in (n1, n2):                                     # after a restart
+            core.RAW_WB_CHOICES.pop(n)
+        again = LB.FilterWB(store.path)
+        assert again.current("Cam A", "590") == n2 and core.RAW_WB_CHOICES[n1].startswith("0.31")
+        store.forget("Cam A", "590")
+        assert LB.wb_for(a, "590") == builtin and n2 in core.RAW_WB_CHOICES
+        bad = TMP / "bad_wb.json"
+        bad.write_text('{"saved": [{"name": "x"}, 3, {"name":"y","camera":"c","filter":"590","gains":[0,1,2]}]}')
+        assert LB.FilterWB(bad).saved == []
+    finally:
+        LB.camera_of = real
+        for e in store.saved:
+            core.RAW_WB_CHOICES.pop(e["name"], None)
+        store.saved = []
+        store.path.unlink(missing_ok=True)
+
+
+@check("lens correction: a point on the corrected photo goes back to where it was")
+def _():
+    import ir_lens as L
+    ln = {"model": "t", "crop": 1.0, "aspect": 1.5, "tca": [], "vig": [],
+          "dist": []}
+    c = L.Correction(ln, 1.0, 24)
+    c.dist = {"model": "ptlens", "a": 0.02, "b": -0.06, "c": 0.01}
+    assert c.has_geometry()
+    for x, y in ((10, 20), (3000, 2000), (5900, 100), (2999.5, 1999.5)):
+        assert np.allclose(c.unmap_point(*c.map_point(x, y, 6000, 4000), 6000, 4000), (x, y), atol=0.01)
+
+
 @check("Develop: strong colours - new photos keep gradients, old edits and NDVI don't; ticking it develops again")
 def _():
     from PySide6 import QtWidgets

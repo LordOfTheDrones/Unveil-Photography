@@ -31,7 +31,7 @@ from . import lenses as LN
 from .core import C, F, H, R
 from . import batch as BT
 from .develop_panels import Filmstrip, LookBrowser, ToolStrip
-from .widgets import (Section, SliderRow, FillSlider, Bridge, ElideLabel, PhotoCanvas, accent, button, even, flat,
+from .widgets import (Section, SliderRow, FillSlider, Bridge, ElideLabel, PhotoCanvas, accent, button, choose_wb, even, flat,
                       hbox, hint, np_to_qimage, scroll_panel, title, tool_button, COLORS)
 
 Qt = QtCore.Qt
@@ -157,6 +157,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.params = C.default_params()
         self.action_steps, self.action_label = [], ""
         self.atn_actions, self.atn_path = [], ""
+        self._pick_filter = False        # the next click measures a filter's white balance
         self.src = None                  # the photo as the preview and colouring see it (spots fixed, cropped)
         self.base = None                 # the developed photo before spots and crop
         self.dust_spots = []             # the dust map's spots on this photo (base pixels)
@@ -435,8 +436,7 @@ class DevelopTab(QtWidgets.QWidget):
     def _stop_tools(self, keep=""):
         self._look_hovered("")
         if self.canvas.picking:
-            self.canvas.stop_pick()
-            self.pick_btn.setText("Pick neutral")
+            self._end_pick()
         if self.crop_mode and keep != "crop":
             self.toggle_crop(False)
         if keep != "retouch":
@@ -547,13 +547,21 @@ class DevelopTab(QtWidgets.QWidget):
                                "grey card before swapping channels.")
         s.row(even(2, self.pick_btn, button("As shot", self.reset_wb, "No white balance change")))
         self.rawwb_box = QtWidgets.QComboBox()
-        self.rawwb_box.addItems(list(core.RAW_WB_CHOICES))
-        cur = core.load_settings().get("raw_wb", "As shot (camera)")
-        if cur in core.RAW_WB_CHOICES:
-            self.rawwb_box.setCurrentText(cur)
+        choose_wb(self.rawwb_box, core.load_settings().get("raw_wb", "As shot (camera)"))
         self.rawwb_box.activated.connect(lambda _: self._raw_wb_changed())
         self.rawwb_box.setToolTip("White balance RAW files are developed with, before anything else")
         s.row(self.rawwb_box, label="RAW files")
+        self.savewb_btn = button("Save for this filter", self.toggle_filter_pick,
+                                 "Click a grey or white card, or sunlit foliage, in a RAW photo tagged with its "
+                                 "filter. Photos from the same camera with the same filter then start with that "
+                                 "white balance. Photos you have already edited keep their colours.")
+        self.forgetwb_btn = button("Forget saved", self.forget_filter_wb,
+                                   "Photos from this camera with this filter start with the built-in white "
+                                   "balance again. Edited photos keep their colours.")
+        s.row(even(2, self.savewb_btn, self.forgetwb_btn))
+        self.ownwb_lbl = hint("")                     # what is saved for this photo's camera and filter
+        self.ownwb_lbl.setVisible(False)
+        s.row(self.ownwb_lbl)
         wide = "Beyond 100 the slider gets stronger quickly, for infrared filters far from daylight. " \
                "With a channel swap on, it follows the colours you see."
         _tip(self._slider(s, "Temperature", "temp", -200, 200), wide)
@@ -1270,11 +1278,11 @@ class DevelopTab(QtWidgets.QWidget):
         if lib is not None:
             lib.tag_changed(path, tag)
         core.alog(f"Develop: {Path(path).name} tagged {tag or 'untagged'}")
-        wb = LB.FILTERS[tag][1]
+        wb = LB.wb_for(path, tag)
         self._update_light_label(self.src_info)
         if wb and wb != self.rawwb_box.currentText() and wb in core.RAW_WB_CHOICES and H.is_raw(Path(path)):
             if fresh:
-                self.rawwb_box.setCurrentText(wb)
+                choose_wb(self.rawwb_box, wb)
                 self._raw_wb_changed()
             else:
                 self.status.emit(f"Tagged. Its usual RAW white balance is '{wb}' (Adjust > White balance).")
@@ -1286,6 +1294,7 @@ class DevelopTab(QtWidgets.QWidget):
         card = LB.filter_card(tag)
         self.filter_lbl.setText(card)
         self.filter_lbl.setVisible(bool(card))
+        self._show_own_wb()
         fam = LB.FILTERS.get(tag, (None, None, None))[2]
         if fam != self.family:
             self.family = fam
@@ -1510,7 +1519,8 @@ class DevelopTab(QtWidgets.QWidget):
         elif look == "":                        # a Photoshop action instead of a look
             self.preset_box.setCurrentIndex(-1)
             self.about_lbl.setText("")
-        for box, key in ((self.rawwb_box, "raw_wb"), (self.engine_box, "engine"), (self.hl_box, "highlights")):
+        choose_wb(self.rawwb_box, d.get("raw_wb") or "")
+        for box, key in ((self.engine_box, "engine"), (self.hl_box, "highlights")):
             v = d.get(key)
             if v and box.findText(v) >= 0:
                 box.setCurrentText(v)
@@ -1719,17 +1729,120 @@ class DevelopTab(QtWidgets.QWidget):
         if self.src is None:
             return
         if self.canvas.picking:
-            self.canvas.stop_pick()
-            self.pick_btn.setText("Pick neutral")
+            self._end_pick()
             return
         self.canvas.start_pick()
         self.canvas.setFocus()
         self.pick_btn.setText("Click the photo...")
 
-    def _picked(self, ix, iy):
+    def _end_pick(self):
+        self.canvas.stop_pick()
+        self._pick_filter = False
         self.pick_btn.setText("Pick neutral")
+        self.savewb_btn.setText("Save for this filter")
+
+    # ---- your own white balance for a camera and filter
+    def _filter_wb_photo(self):
+        """(path, camera, tag) of the RAW photo on screen, or None after saying what is missing."""
+        p = self.src_info.get("path")
+        if self.src is None or self.loading or not p or not H.is_raw(Path(p)):
+            self.status.emit("Open the camera's RAW file first (NEF, CR3, DNG...).")
+            return None
+        tag, camera = LB.tags().get(p), LB.camera_of(p)
+        if not tag:
+            self.status.emit("Choose this photo's filter first (Look panel > Filter).")
+            return None
+        if not camera:
+            self.status.emit("This file doesn't say which camera took it.")
+            return None
+        return p, camera, tag
+
+    def toggle_filter_pick(self):
+        if self.canvas.picking:
+            was = self._pick_filter
+            self._end_pick()
+            if was:
+                return
+        got = self._filter_wb_photo()
+        if got is None:
+            return
+        self._pick_filter = True
+        self.canvas.start_pick()
+        self.canvas.setFocus()
+        self.savewb_btn.setText("Click the photo...")
+        self.status.emit(f"Click a grey or white card, or sunlit foliage: it sets the white balance for "
+                         f"{LB.FILTERS[got[2]][0]} on the {got[1]}. Zoom in to measure a smaller area.")
+
+    def _picked_filter(self, ix, iy):
+        got = self._filter_wb_photo()
+        if got is None:
+            return
+        path, camera, tag = got
+        x, y = self._to_base(ix, iy)
+        w, h = self._base_wh()
+        lens = self.extras.get("lens")
+        if lens is not None:
+            x, y = lens.unmap_point(x, y, w, h)
+        if not (0 <= x < w and 0 <= y < h):
+            return
+        radius = min(0.015, 40 / max(self.canvas.zoom, 0.01) / max(w, h))
+        try:
+            g = C.measure_raw_wb(path, x / w, y / h, radius)
+            name = LB.filter_wb().add(camera, tag, g, path)
+        except (ValueError, OSError) as e:
+            self.status.emit(f"White balance not saved: {e}.")
+            return
+        core.alog(f"Develop: white balance for {camera}, {tag} -> {[round(v, 3) for v in g]} from {Path(path).name}")
+        choose_wb(self.rawwb_box, name)
+        self.reset_wb()                           # a neutral picked before would come on top of it
+        self._refresh_wb_lists()
+        self._raw_wb_changed()
+        self.status.emit(f"Saved. {LB.FILTERS[tag][0]} photos from the {camera} now start with this white balance.")
+
+    def forget_filter_wb(self):
+        got = self._filter_wb_photo()
+        if got is None:
+            return
+        _path, camera, tag = got
+        what = f"{LB.FILTERS[tag][0]} on the {camera}"
+        if LB.filter_wb().current(camera, tag) is None:
+            self.status.emit(f"No white balance of your own is saved for {what}.")
+            return
+        try:
+            LB.filter_wb().forget(camera, tag)
+        except OSError as e:
+            self.status.emit(f"Couldn't change the saved white balance: {e}")
+            return
+        core.alog(f"Develop: forgot the white balance for {camera}, {tag}")
+        self._refresh_wb_lists()
+        self.status.emit(f"Forgotten: new photos with {what} start with the built-in white balance. "
+                         "This photo hasn't changed.")
+
+    def _show_own_wb(self):
+        """Say whether a white balance of your own is saved for this photo's camera and filter."""
+        p = self._cur_path()
+        tag = LB.tags().get(p) if p else ""
+        own = LB.wb_for(p, tag) if tag else None
+        own = own if own in LB.filter_wb().names() else None
+        self.forgetwb_btn.setEnabled(own is not None)
+        self.ownwb_lbl.setText(f"Your own is saved: {own}" if own else "")
+        self.ownwb_lbl.setVisible(own is not None)
+
+    def _refresh_wb_lists(self):
+        self._show_own_wb()
+        choose_wb(self.rawwb_box, self.rawwb_box.currentText())
+        clean = getattr(self.main, "clean", None)
+        if clean is not None:
+            choose_wb(clean.rawwb_box, clean.rawwb_box.currentText())
+
+    def _picked(self, ix, iy):
+        measure = self._pick_filter
+        self._end_pick()
         h, w = self.src.shape[:2]
         if not (0 <= ix < w and 0 <= iy < h):
+            return
+        if measure:
+            self._picked_filter(ix, iy)
             return
         r = max(2, int(3 / max(self.canvas.zoom, 0.05)))
         y0, y1 = max(0, int(iy) - r), min(h, int(iy) + r + 1)
@@ -1795,7 +1908,7 @@ class DevelopTab(QtWidgets.QWidget):
             if rs.get("engine") in RAW_ENGINES:
                 eng = rs["engine"]
         else:
-            wb_name = LB.FILTERS.get(LB.tags().get(path), (None, None, None))[1]
+            wb_name = LB.wb_for(path, LB.tags().get(path))
             if wb_name and wb_name in core.RAW_WB_CHOICES:
                 wb_txt = wb_name
         return RAW_ENGINES.get(eng, "unveil"), core.RAW_WB_CHOICES.get(wb_txt, "as-shot")
@@ -1920,9 +2033,9 @@ class DevelopTab(QtWidgets.QWidget):
                 self._reset_look_params()
         if not keep_view:
             tag = LB.tags().get(path)
-            wb_name = LB.FILTERS.get(tag, (None, None, None))[1]
+            wb_name = LB.wb_for(path, tag)
             if wb_name and wb_name in core.RAW_WB_CHOICES and H.is_raw(path) and not restored:
-                self.rawwb_box.setCurrentText(wb_name)
+                choose_wb(self.rawwb_box, wb_name)
             self._show_tag(tag)
             self.light_lbl.setVisible(False)
             if not restored:
@@ -2115,6 +2228,7 @@ class DevelopTab(QtWidgets.QWidget):
             self._info_base = (info['name'], bits, rep.replace(f", cropped from {self.base.shape[1]} x {self.base.shape[0]}", ""))
             self._set_info(f"{info['name']}  -  {w} x {h}, {bits}-bit{rep}")
         self._video_mode(info.get("kind") == "video")
+        self._show_own_wb()
         wbtxt = f" with RAW white balance '{self.rawwb_box.currentText()}'" if info.get("raw_wb") else ""
         if info.get("original"):
             wbtxt = f" (the hot-pixel-cleaned copy of {Path(info['original']).name})"
@@ -3923,7 +4037,7 @@ class DevelopTab(QtWidgets.QWidget):
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape and self.canvas.picking:
-            self.toggle_pick()
+            self._end_pick()
             return
         if e.key() == Qt.Key_Escape and (self.crop_mode or self.canvas.tool is not None):
             if self.crop_mode:

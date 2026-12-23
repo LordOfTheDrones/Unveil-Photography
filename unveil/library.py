@@ -200,10 +200,125 @@ def tags():
     return _TAGS
 
 
+# ================================================================ your own filter white balance
+class FilterWB:
+    """RAW white balances measured from the user's own photos, one per camera and filter
+    (filter_wb.json). Every measurement keeps its own name: measuring again adds a new one
+    for photos from then on, and edits made with the earlier one keep their colours. All
+    names are added to core.RAW_WB_CHOICES, so they work wherever a white balance is chosen."""
+
+    def __init__(self, path=None):
+        self.path = Path(path or core.data_dir() / "filter_wb.json")
+        self.lock = threading.Lock()
+        try:
+            d = json.loads(self.path.read_text(encoding="utf-8")).get("saved", [])
+        except Exception:
+            d = []
+        self.saved = []
+        for e in d if isinstance(d, list) else []:
+            try:
+                g = [float(x) for x in e["gains"]]
+                if len(g) == 3 and all(0 < x < 1000 for x in g) and e["name"] and e["camera"] and e["filter"]:
+                    self.saved.append(dict(e, gains=g))
+            except (KeyError, TypeError, ValueError):
+                continue
+        for e in self.saved:
+            self._offer(e)
+
+    @staticmethod
+    def _offer(e):
+        core.RAW_WB_CHOICES[e["name"]] = ",".join(f"{x:.5f}" for x in e["gains"])
+
+    def _save(self, saved):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"saved": saved}, indent=1), encoding="utf-8")
+        tmp.replace(self.path)
+        self.saved = saved
+
+    def current(self, camera, tag):
+        """The name photos from this camera with this filter start with (None: nothing saved)."""
+        for e in reversed(self.saved):
+            if e["camera"] == camera and e["filter"] == tag and not e.get("retired"):
+                return e["name"]
+        return None
+
+    def add(self, camera, tag, gains, photo=""):
+        """Save a measurement as the current one for this camera and filter; returns its name."""
+        with self.lock:
+            day = time.strftime("%Y-%m-%d")
+            base = name = f"{FILTERS[tag][0]}, {camera}, {day}"
+            n = 1
+            while name in core.RAW_WB_CHOICES:
+                n += 1
+                name = f"{base} ({n})"
+            e = {"name": name, "camera": camera, "filter": tag, "gains": [round(float(x), 5) for x in gains],
+                 "photo": Path(photo).name}
+            self._save(self._retired(camera, tag) + [e])
+            self._offer(e)
+        return name
+
+    def forget(self, camera, tag):
+        """Photos opened from now on use the built-in choice again. Edits keep their colours."""
+        with self.lock:
+            self._save(self._retired(camera, tag))
+
+    def _retired(self, camera, tag):
+        return [dict(e, retired=True) if (e["camera"], e["filter"]) == (camera, tag) else e for e in self.saved]
+
+    def names(self):
+        return [e["name"] for e in self.saved if not e.get("retired")]
+
+
+_FILTER_WB = None
+
+
+def filter_wb():
+    global _FILTER_WB
+    if _FILTER_WB is None:
+        _FILTER_WB = FilterWB()
+    return _FILTER_WB
+
+
+_CAMERA = {}                # (path, mtime) -> camera name
+
+
+def camera_of(path):
+    """The camera a photo was taken with ("" if the file doesn't say)."""
+    try:
+        k = (str(path), os.stat(path).st_mtime)
+    except OSError:
+        return ""
+    if k not in _CAMERA:
+        try:
+            import ir_meta
+            _CAMERA[k] = ir_meta.read(path).get("camera") or ""
+        except Exception:
+            _CAMERA[k] = ""
+    return _CAMERA[k]
+
+
+def wb_for(path, tag):
+    """The RAW white balance name a photo with this filter tag starts with: your own for its
+    camera and filter if there is one, else the built-in one (None if untagged)."""
+    if tag and H.is_raw(Path(path)) and any(e["filter"] == tag and not e.get("retired") for e in filter_wb().saved):
+        own = filter_wb().current(camera_of(path), tag)
+        if own:
+            return own
+    return FILTERS.get(tag, ("", None, None))[1]
+
+
+def wb_choices(now=""):
+    """The white balance names to list: built in, your current ones, and the one in use."""
+    own = filter_wb()
+    every = {e["name"] for e in own.saved}
+    out = [n for n in core.RAW_WB_CHOICES if n not in every] + own.names()
+    return out + [now] if now in every and now not in out else out
+
+
 def raw_wb_for(path, default=None):
     """The RAW white balance name for a photo's filter tag (None if untagged)."""
-    t = tags().get(path)
-    return FILTERS.get(t, ("", None, None))[1] or default
+    return wb_for(path, tags().get(path)) or default
 
 
 def gamut_for(tag):

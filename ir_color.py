@@ -1618,6 +1618,55 @@ def save_result(path, img, src_path=None, quality=95):
     return path
 
 
+def measure_raw_wb(path, u, v, radius=0.015, border=10):
+    """RAW white balance (R, G, B multipliers, green = 1) that makes the area around a point
+    neutral, read from the sensor values before any colour conversion. u, v: the point on
+    the upright photo as load_photo gives it, 0..1; radius: half the size of the square
+    measured, as a part of the photo's long side. ValueError (with a reason to show) if the
+    area can't be measured."""
+    import ir_hotpixel_fix as H
+    fr = H.RawFrame(Path(path))
+    try:
+        raw = fr.raw
+        vis, cols = np.asarray(raw.raw_image_visible), np.asarray(raw.raw_colors_visible)
+        if vis.ndim != 2:
+            raise ValueError("this kind of RAW file has no separate red, green and blue pixels")
+        h, w = vis.shape
+        flip = int(getattr(raw.sizes, "flip", 0) or 0)
+        W, H_ = (h, w) if flip in (5, 6) else (w, h)                     # upright size
+        x, y = border + u * (W - 2 * border), border + v * (H_ - 2 * border)
+        if flip == 3:
+            x, y = w - 1 - x, h - 1 - y
+        elif flip == 5:
+            x, y = w - 1 - y, x
+        elif flip == 6:
+            x, y = y, h - 1 - x
+        r = max(4, int(round(radius * max(w, h))))
+        box = (slice(max(0, int(y) - r), min(h, int(y) + r + 1)), slice(max(0, int(x) - r), min(w, int(x) + r + 1)))
+        a, c = vis[box].astype(np.float64), cols[box]
+        black = np.asarray(raw.black_level_per_channel, np.float64)
+        desc = raw.color_desc.decode() if isinstance(raw.color_desc, bytes) else str(raw.color_desc)
+        white = float(raw.white_level)
+        got = {"R": [], "G": [], "B": []}
+        for i, name in enumerate(desc):
+            px = a[c == i]
+            if name in got and px.size:
+                got[name].append(px - black[i])
+        mean = {}
+        for name, parts in got.items():
+            px = np.concatenate(parts) if parts else np.zeros(0)
+            if px.size < 4:
+                raise ValueError("that is too close to the edge of the photo")
+            if (px > 0.95 * (white - black.max())).mean() > 0.01:
+                raise ValueError("that area is too bright (a colour is clipped)")
+            mean[name] = float(px.mean())
+            if mean[name] < 4 or mean[name] < 20 * float(px.std()) / math.sqrt(px.size):
+                raise ValueError("that area is too dark")
+        return (mean["G"] / mean["R"], 1.0, mean["G"] / mean["B"])
+    finally:
+        fr.close()
+
+
 def pick_neutral(img_f, x, y, r=3):
     """White-balance gains that make the area around (x, y) neutral grey."""
     h, w = img_f.shape[:2]
