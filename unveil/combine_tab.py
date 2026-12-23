@@ -22,7 +22,7 @@ try:
 except ImportError:                                  # pragma: no cover
     BURST_SIZES = {"Same size": 1.0}
     BURST_NOISE = {"Normal": None}
-from .widgets import Bridge, PhotoCanvas, Section, accent, button, hint, np_to_qimage, scroll_panel
+from .widgets import Bridge, PhotoCanvas, Section, accent, button, even, hint, np_to_qimage, scroll_panel
 
 Qt = QtCore.Qt
 
@@ -48,11 +48,14 @@ class CombineTab(QtWidgets.QWidget):
         self.result = None
         self.busy = False
         lay = QtWidgets.QHBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
         self.canvas = PhotoCanvas()
+        self.canvas.fit_margin = 16
         self.canvas.message = "Choose the frames on the right, then Preview."
         lay.addWidget(self.canvas, 1)
         area, panel = scroll_panel(400)
+        area.setMaximumWidth(460)
         lay.addWidget(area)
 
         st = core.load_state().get("combine", {})
@@ -82,7 +85,7 @@ class CombineTab(QtWidgets.QWidget):
         s.row(self.bal_chk)
         self.prev_btn = accent(button("Preview", lambda: self.run(preview=True)))
         self.save_btn = button("Save full size...", lambda: self.run(preview=False))
-        s.row(self.prev_btn, self.save_btn, None)
+        s.row(even(2, self.prev_btn, self.save_btn))
         self.notes = hint("")
         s.row(self.notes)
         panel.addWidget(s)
@@ -97,30 +100,30 @@ class CombineTab(QtWidgets.QWidget):
         for f in st.get("stack", []):
             self.stack_list.addItem(f)
         s.row(self.stack_list)
-        s.row(button("Add photos...", self._stack_add), button("Remove", self._stack_remove),
-              button("Clear", self._stack_clear), None)
+        s.row(even(3, button("Add photos...", self._stack_add), button("Remove", self._stack_remove),
+                   button("Clear", self._stack_clear)))
         self.stack_method = QtWidgets.QComboBox()
         self.stack_method.addItems(list(METHODS))
         self.stack_method.setCurrentText(st.get("stack_method", next(iter(METHODS))))
-        s.row(QtWidgets.QLabel("Combine"), self.stack_method)
+        s.row(self.stack_method, label="Combine")
         self.stack_align = QtWidgets.QCheckBox("Line the frames up by their stars")
         self.stack_align.setChecked(st.get("stack_align", True))
         s.row(self.stack_align)
         self.cal = {"darks": [f for f in st.get("stack_darks", []) if f], "flats": [f for f in st.get("stack_flats", []) if f]}
         self.cal_lbl = hint("")
-        s.row(button("Dark frames...", lambda: self._cal_pick("darks"),
+        s.row(even(3, button("Dark frames...", lambda: self._cal_pick("darks"),
                      "Optional: shots with the lens cap on at the same exposure, ISO and temperature - remove warm "
                      "pixels and amp glow"),
               button("Flat frames...", lambda: self._cal_pick("flats"),
                      "Optional: shots of an evenly lit white surface (or the dusk sky through a white T-shirt) "
                      "with the same lens, focus and aperture - remove vignetting and dust shadows"),
-              button("No calibration", self._cal_clear), None)
+              button("No calibration", self._cal_clear)))
         s.row(self.cal_lbl)
         self._cal_show()
         self.stack_btn = accent(button("Stack and save...", self.run_stack))
         self.stack_stop = button("Stop", self._stack_cancel)
         self.stack_stop.setEnabled(False)
-        s.row(self.stack_btn, self.stack_stop, None)
+        s.row(even(2, self.stack_btn, self.stack_stop))
         self.stack_notes = hint("")
         s.row(self.stack_notes)
         panel.addWidget(s)
@@ -140,16 +143,16 @@ class CombineTab(QtWidgets.QWidget):
         for f in st.get("burst", []):
             self.burst_list.addItem(f)
         s.row(self.burst_list)
-        s.row(button("Add photos...", self._burst_add), button("Remove", self._burst_remove),
-              button("Clear", self._burst_clear), None)
+        s.row(even(3, button("Add photos...", self._burst_add), button("Remove", self._burst_remove),
+                   button("Clear", self._burst_clear)))
         self.burst_size = QtWidgets.QComboBox()
         self.burst_size.addItems(list(BURST_SIZES))
         self.burst_size.setCurrentText(st.get("burst_size", next(iter(BURST_SIZES))))
-        s.row(QtWidgets.QLabel("Size"), self.burst_size)
+        s.row(self.burst_size, label="Size")
         self.burst_noise = QtWidgets.QComboBox()
         self.burst_noise.addItems(list(BURST_NOISE))
         self.burst_noise.setCurrentText(st.get("burst_noise", "Light"))
-        s.row(QtWidgets.QLabel("Noise reduction after"), self.burst_noise)
+        s.row(self.burst_noise, label="Noise reduction after")
         self.burst_motion = QtWidgets.QCheckBox("Keep moving things from the sharpest shot (no ghosts)")
         self.burst_motion.setChecked(st.get("burst_motion", True))
         s.row(self.burst_motion)
@@ -163,7 +166,7 @@ class CombineTab(QtWidgets.QWidget):
         self.burst_btn = accent(button("Merge and save...", self.run_burst))
         self.burst_stop = button("Stop", self._burst_cancel)
         self.burst_stop.setEnabled(False)
-        s.row(self.burst_btn, self.burst_stop, None)
+        s.row(even(2, self.burst_btn, self.burst_stop))
         self.burst_notes = hint("")
         s.row(self.burst_notes)
         panel.addWidget(s)
@@ -206,14 +209,14 @@ class CombineTab(QtWidgets.QWidget):
             box = QtWidgets.QComboBox()
             box.addItems(modes)
             box.setCurrentText(st.get(f"{key}_mode", modes[0]))
-            s.row(QtWidgets.QLabel("Kind"), box)
+            s.row(box, label="Kind")
         chk = QtWidgets.QCheckBox("Line the photos up automatically" if key == "hdr" else "Crop away empty corners")
         chk.setChecked(st.get(f"{key}_opt", True))
         s.row(chk)
         btn = accent(button(run_text, lambda: self.run_multi(key)))
-        s.row(button("Add photos...", lambda: self._multi_add(key)), button("Remove", lambda: self._multi_remove(key)),
-              button("Clear", lambda: self._multi_clear(key)), None)
-        s.row(btn, None)
+        s.row(even(3, button("Add photos...", lambda: self._multi_add(key)),
+                   button("Remove", lambda: self._multi_remove(key)), button("Clear", lambda: self._multi_clear(key))))
+        s.row(even(1, btn))
         notes = hint("")
         s.row(notes)
         panel.addWidget(s)

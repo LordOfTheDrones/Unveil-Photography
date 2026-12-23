@@ -144,6 +144,12 @@ def apply_dark_theme(app):
         QListWidget::item:selected, QTreeWidget::item:selected {{ background: {c['pressed']}; color: {c['fg']}; }}
         QListWidget::item:hover:!selected, QTreeWidget::item:hover:!selected {{ background: {c['panel']}; }}
         QListWidget:focus, QTreeWidget:focus, QPlainTextEdit:focus {{ border-color: {c['track']}; }}
+        QListWidget#photoGrid {{ padding: 8px; }}
+        QToolButton#star {{ background: transparent; border: none; border-radius: 6px; color: {c['faint']};
+                            font-size: 15pt; min-width: 28px; min-height: 30px; }}
+        QToolButton#star[on="true"] {{ color: {c['accent']}; }}
+        QToolButton#star:hover {{ background: {c['field']}; }}
+        QToolButton#star:focus {{ background: {c['pressed']}; }}
         QListWidget#photoGrid, QTreeWidget#folders {{ border: none; border-radius: 0; }}
         QTreeWidget#folders {{ background: {c['panel']}; padding: 8px 4px; }}
         QTreeWidget#folders::item {{ padding: 3px 0; }}
@@ -1127,6 +1133,74 @@ class ThumbCache:
 
     def clear(self):
         self.d.clear()
+
+
+class GridDelegate(QtWidgets.QStyledItemDelegate):
+    """Photos in a grid: a selected one gets a gold frame, its colours stay as they are."""
+
+    def sizeHint(self, option, index):
+        return self.parent().gridSize()
+
+    def paint(self, p, option, index):
+        opt = QtWidgets.QStyleOptionViewItem(option)
+        on = bool(opt.state & QtWidgets.QStyle.State_Selected)
+        over = bool(opt.state & QtWidgets.QStyle.State_MouseOver)
+        focus = bool(opt.state & QtWidgets.QStyle.State_HasFocus)
+        if on or over or focus:
+            p.save()
+            p.setRenderHint(QtGui.QPainter.Antialiasing)
+            r = QtCore.QRectF(opt.rect).adjusted(2, 2, -2, -2)
+            p.setPen(QtGui.QPen(QtGui.QColor(COLORS["accent"] if on else COLORS["track"]), 2 if on else 1)
+                     if on or focus else Qt.NoPen)
+            p.setBrush(QtGui.QColor(COLORS["field"] if on else COLORS["panel"]))
+            p.drawRoundedRect(r, 6, 6)
+            p.restore()
+        opt.state &= ~(QtWidgets.QStyle.State_Selected | QtWidgets.QStyle.State_MouseOver
+                       | QtWidgets.QStyle.State_HasFocus)
+        opt.rect = opt.rect.adjusted(6, 7, -6, -4)
+        super().paint(p, opt, index)
+
+
+def photo_grid(size):
+    """The thumbnail grid of the Library and Review tabs."""
+    g = QtWidgets.QListWidget()
+    g.setObjectName("photoGrid")
+    g.setViewMode(QtWidgets.QListView.IconMode)
+    g.setIconSize(size)
+    g.setGridSize(QtCore.QSize(size.width() + 20, size.height() + 54))
+    g.setResizeMode(QtWidgets.QListView.Adjust)
+    g.setMovement(QtWidgets.QListView.Static)
+    g.setUniformItemSizes(True)
+    g.setWordWrap(True)
+    g.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+    g.setItemDelegate(GridDelegate(g))
+    return g
+
+
+def bar(*rows, name="strip"):
+    """A strip across the top of a tab: each row a list of widgets (None = stretch, a
+    number = space)."""
+    w = QtWidgets.QWidget()
+    w.setObjectName(name)
+    w.setAttribute(Qt.WA_StyledBackground, True)
+    lay = QtWidgets.QVBoxLayout(w)
+    lay.setContentsMargins(16, 10, 16, 10)
+    lay.setSpacing(8)
+    for row in rows:
+        if isinstance(row, QtWidgets.QWidget):
+            lay.addWidget(row)
+            continue
+        h = QtWidgets.QHBoxLayout()
+        h.setSpacing(8)
+        for x in row:
+            if x is None:
+                h.addStretch(1)
+            elif isinstance(x, int):
+                h.addSpacing(x)
+            else:
+                h.addWidget(x, 1 if isinstance(x, ElideLabel) else 0)
+        lay.addLayout(h)
+    return w
 
 
 def scrolled(widget, horizontal=True):

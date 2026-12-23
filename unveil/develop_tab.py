@@ -429,6 +429,8 @@ class DevelopTab(QtWidgets.QWidget):
             self.canvas.setFocus()
         if key == "look":
             self.looks_timer.start()
+        if start and key in ("crop", "retouch") and self.src is not None and self.is_video():
+            self.status.emit(f"{TITLES[key]} works on photos, not on videos.")
 
     def _stop_tools(self, keep=""):
         self._look_hovered("")

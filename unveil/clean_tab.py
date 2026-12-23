@@ -13,7 +13,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
 from .core import H, L
-from .widgets import Section, accent, button, hbox, hint, scroll_panel
+from .widgets import Section, accent, button, even, hbox, hint, scroll_panel
 
 Qt = QtCore.Qt
 
@@ -68,7 +68,7 @@ class CleanTab(QtWidgets.QWidget):
     # ================================================================ layout
     def _build(self):
         lay = QtWidgets.QHBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setContentsMargins(0, 0, 0, 0)
         split = QtWidgets.QSplitter(Qt.Horizontal)
         lay.addWidget(split)
         area, col = scroll_panel(420)
@@ -88,8 +88,8 @@ class CleanTab(QtWidgets.QWidget):
         self.file_list = FileList()
         self.file_list.dropped.connect(self.add_paths)
         s.row(self.file_list)
-        s.row(button("Add files...", self._add_files_dialog), button("Remove selected", self._remove_selected),
-              button("Clear", self._clear_files), None)
+        s.row(even(3, button("Add files...", self._add_files_dialog), button("Remove selected", self._remove_selected),
+                   button("Clear", self._clear_files)))
         col.addWidget(s)
 
         # --- options
@@ -150,7 +150,8 @@ class CleanTab(QtWidgets.QWidget):
         # --- right: actions, queue, log
         right = QtWidgets.QWidget()
         rl = QtWidgets.QVBoxLayout(right)
-        rl.setContentsMargins(4, 0, 0, 0)
+        rl.setContentsMargins(16, 12, 16, 12)
+        rl.setSpacing(10)
         self.clean_btn = accent(button("Clean", self.clean_now, "Clean the picked files, or the input folder"))
         self.est_btn = button("Estimate", self.estimate, "How long it will take and how much space it needs")
         self.watch_btn = button("Watch folder", self.watch, "Clean new photos as they arrive in the input folder")
@@ -172,6 +173,7 @@ class CleanTab(QtWidgets.QWidget):
         tabs.addTab(self.log, "Log")
         q = QtWidgets.QWidget()
         ql = QtWidgets.QVBoxLayout(q)
+        ql.setContentsMargins(0, 0, 0, 0)
         self.queue_list = QtWidgets.QTreeWidget()
         self.queue_list.setHeaderLabels(["#", "What", "To", "Options", "State"])
         self.queue_list.setRootIsDecorated(False)
@@ -185,6 +187,9 @@ class CleanTab(QtWidgets.QWidget):
         self.tabs = tabs
         rl.addWidget(tabs, 1)
         split.addWidget(right)
+        split.setChildrenCollapsible(False)
+        split.setStretchFactor(0, 0)
+        split.setStretchFactor(1, 1)
         split.setSizes(core.load_state().get("clean_split", [460, 700]))
         split.splitterMoved.connect(lambda *_: core.save_state({"clean_split": split.sizes()}))
 

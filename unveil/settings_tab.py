@@ -84,8 +84,18 @@ class SettingsTab(QtWidgets.QWidget):
         self.bridge.message.connect(lambda kind, v: kind == "tools" and (self.dt_lbl.setText(v[0]),
                                                                          self.gimp_lbl.setText(v[1])))
         self.bridge.message.connect(lambda kind, v: kind == "selftest" and self._self_test_done(*v))
-        lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(10, 10, 10, 10)
+        page = QtWidgets.QHBoxLayout(self)        # one column of readable width, in the middle
+        page.setContentsMargins(0, 0, 0, 0)
+        col = QtWidgets.QWidget()
+        col.setObjectName("panel")
+        col.setAttribute(Qt.WA_StyledBackground, True)
+        col.setMaximumWidth(980)
+        page.addStretch(1)
+        page.addWidget(col, 100)
+        page.addStretch(1)
+        lay = QtWidgets.QVBoxLayout(col)
+        lay.setContentsMargins(28, 14, 28, 20)
+        lay.setSpacing(0)
 
         s = Section("Outside programs", key="settings:tools")
         self.edits = {}
@@ -143,14 +153,15 @@ class SettingsTab(QtWidgets.QWidget):
         except Exception as e:
             prof_txt = f"camera profiles not available: {e}"
         self.prof_lbl = hint(prof_txt + ". Lens and noise profiles come from darktable's install; put newer "
-                             "lensfun XML files in the folder on the right to add or update lenses.")
-        s.row(self.prof_lbl, button("Open", lambda: (prof.mkdir(parents=True, exist_ok=True), open_folder(prof))),
+                             "lensfun XML files in this folder to add or update lenses.")
+        s.row(button("Open folder", lambda: (prof.mkdir(parents=True, exist_ok=True), open_folder(prof))), None,
               label="Camera profiles")
+        s.row(self.prof_lbl)
         self.test_btn = button("Run self-test", self.run_self_test,
                                "Check that Unveil works on this computer: every engine and tab is tried on "
                                "made-up test pictures (about a minute). Your photos and settings aren't touched.")
         self.test_lbl = hint("", wrap=True)
-        s.row(self.test_btn, self.test_lbl, label="Self-test")
+        s.row(self.test_btn, self.test_lbl, None, label="Self-test")
         lay.addWidget(s)
 
         from .notify import NotifySection

@@ -85,6 +85,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.setAttribute(Qt.WA_StyledBackground, True)
         self.tabs.setDocumentMode(True)
         self.tabs.setUsesScrollButtons(True)
+        self.tabs.tabBar().setFocusPolicy(Qt.TabFocus)      # gold text = the keyboard is on the tabs
         self.setCentralWidget(self.tabs)
         step("Clean")
         self.clean = CleanTab(self)
@@ -177,6 +178,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.develop.header.setVisible(on)
         if on:
             self.develop.canvas.setFocus()          # its keys work at once
+        elif self.tabs.currentWidget() is self.library:
+            self.library.grid.setFocus()
 
     def show_status(self, text):
         self.status_lbl.setText(text)

@@ -1777,6 +1777,47 @@ def _():
     return f"clipped {clipped(frames[1]) * 100:.0f}% -> {clipped(out) * 100:.1f}%, panorama {pano.shape[1]}x{pano.shape[0]}"
 
 
+@check("panels: nothing cut off or squeezed in the Library, Clean and Combine (needs Qt)")
+def _():
+    try:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 is not installed in this Python")
+    from unveil.app import MainWindow
+    from unveil.widgets import apply_dark_theme
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    old = app.styleSheet()
+    apply_dark_theme(app)
+    w = MainWindow()
+    try:
+        w.resize(1100, 700)
+        w.show()
+        n = 0
+        for tab in (w.library, w.clean, w.combine):
+            w.tabs.setCurrentWidget(tab)
+            end = time.time() + 0.4
+            while time.time() < end:
+                app.processEvents()
+                time.sleep(0.01)
+            for area in tab.findChildren(QtWidgets.QScrollArea, "panel"):
+                inner = area.widget()
+                assert inner.minimumSizeHint().width() <= area.viewport().width(), "a panel is cut off at its right edge"
+                for b in inner.findChildren(QtWidgets.QPushButton):
+                    if b.isVisible():
+                        n += 1
+                        assert b.height() >= b.minimumSizeHint().height() - 1, f"'{b.text()}' is squeezed"
+        assert n > 10
+    finally:
+        w.develop.flush_settings()
+        w.server.close()
+        w.close()
+        w.deleteLater()
+        app.setStyleSheet(old)
+        app.processEvents()
+    return f"{n} buttons"
+
+
 @check("develop tab: undo / redo, trying looks, before / after and saved size (needs Qt)")
 def _():
     try:

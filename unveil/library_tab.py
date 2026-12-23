@@ -22,7 +22,8 @@ from . import develop_store as DS
 from . import library as LB
 from . import review_util as RU
 from .core import F, H
-from .widgets import COLORS, Bridge, ScaledImage, ThumbCache, scrolled, Section, accent, button, hbox, hint, np_to_qimage
+from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, accent, bar, button, even, flat, hbox,
+                      hint, np_to_qimage, photo_grid, scroll_panel)
 
 Qt = QtCore.Qt
 TW, TH = RU.TW, RU.TH
@@ -70,25 +71,12 @@ class LibraryTab(QtWidgets.QWidget):
     # ================================================================ layout
     def _build(self):
         lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
-        top = QtWidgets.QHBoxLayout()
-        self.roots_lbl = QtWidgets.QLabel("")
-        self.roots_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        top.addWidget(QtWidgets.QLabel("Library"))
-        top.addWidget(self.roots_lbl, 1)
-        top.addWidget(button("Add folder...", self._browse_root,
-                             "Add another folder of photos to the library (e.g. a second camera's folder)"))
-        top.addWidget(button("Remove...", self._remove_root_dialog,
-                             "Take a folder out of the library (the folder and its photos aren't touched)"))
-        top.addWidget(button("Refresh", self._refresh_now, "Read the folders and photos again from disk (Ctrl+R)"))
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.roots_lbl = ElideLabel()                 # (the whole text is its tooltip)
         sc = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+R"), self)
         sc.setContext(Qt.WidgetWithChildrenShortcut)
         sc.activated.connect(self._refresh_now)
-        top.addWidget(accent(button("Import from card...", self.import_dialog,
-                                    "Copy new photos from a memory card into your photo folder")))
-        lay.addLayout(top)
-
-        filt = QtWidgets.QHBoxLayout()
         self.show_box = QtWidgets.QComboBox()
         self.show_box.addItems(list(SHOW) + [f"Filter: {v[0]}" for k, v in LB.FILTERS.items() if k])
         self.show_box.setMaxVisibleItems(20)
@@ -97,35 +85,31 @@ class LibraryTab(QtWidgets.QWidget):
         self.pair_chk.setToolTip("A RAW and the JPEG the camera saved with it show as one photo; tags, "
                                  "ratings and labels go to both")
         self.sub_chk = QtWidgets.QCheckBox("Include subfolders")
-        for w in (self.show_box,):
-            w.activated.connect(lambda _=0: self.refresh())
+        self.show_box.activated.connect(lambda _=0: self.refresh())
         self.pair_chk.toggled.connect(lambda on: (core.save_state({"library_pairs": on}), self.load_folder()))
         self.sub_chk.toggled.connect(lambda _: self.load_folder())
-        filt.addWidget(QtWidgets.QLabel("Show"))
-        filt.addWidget(self.show_box)
-        filt.addWidget(self.pair_chk)
-        filt.addWidget(self.sub_chk)
-        filt.addStretch(1)
-        lay.addLayout(filt)
-        self.count_lbl = hint("")
-        lay.addWidget(self.count_lbl)
+        self.count_lbl = ElideLabel()
+        self.count_lbl.setProperty("hint", True)
+        lay.addWidget(bar(
+            [self.roots_lbl,
+             button("Add folder...", self._browse_root,
+                    "Add another folder of photos to the library (e.g. a second camera's folder)"),
+             button("Remove...", self._remove_root_dialog,
+                    "Take a folder out of the library (the folder and its photos aren't touched)"),
+             button("Refresh", self._refresh_now, "Read the folders and photos again from disk (Ctrl+R)"),
+             accent(button("Import from card...", self.import_dialog,
+                           "Copy new photos from a memory card into your photo folder"))],
+            [hint("Show", wrap=False), self.show_box, 6, self.pair_chk, 6, self.sub_chk, 10, self.count_lbl]))
 
         split = QtWidgets.QSplitter(Qt.Horizontal)
         from .foldertree import FolderTree
         self.tree = FolderTree()
+        self.tree.setObjectName("folders")
         self.tree.folderClicked.connect(self.open_folder)
         self.tree.removeRoot.connect(self.remove_root)
         split.addWidget(self.tree)
 
-        self.grid = QtWidgets.QListWidget()
-        self.grid.setViewMode(QtWidgets.QListView.IconMode)
-        self.grid.setIconSize(QtCore.QSize(TW, TH))
-        self.grid.setGridSize(QtCore.QSize(TW + 16, TH + 44))
-        self.grid.setResizeMode(QtWidgets.QListView.Adjust)
-        self.grid.setMovement(QtWidgets.QListView.Static)
-        self.grid.setUniformItemSizes(True)
-        self.grid.setWordWrap(True)
-        self.grid.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        self.grid = photo_grid(QtCore.QSize(TW, TH))
         self.grid.itemSelectionChanged.connect(self._show_selected)
         self._pf_timer = QtCore.QTimer(self)        # not while arrowing through the photos
         self._pf_timer.setSingleShot(True)
@@ -143,24 +127,44 @@ class LibraryTab(QtWidgets.QWidget):
         self.grid.viewport().installEventFilter(self)
         split.addWidget(self.grid)
 
-        right = QtWidgets.QWidget()
-        rl = QtWidgets.QVBoxLayout(right)
-        rl.setContentsMargins(0, 0, 0, 0)
-        self.big = ScaledImage(160)
-        self.big.setStyleSheet(f"background:{COLORS['panel']};")
-        rl.addWidget(self.big, 1)
+        area, rl = scroll_panel(340)
+        self.panel = rl
+        self.big = ScaledImage(190)
+        self.big.setFixedHeight(200)
+        # (its usual policy counts as no height at all, and the buttons below got squeezed)
+        self.big.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+        self.big.sizeHint = lambda: QtCore.QSize(80, 200)
+        self.big.setStyleSheet(f"background: {COLORS['bg']}; border-radius: 6px;")
+        rl.addSpacing(8)
+        rl.addWidget(self.big)
         self.info = QtWidgets.QLabel()
         self.info.setWordWrap(True)
         self.info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.info.setContentsMargins(0, 10, 0, 8)
         rl.addWidget(self.info)
+
+        s = Section("Use these photos", key="library:do")
+        self.batch_btn = button("Develop selected...", self.batch_dialog,
+                                "Give the selected photos a Develop look and save them at full size")
+        self.batch_stop_btn = button("Stop developing", self._batch_stop, "Stop after the photo being developed")
+        self.batch_stop_btn.setEnabled(False)
+        s.row(accent(button("Open in Develop", self.open_develop)))
+        s.row(even(2, button("Clean selected...", self.clean_selected), self.batch_btn,
+                   button("Send to GIMP", self.send_gimp), button("Show in folder", self.show_in_folder),
+                   (self.batch_stop_btn, 2)))
+        self.batch_lbl = hint("")
+        s.row(self.batch_lbl)
+        rl.addWidget(s)
 
         s = Section("Filter used", key="library:filter")
         self.tag_box = QtWidgets.QComboBox()
         for k, v in LB.FILTERS.items():
             self.tag_box.addItem(v[0], k)
-        s.row(self.tag_box, button("Tag selected", self.tag_selected), None)
-        s.row(hint("Select a run of photos (Shift+click) and tag the filter. Develop then opens them with the "
-                   "matching RAW white balance and lists that filter's looks first; Clean selected uses it too."))
+        s.row(self.tag_box)
+        s.row(even(1, button("Tag selected", self.tag_selected,
+                             "Select a run of photos (Shift+click) and tag the filter. Develop then opens them with "
+                             "the matching RAW white balance and lists that filter's looks first; Clean selected "
+                             "uses it too.")))
         self.filter_card = hint("")                    # what the chosen filter gives
         s.row(self.filter_card)
         self.tag_box.currentIndexChanged.connect(
@@ -170,14 +174,22 @@ class LibraryTab(QtWidgets.QWidget):
         s = Section("Rating and label", key="library:rating")
         self.star_btns = []
         stars = QtWidgets.QHBoxLayout()
-        for n in range(0, 6):
-            b = button("✕" if n == 0 else "★" * n, lambda _=False, n=n: self.rate(n))
-            b.setToolTip("No stars (0)" if n == 0 else f"{n} star{'s' if n > 1 else ''} (key {n})")
+        stars.setSpacing(2)
+        for n in range(1, 6):
+            b = QtWidgets.QToolButton()
+            b.setObjectName("star")
+            b.setText("★")
+            b.setAccessibleName(f"{n} star{'s' if n > 1 else ''}")
+            b.setToolTip(f"{n} star{'s' if n > 1 else ''} (key {n})")
+            b.clicked.connect(lambda _=False, n=n: self.rate(n))
             stars.addWidget(b)
             self.star_btns.append(b)
-        rej = button("Reject", lambda: self.rate(-1), "Darktable's 'rejected' (key R)")
-        stars.addWidget(rej)
         stars.addStretch(1)
+        stars.addWidget(flat(button("Clear", lambda: self.rate(0), "No stars (key 0)")))
+        self.reject_btn = button("Reject", lambda: self.rate(-1), "Darktable's 'rejected' (key R)")
+        self.reject_btn.setCheckable(True)
+        stars.addWidget(self.reject_btn)
+        stars.setContentsMargins(0, 0, 0, 0)
         w = QtWidgets.QWidget()
         w.setLayout(stars)
         s.row(w)
@@ -186,29 +198,19 @@ class LibraryTab(QtWidgets.QWidget):
         for i, lab in enumerate(LB.LABELS):
             b = QtWidgets.QPushButton("●")
             b.setCheckable(True)
-            b.setFixedWidth(34)
+            b.setAccessibleName(f"{lab.title()} label")
+            b.setFixedSize(36, 32)
             b.setToolTip(f"{lab.title()} label (F{i + 1})")
-            b.setStyleSheet(f"QPushButton {{ color: {LB.LABEL_COLORS[lab]}; font-size: 16px; }}")
+            b.setStyleSheet(f"QPushButton {{ color: {LB.LABEL_COLORS[lab]}; font-size: 16px; padding: 0; }}")
             b.clicked.connect(lambda on, lab=lab: self.set_label(lab, on))
             labs.addWidget(b)
             self.label_btns[lab] = b
         labs.addStretch(1)
+        labs.setContentsMargins(0, 0, 0, 0)
         w = QtWidgets.QWidget()
         w.setLayout(labs)
         s.row(w)
         s.row(hint("Saved next to each photo as a .xmp sidecar Darktable reads; the photo itself isn't changed."))
-        rl.addWidget(s)
-
-        s = Section("Do", key="library:do")
-        s.row(button("Open in Develop", self.open_develop), button("Clean selected...", self.clean_selected), None)
-        s.row(button("Send to GIMP", self.send_gimp), button("Show in folder", self.show_in_folder), None)
-        self.batch_btn = button("Develop selected...", self.batch_dialog,
-                                "Give the selected photos a Develop look and save them at full size")
-        self.batch_stop_btn = button("Stop", self._batch_stop, "Stop after the photo being developed")
-        self.batch_stop_btn.setEnabled(False)
-        s.row(self.batch_btn, self.batch_stop_btn, None)
-        self.batch_lbl = hint("")
-        s.row(self.batch_lbl)
         rl.addWidget(s)
 
         s = Section("Similar photos", key="library:similar", open_=False)
@@ -219,18 +221,23 @@ class LibraryTab(QtWidgets.QWidget):
         self.sim_btn = button("Find", self.find_similar,
                               "Group photos in this folder (and subfolders, if ticked) that look alike - bursts, "
                               "retakes and copies - and mark the sharpest of each group")
-        s.row(self.sim_box, self.sim_btn, None)
+        s.row(self.sim_box, self.sim_btn)
         self.sim_keep_btn = button("Reject all but the sharpest", self.reject_similar,
                                    "Rate every photo in each group 'rejected' except the sharpest (or, if you've "
                                    "selected one in a group, the one you chose). Nothing is deleted; R/0 undoes it.")
         self.sim_keep_btn.setEnabled(False)
-        s.row(self.sim_keep_btn, None)
+        s.row(even(1, self.sim_keep_btn))
         self.sim_lbl = hint("Finds bursts and near-duplicates and picks the sharpest of each set. Nothing is "
                             "deleted or moved.")
         s.row(self.sim_lbl)
         rl.addWidget(s)
         rl.addStretch(1)
-        split.addWidget(scrolled(right))   # the panel scrolls when the window is short
+        for cb in (self.tag_box, self.sim_box):       # a long name must not widen the panel
+            cb.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(8)
+            cb.setSizePolicy(QtWidgets.QSizePolicy.Expanding, cb.sizePolicy().verticalPolicy())
+        split.addWidget(area)
+        split.setChildrenCollapsible(False)
         split.setStretchFactor(1, 1)
         st = core.load_state()
         split.setSizes(st.get("library_split", [240, 760, 380]))
@@ -594,11 +601,19 @@ class LibraryTab(QtWidgets.QWidget):
         self.tag_box.setCurrentIndex(max(0, i))
         for lab, b in self.label_btns.items():
             b.setChecked(lab in e["labels"])
+        self._show_rating(e.get("rating") or 0)
         icon = self.thumbs.get(str(e["path"]))
         self._big_for = str(e["path"])
         threading.Thread(target=self._load_big, args=(e["path"],), daemon=True).start()
         if icon is not None:
             self.big.set_image(icon.pixmap(TW, TH))
+
+    def _show_rating(self, stars):
+        for i, b in enumerate(self.star_btns):
+            b.setProperty("on", i < stars)
+            b.style().unpolish(b)
+            b.style().polish(b)
+        self.reject_btn.setChecked(stars < 0)
 
     def _read_exif(self, path):
         try:
