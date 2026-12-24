@@ -184,6 +184,8 @@ def check_settings(s, files=None):
     if files:
         if not s["output"]:
             return "Choose an output folder."
+        if all(H.is_inside(f, s["output"]) for f in files):
+            return "The chosen files are in the output folder already. Choose another output folder to clean them again."
         return None
     if not s["input"] or not Path(s["input"]).is_dir():
         return "Choose an input folder that exists, or add files to clean."
@@ -192,6 +194,9 @@ def check_settings(s, files=None):
     try:
         if Path(s["output"]).resolve() == Path(s["input"]).resolve():
             return "Choose an output folder different from the input folder."
+        if H.is_inside(Path(s["input"]).resolve(), Path(s["output"]).resolve()):
+            return ("The input folder is inside the output folder, where nothing is cleaned again. "
+                    "Choose another output folder.")
     except OSError:
         pass
     return None
@@ -1065,7 +1070,7 @@ class Runner:
                                        f"~{H.human_size(out_bytes)} of cleaned files."))
                 return
             clock = H.ProgressClock(items, model, n, sizes)
-            cleaned = []
+            cleaned, failed = [], []
             dlog = H.DiagLog(out_dir, args, maps, s.get("diag_note", "")) if s.get("diagnostics") else None
 
             def on_event(kind, payload):
@@ -1077,6 +1082,8 @@ class Runner:
                     if ok:
                         history.record(f, dst)
                         cleaned.append(f)
+                    else:
+                        failed.append(f)
                     if dlog:
                         dlog.file(f, args, ok, secs, dst, dg, history.fp(f))
                     for line in text.replace("\r", "\n").splitlines():
@@ -1086,7 +1093,9 @@ class Runner:
                 elif kind == "end":
                     done, total, cancelled = payload
                     msg = (f"Stopped after {done} of {total} files." if cancelled
-                           else f"Finished {done} files in {H.human_time(time.time() - t0)}.")
+                           else f"Finished {len(cleaned)} file{'s' if len(cleaned) != 1 else ''} in {H.human_time(time.time() - t0)}.")
+                    if failed:
+                        msg += f" {len(failed)} couldn't be cleaned: see the log."
                     log(msg)
                     self.q.put(("summary", msg))
 
@@ -1104,8 +1113,10 @@ class Runner:
             ok = True
         except SystemExit as e:
             log(f"Stopped: {e}")
+            self.q.put(("summary", f"Cleaning failed: {e}" if mode == "fix" else f"Stopped: {e}"))
         except Exception as e:
             log(f"Error: {e}")
+            self.q.put(("summary", f"Cleaning failed: {e}" if mode == "fix" else f"Stopped by a problem: {e}"))
             alog(f"Run failed: {e}", "error", exc=True)
             self.q.put(("log", traceback.format_exc()))
         finally:

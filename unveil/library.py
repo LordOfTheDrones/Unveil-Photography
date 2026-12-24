@@ -562,14 +562,18 @@ def quick_id(f):
 def plan_import(sources, dest_root, index_cache=None, progress=None):
     """What an import would copy: [(src, dst)] plus skipped duplicates. A photo is a
     duplicate when one with the same size and first 64 KB already sits anywhere
-    under dest_root (whatever its name), or the same name and size is in its target."""
+    under dest_root (whatever its name) or is in this import already; the same name and
+    size alone isn't enough, as many cameras' RAW files are all the same size. Two photos never get the same target: two cards can both
+    have a 100CANON/IMG_0001."""
     dest_root = Path(dest_root)
-    have = index_cache if index_cache is not None else {}
+    have = {} if index_cache is None else index_cache
     if not have:
         for p in dest_root.rglob("*"):
             if p.is_file() and p.suffix.lower() in PHOTO_EXTS | H.VIDEO_EXTS:
                 have.setdefault(p.stat().st_size, []).append(p)
     todo, dup = [], []
+    taken = set()                                           # targets of this import, not on disk yet
+    free = lambda p: not p.exists() and str(p).lower() not in taken
     files = []
     for folder in sources:
         files += [(Path(folder), f) for f in sorted(Path(folder).iterdir())
@@ -580,20 +584,19 @@ def plan_import(sources, dest_root, index_cache=None, progress=None):
         dst = dest_root / folder.name / f.name
         size = f.stat().st_size
         same = have.get(size, [])
-        if dst.exists() and dst.stat().st_size == size:
-            dup.append((f, dst))
-            continue
         if same:
             fid = quick_id(f)
             match = next((s for s in same if quick_id(s) == fid), None)
             if match:
                 dup.append((f, match))
                 continue
-        if dst.exists():                                    # same name, different photo: keep both
+        if not free(dst):                                   # same name, different photo: keep both
             k = 1
-            while (dst.with_name(f"{dst.stem}_{k}{dst.suffix}")).exists():
+            while not free(dst.with_name(f"{dst.stem}_{k}{dst.suffix}")):
                 k += 1
             dst = dst.with_name(f"{dst.stem}_{k}{dst.suffix}")
+        taken.add(str(dst).lower())
+        have.setdefault(size, []).append(f)
         todo.append((f, dst))
     return todo, dup
 
@@ -609,11 +612,14 @@ def copy_files(pairs, progress=None, stop=None, done=None):
             progress(i, len(pairs), src.name)
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(dst.name + ".part")
-        shutil.copy2(src, tmp)
-        if tmp.stat().st_size != src.stat().st_size:
-            tmp.unlink()
-            raise IOError(f"copy of {src.name} came out the wrong size")
-        tmp.replace(dst)
+        try:
+            shutil.copy2(src, tmp)
+            if tmp.stat().st_size != src.stat().st_size:
+                raise IOError(f"copy of {src.name} came out the wrong size")
+            tmp.replace(dst)
+        except OSError:                                     # card pulled out, disk full: no half photo left behind
+            tmp.unlink(missing_ok=True)
+            raise
         done.append(dst)
     return done
 

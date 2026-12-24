@@ -80,6 +80,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from ir_files import write_picture
+
 RGB_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 VIDEO_EXTS = {".mp4", ".avi", ".mov", ".m4v", ".mkv", ".mts", ".m2ts", ".wmv", ".mpg", ".mpeg"}
 RAW_EXTS = {".nef", ".nrw", ".cr2", ".cr3", ".crw", ".arw", ".srf", ".sr2", ".dng",
@@ -164,7 +166,8 @@ def _save_rgb_direct(path, rgb, info, quality):
             ir_tiff.write_rgb16(path, rgb, workers=cpu_threads())
             return
         else:
-            cv2.imwrite(str(path), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+            if not write_picture(path, cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)):
+                raise OSError(f"could not write {path.name}")
             return
     kw = dict(info or {})
     if ext in (".jpg", ".jpeg"):
@@ -206,9 +209,12 @@ def copy_metadata(src, dst, keep_orientation=False, keep_tags=()):
         extra = ["-Orientation=", "-IFD1:all=", "-PreviewImage=", "-ThumbnailImage=",
                  "-ExifIFD:ExifImageWidth=", "-ExifIFD:ExifImageHeight="]
     extra += [f"--{t}" for t in keep_tags]
-    subprocess.run([exe, "-q", "-q", "-overwrite_original", "-TagsFromFile", str(src),
-                    "-all:all", *extra, str(dst)],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_no_window())
+    options = ["-q", "-q", "-overwrite_original", "-TagsFromFile", str(src), "-all:all", *extra, str(dst)]
+    if all(o.isascii() for o in options):
+        cmd, typed = [exe, *options], None
+    else:                       # on Windows exiftool only understands other letters in a list of options
+        cmd, typed = [exe, "-charset", "filename=utf8", "-@", "-"], "\n".join(options).encode("utf-8")
+    subprocess.run(cmd, input=typed, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_no_window())
     return True
 
 
@@ -1901,7 +1907,7 @@ def fix_video(f, maps, args, out_dir):
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * args.grow + 1,) * 2)
     mask = cv2.dilate(region.astype(np.uint8), k) * 255
     if args.debug:
-        cv2.imwrite(str(out_dir / f"{f.stem}_mask.png"), mask)
+        write_picture(out_dir / f"{f.stem}_mask.png", mask)
     print(f"  {label}: {n_defects} hot pixels found - cleaning {n} frames...")
 
     ff = _ffmpeg()
@@ -2096,7 +2102,7 @@ def save_map(path, maps, meta):
     stem = str(path.with_suffix(""))
     for key, m in maps.items():
         vis = cv2.dilate(m.astype(np.uint8) * 255, np.ones((5, 5), np.uint8))
-        cv2.imwrite(f"{stem}_{key}.png", vis)              # viewable overview
+        write_picture(f"{stem}_{key}.png", vis)              # viewable overview
         if key.startswith("raw_") and not key.endswith(INTERMITTENT):   # dcraw/LibRaw bad-pixel list
             ys, xs = np.nonzero(m)                          # (full-sensor col row time)
             with open(f"{stem}_{key}_badpixels.txt", "w") as fh:
@@ -2194,7 +2200,25 @@ def expected_outputs(f, args, out_dir):
     f = Path(f)
     folder = output_dir_for(f, args, out_dir, create=False)
     exts = [f".{x}" for x in raw_formats(args)] if is_raw(f) else [f.suffix]
-    return [folder / f"{output_stem(f, args)}{e}" for e in exts]
+    own = getattr(args, "own_names", {}).get(str(f), {})
+    return [folder / own.get(e.lower(), f"{output_stem(f, args)}{e}") for e in exts]
+
+
+def give_own_names(files, args, out_dir):
+    """Make sure no two of these files are saved under the same name: DSC_1.NEF as JPEG beside
+    DSC_1.JPG, or the same name from two drives in one folder. The first keeps the usual name,
+    the next gets _2 after it. Remembered in args, so later files (Watch) stay clear of these."""
+    taken = args.__dict__.setdefault("names_taken", {})      # path in lower case -> the file it is for
+    own = args.__dict__.setdefault("own_names", {})
+    for f in sorted(files, key=str):               # (the same names each time)
+        for out in expected_outputs(f, args, out_dir):
+            name, k = out, 1
+            while taken.get(str(name).lower(), str(f)) != str(f):
+                k += 1
+                name = out.with_name(f"{out.stem}_{k}{out.suffix}")
+            taken[str(name).lower()] = str(f)
+            if name != out:
+                own.setdefault(str(f), {})[out.suffix.lower()] = name.name
 
 
 def expected_output(f, args, out_dir):
@@ -2351,6 +2375,7 @@ def split_done(files, args, out_dir, history=None):
     copy sits exactly where this run would write it (older runs without a
     history are recognised that way and added to the history)."""
     history = history or History(out_dir)
+    give_own_names(files, args, out_dir)
     todo, done = [], []
     only = {}
     for f in files:
@@ -2495,7 +2520,7 @@ def fix_one(f, maps, args, out_dir):
         n = int(core.sum())
 
     if args.debug:
-        cv2.imwrite(str(out_dir / f"{f.stem}_mask.png"),
+        write_picture(out_dir / f"{f.stem}_mask.png",
                     cv2.dilate(mask.astype(np.uint8) * 255, np.ones((3, 3), np.uint8)))
     shown = " + ".join(p.name for p in dst) if isinstance(dst, list) else dst.name
     print(f"  {label}: repaired {n} pixels -> {shown}{meta_note}")
@@ -2594,6 +2619,7 @@ def process_files(files, maps, args, out_dir, workers=None, on_event=None, cance
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     files = list(files)
+    give_own_names(files, args, out_dir)
     total = len(files)
     emit = on_event or (lambda kind, p: print(p[4], end="") if kind == "file" else None)
     emit("start", total)
@@ -2718,7 +2744,9 @@ def watch(args, maps, stop=None):
           + (", Ctrl+C to stop)" if stop is None else ")"))
     try:
         while stop is None or not stop.is_set():
-            for p, sig in scan().items():
+            found = scan()
+            give_own_names(found, args, out_dir)
+            for p, sig in found.items():
                 if stop is not None and stop.is_set():
                     break
                 if handled.get(p) == sig:

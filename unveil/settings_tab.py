@@ -105,7 +105,7 @@ class SettingsTab(QtWidgets.QWidget):
             e.editingFinished.connect(self._save)
             self.edits[key] = e
             s.row(path_row(e, f"Where is {label}?", folder=False, parent=self,
-                           filters="Programs (*.exe);;All files (*)"), label=label)
+                           filters="Programs (*.exe);;All files (*)" if os.name == "nt" else ""), label=label)
         s.row(hint("Darktable is used without its window (darktable-cli) to develop RAW photos in the "
                    "Develop tab ('Develop RAW with'), with its own private settings - your Darktable library "
                    "isn't touched. GIMP is where photos are sent for further editing. ffmpeg writes videos "
@@ -199,8 +199,7 @@ class SettingsTab(QtWidgets.QWidget):
         lay.addWidget(s)
 
         s = Section("Cameras", key="settings:cameras", open_=False)
-        s.row(hint("Camera profiles (sensor, filters you own, UV/IR white-balance defaults) will be set "
-                   "up here. For now: per-camera blur strictness is in Review > Camera models, and the "
+        s.row(hint("How strict the blur check is for each camera is set in Review > Camera models. The "
                    "hot-pixel map is chosen in the Clean tab."))
         lay.addWidget(s)
 

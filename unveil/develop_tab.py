@@ -863,7 +863,7 @@ class DevelopTab(QtWidgets.QWidget):
              "Takes thin coloured edges away, such as around branches against the sky, whatever their colour")
         _tip(self._slider(s, "Fringe width", "defringe_radius", 1.0, 10.0, "{:.1f} px", 3.0, step=0.5),
              "Width of the coloured edges, in pixels of the full-size photo")
-        s.row(hint("Judge noise and sharpening at 100% zoom (key 1)."))
+        s.row(hint("Judge noise and sharpening at 100% zoom."))
         self.noise_lbl = hint("")
         s.row(self.noise_lbl)
 
@@ -1830,6 +1830,8 @@ class DevelopTab(QtWidgets.QWidget):
         self.sync_controls()
         if self._decoded_otherwise():
             self._gamut_reload()
+        else:
+            self._reprep()                        # without the lens correction, flat field and hotspot
         self.request(True)
 
     # ================================================================ actions

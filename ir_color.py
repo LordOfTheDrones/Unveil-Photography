@@ -24,6 +24,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from ir_files import read_picture, write_picture
+
 # ============================================================== tone curves
 # The cleaner writes BT.709-encoded files (like LibRaw); camera JPEGs are sRGB.
 # The two curves are close; one curve is used for "to linear / back" steps.
@@ -123,7 +125,7 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
             out = H.denoise(out, 1.0, 1.0)
         info["kind"] = "raw"
         return out, info
-    img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH | cv2.IMREAD_ANYCOLOR)
+    img = read_picture(path, cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH | cv2.IMREAD_ANYCOLOR)
     if img is None:
         from PIL import Image
         img = np.asarray(Image.open(path).convert("RGB"))
@@ -1722,14 +1724,13 @@ def save_result(path, img, src_path=None, quality=95, icc=b"", tags=None, keep_t
             ok = False
     elif ext == ".png":
         data = to_u16(img)
-        ok = cv2.imwrite(str(tmp), cv2.cvtColor(data, cv2.COLOR_RGB2BGR))
+        ok = write_picture(tmp, cv2.cvtColor(data, cv2.COLOR_RGB2BGR))
     else:
         if img.dtype == np.uint16:
             data = ((img.astype(np.uint32) + 128) // 257).astype(np.uint8)
         else:
             data = (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)
-        ok = cv2.imwrite(str(tmp), cv2.cvtColor(data, cv2.COLOR_RGB2BGR),
-                         [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
+        ok = write_picture(tmp, cv2.cvtColor(data, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
     if ok and (icc or tags) and ext not in (".tif", ".tiff"):
         import ir_export
         ir_export.embed(tmp, icc, ir_export.exif_block(*tags) if tags else b"")

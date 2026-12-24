@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import copy
 import math
+import os
 from pathlib import Path
 
 import cv2
+
+from ir_files import write_picture
 
 from . import core, darktable as DT, develop_store as DS, export_opts as EO, library as LB, video as V
 from .core import C, H
@@ -83,12 +86,25 @@ def settings_for(src, own, current, mode, tag=None, copy_wb=False, tag_wb=True):
     return s
 
 
+def _own_name(out, folder, photo, seen):
+    """The name to save under: with the photo's folder in it if another photo has the plain one."""
+    if seen.get(str(out).lower(), photo) == photo:
+        return out
+    first = out.with_name(f"{out.stem}_{folder or 'copy'}{out.suffix}")
+    name, k = first, 1
+    while seen.get(str(name).lower(), photo) != photo:
+        k += 1
+        name = first.with_name(f"{first.stem}_{k}{first.suffix}")
+    return name
+
+
 def plan(entries, current, mode, copy_wb=False, tag_wb=True, out_dir=None, ext=".tif", skip_existing=True,
          long_edge=0, options=None):
-    """[(src, settings, out)] for the photos that will be developed, and the
-    counts of photos left out: {"no_settings": n, "exists": n}."""
-    todo, left = [], {"no_settings": 0, "exists": 0}
-    seen = set()
+    """[(src, settings, out)] for the photos that will be developed, and the counts of
+    photos left out: {"no_settings": n, "exists": n, "same": n} (same: a RAW and its JPEG
+    chosen separately). Photos with the same name in different folders all get their own file."""
+    todo, left = [], {"no_settings": 0, "exists": 0, "same": 0}
+    seen = {}                              # file to be saved -> the photo it is for, without its ending
     for e in entries:
         src, own = source_for(e)
         s = settings_for(src, own, current, mode, e.get("tag"), copy_wb, tag_wb)
@@ -98,9 +114,12 @@ def plan(entries, current, mode, copy_wb=False, tag_wb=True, out_dir=None, ext="
         vid = V.is_video(src)
         out = out_path(src, s, out_dir, V.out_suffix(src, V.ffmpeg()) if vid else ext, 0 if vid else long_edge,
                        None if vid else options)
+        photo = os.path.normcase(os.path.abspath(Path(e["path"]).with_suffix("")))
+        out = _own_name(out, Path(e["path"]).parent.name, photo, seen)
         if str(out).lower() in seen:
+            left["same"] += 1
             continue
-        seen.add(str(out).lower())
+        seen[str(out).lower()] = photo
         if skip_existing and out.exists():
             left["exists"] += 1
             continue
@@ -160,7 +179,7 @@ def save_legends(out, info):
     for k, (scale, lo, hi) in enumerate(NV.legends_for(info.get("steps"), info.get("ctx"))):
         f = out.with_name(f"{out.stem}_legend{'' if k == 0 else k + 1}.png")
         img = NV.legend(scale, lo, hi, width=800, height=70)
-        if cv2.imwrite(str(f), cv2.cvtColor((img * 255 + 0.5).astype("uint8"), cv2.COLOR_RGB2BGR)):
+        if write_picture(f, cv2.cvtColor((img * 255 + 0.5).astype("uint8"), cv2.COLOR_RGB2BGR)):
             files.append(f)
     return files
 

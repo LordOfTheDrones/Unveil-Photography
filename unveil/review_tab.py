@@ -538,8 +538,9 @@ class ReviewTab(QtWidgets.QWidget):
         self.want_timer.start()
 
     def _current(self):
-        it = self.grid.currentItem()
-        return it.data(Qt.UserRole) if it is not None else None
+        """The selected photo's record (an item's own data is a copy that doesn't follow decisions)."""
+        row = self.grid.currentRow()
+        return self.view[row] if 0 <= row < len(self.view) else None
 
     def _best_file(self, r):
         """The file to colour: a cleaned TIFF first, then other cleaned copies, then the original."""

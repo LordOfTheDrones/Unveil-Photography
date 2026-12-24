@@ -232,25 +232,26 @@ class Darktable:
         applies Unveil's own noise reduction, as on its own RAW renders."""
         import cv2
         import ir_hotpixel_fix as H
+        from ir_files import read_picture, write_picture
         dng = self.cleaned_dng(src, hotpixel_map, raw_wb)
         key = hashlib.md5(f"{dng}|{exposure:.3f}|{highlights}|{max_size}|dn{int(bool(denoise))}".encode()).hexdigest()[:12]
         out = self.cache / f"{Path(src).stem}_{key}.tif"
         secs = 0.0
         if out.is_file():                             # cached: already denoised
-            img = cv2.imread(str(out), cv2.IMREAD_UNCHANGED)
+            img = read_picture(out, cv2.IMREAD_UNCHANGED)
             if img is not None:
                 return cv2.cvtColor(img, cv2.COLOR_BGR2RGB), {"darktable": True, "secs": 0.0, "dng": str(dng),
                                                                 "tif": str(out), "cached": True}
         raw_out = out.with_name(out.stem + "_dt.tif")
         _, secs, _ = self.render(dng, raw_out, exposure, highlights, max_size)
-        img = cv2.imread(str(raw_out), cv2.IMREAD_UNCHANGED)
+        img = read_picture(raw_out, cv2.IMREAD_UNCHANGED)
         if img is None:
             raise RuntimeError(f"can't read Darktable's output {raw_out}")
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         if denoise:
             img = H.denoise(img, 1.0, 1.0)
         tmp = out.with_name(out.stem + "_part.tif")
-        if cv2.imwrite(str(tmp), cv2.cvtColor(img, cv2.COLOR_RGB2BGR)):
+        if write_picture(tmp, cv2.cvtColor(img, cv2.COLOR_RGB2BGR)):
             tmp.replace(out)                          # keep the finished (denoised) result
         try:
             raw_out.unlink()
