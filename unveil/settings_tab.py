@@ -126,6 +126,11 @@ class SettingsTab(QtWidgets.QWidget):
               None)
         lay.addWidget(s)
 
+        s = Section("MIDI controller", key="settings:midi")
+        s.row(button("Set up a MIDI controller...", self.show_midi,
+                     "Move Develop's sliders with real knobs and faders, and give buttons something to do"), None)
+        lay.addWidget(s)
+
         s = Section("Speed", key="settings:speed")
         import ir_gpu
         ok, what = ir_gpu.available()
@@ -211,6 +216,10 @@ class SettingsTab(QtWidgets.QWidget):
     def show_shortcuts(self, *_):
         from .shortcut_panel import ShortcutDialog
         ShortcutDialog(self.window()).exec()
+
+    def show_midi(self, *_):
+        from .midi_panel import MidiDialog
+        MidiDialog(self.main.midi, self.window()).exec()
 
     def busy_tasks(self):
         return self.maplearn.busy_tasks()
