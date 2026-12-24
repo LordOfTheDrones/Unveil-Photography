@@ -18,6 +18,16 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.12
+  - Curves (Adjust): one for all channels, and one each for red, green and blue. Click to
+    add a point, drag it, double-click it to remove it.
+  - Colour grading (Adjust): wheels for shadows, midtones, highlights and everything.
+  - Single colours (Adjust): click a colour on the photo and change only that colour's hue,
+    saturation and lightness. Up to 8 per photo.
+  - Vignette, halation and film grain sliders (Adjust > Effects), and Defringe for coloured
+    edges of any colour (Adjust > Detail).
+  - Look strength (Look): fades a look's colours and tone, or makes them stronger.
+
 New in 1.11
   - Infrared hotspots without test shots: Develop > Retouch > Infrared hotspot > "Find
     hotspot" measures the coloured glow in the middle of the photo and removes it. It
