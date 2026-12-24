@@ -1408,8 +1408,6 @@ class ThumbLoader(QtCore.QObject):
                         core.alog(f"No infrared thumbnail of {path}: {e}", "warning")
                 if rgb is None:
                     rgb = RU.thumbnail(path, self.dir)
-                if not last:
-                    self._put(1, path, v)
                 img = np_to_qimage(rgb)
             except Exception as e:
                 core.alog(f"Thumbnail failed for {path}: {e}", "warning")
@@ -1418,6 +1416,8 @@ class ThumbLoader(QtCore.QObject):
                 self._done.emit(path, img, v, last)
             except RuntimeError:                              # the program is closing
                 return
+            if not last:                                      # only now: another worker may be quick, and the
+                self._put(1, path, v)                         # camera's picture mustn't replace the infrared one
 
     def _on_done(self, path, img, v, last):
         now = v == self.version.get(path, 0)

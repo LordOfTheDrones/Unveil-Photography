@@ -765,7 +765,8 @@ def default_params():
         # 100: the look as made; less fades its colours and tone, down to the plain channel swap
         "look_amount": 100,
         # only the plants of the look (ir_grade.op_foliage), and skin that keeps out of it: skin
-        # [log red/green, log blue/green, log2 brightness], picked on the photo, before white balance
+        # is a list of picked places, each [log red/green, log blue/green, log2 brightness] of the
+        # photo before white balance
         "foliage_hue": 0, "foliage_sat": 0, "foliage_light": 0, "foliage_size": 50,
         "skin": None, "skin_amount": 100, "skin_size": 50,
         # detail (ir_retouch): amounts 0..100 (clarity, texture, dehaze -100..100)
@@ -933,7 +934,9 @@ def build_steps(params, action_steps=(), headroom=1.0):
     skin = p["skin"] if p["skin"] and p["skin_amount"] else None
     if (p["foliage_hue"] or p["foliage_sat"] or p["foliage_light"] or skin) and not ndvi:
         if skin:
-            skin = [math.log(g[0] / g[1]) + skin[0], math.log(g[2] / g[1]) + skin[1], float(p["exposure"]) + skin[2]]
+            import ir_grade as G
+            skin = [[math.log(g[0] / g[1]) + s[0], math.log(g[2] / g[1]) + s[1], float(p["exposure"]) + s[2]]
+                    for s in G.skin_picks(skin)]
         steps[look_from:] = [{"op": "foliage", "steps": _faded(steps[look_from:], share), "hue": p["foliage_hue"],
                               "sat": p["foliage_sat"], "light": p["foliage_light"], "size": p["foliage_size"],
                               "skin": skin, "skin_amount": p["skin_amount"], "skin_size": p["skin_size"]}]

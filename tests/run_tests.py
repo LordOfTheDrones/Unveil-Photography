@@ -3855,6 +3855,13 @@ def _():
         cache.put(p, img)
     ld.ready.connect(ready)
     ld.again.connect(lambda: ld.want("a"))
+    put = ld._put
+
+    def slow_put(stage, path, v):                               # the other worker gets a head start
+        put(stage, path, v)
+        if stage == 1:
+            time.sleep(0.15)
+    ld._put = slow_put
 
     def settle():
         t0 = time.time()
@@ -4443,7 +4450,7 @@ def _():
     g = np.array([1.5, 1.0, 0.7], np.float32)
     st2 = C.build_steps(dict(wb=g.tolist(), exposure=0.5, skin=pick, foliage_hue=1))
     gains = C.wb_gains(C.merge_params({"wb": g.tolist()}))
-    at = next(s for s in st2 if s["op"] == "foliage")["skin"]
+    at = next(s for s in st2 if s["op"] == "foliage")["skin"][0]
     assert abs(at[0] - pick[0] - np.log(gains[0] / gains[1])) < 1e-6 and abs(at[2] - pick[2] - 0.5) < 1e-6
     # bands and crops as the whole photo, also at half strength
     u = (a * 65535 + 0.5).astype(np.uint16)
@@ -4461,6 +4468,14 @@ def _():
     assert C.measured_part(A) == C.measured_part(B) and A != B
     assert C.measure(A, a, w)["stats"] == C.measure(B, a, w)["stats"]
     assert C.measured_part(A) != C.measured_part(C.build_steps(dict(foliage_hue=30)))
+    # skin in two kinds of light: each pick covers its own, and one saved by 1.13.0 still works
+    ra = tuple(np.float32([[v, v + d]]) for v, d in zip((0.46, -0.26, -0.5), (0.36, -0.08, -1.6)))
+    one, two = [0.46, -0.26, -0.5], [0.82, -0.34, -2.1]
+    w1, w2 = G.skin_weight(ra, [one])[0], G.skin_weight(ra, [one, two])[0]
+    assert w1[0] > 0.99 and w1[1] < 0.05 and w2.min() > 0.99, (w1, w2)
+    assert np.array_equal(G.skin_weight(ra, one), G.skin_weight(ra, [one]))
+    old, new = (C.build_steps({"skin": s}) for s in (pick, [pick]))
+    assert old == new
     # nothing to tell apart (a grey card): nothing is called foliage
     assert G.foliage_stats(np.full((60, 80, 3), 0.4, np.float32))["on"] == 0
 
@@ -4718,8 +4733,11 @@ def _():
         dv.skin_btn.click()
         assert dv.canvas.picking
         dv._picked(120, 330)
-        assert len(dv.params["skin"]) == 3 and dv.skin_del.isEnabled() and dv.skin_btn.text() == "Pick skin"
-        keep = list(dv.params["skin"])
+        assert len(dv.params["skin"]) == 1 and dv.skin_del.isEnabled() and dv.skin_btn.text() == "Add skin"
+        dv.skin_btn.click()                                      # another place, in other light
+        dv._picked(300, 100)
+        assert [len(p) for p in dv.params["skin"]] == [3, 3] and dv.skin_btn.text() == "Add skin"
+        keep = [list(p) for p in dv.params["skin"]]
         dv.apply_preset(next(n for n in dv._all_looks() if "erochrome" in n))
         assert dv.params["skin"] == keep, "stays with the photo"
         dv.sliders["foliage_hue"].set_value(30, quiet=False)
@@ -4727,7 +4745,7 @@ def _():
         got = DS.get(f)["params"]
         assert got["skin"] == keep and got["foliage_hue"] == 30 and got["spots"][0]["kind"] == "fill"
         dv.remove_skin()
-        assert dv.params["skin"] is None
+        assert dv.params["skin"] is None and dv.skin_btn.text() == "Pick skin"
         wait(lambda: not dv.req_event.is_set())
     finally:
         dv.close()
