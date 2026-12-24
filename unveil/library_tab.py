@@ -1,9 +1,9 @@
 """Library tab: browse folders of photos, see each photo's status (cleaned,
 flagged, developed, sent to GIMP), tag the filter it was shot with, rate and
 colour-label photos and give them keywords (in XMP sidecars Darktable reads too),
-search and rename them, collect them in albums, import from a memory card, and hand photos on to Clean, Develop or GIMP.
+search and rename them, collect them in albums, see them on a map, import from a memory card, and hand photos on to Clean, Develop or GIMP.
 
-Original photos are only read, or renamed when asked to. Ratings/labels/keywords are written to sidecar files
+Original photos are only read, or renamed when asked to. Ratings/labels/keywords/places are written to sidecar files
 next to them ("DSC_0001.NEF.xmp"); filter tags live in Unveil's data folder.
 """
 from __future__ import annotations
@@ -29,12 +29,14 @@ from . import ir_thumbs as IT
 from . import keywords as KW
 from . import library as LB
 from . import rename as RN
+from . import places as PL
 from . import review_util as RU
 from . import shortcuts as SC
 from .core import F, H
 from ir_files import plain_reason
 from .keyword_panel import KeywordPanel
 from .rename_dialog import RenameDialog, Working
+from .map_view import MapPage
 from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, bind_key,
                       button, even, flat, hbox, hint, np_to_qimage, photo_grid, photo_hub, scroll_panel,
                       set_tip, splitter)
@@ -81,6 +83,9 @@ class LibraryTab(QtWidgets.QWidget):
         self._missing = 0               # photos of the open album that can't be found
         self.renaming = 0               # photos being renamed
         self._renames = []              # how to take the last renames back, for Undo rename
+        self.placing = 0                # photos whose place is being saved
+        self._reading_places = 0        # which reading of the folder the places are being read for
+        self._place_undo = []           # the places photos had before the last changes, for Undo on the map
         self._pastes = []               # what the last pastes changed, for Undo paste
         self._build()
         self.loader = ThumbLoader(self.thumbs, 2, name="library-thumbs")
@@ -128,6 +133,8 @@ class LibraryTab(QtWidgets.QWidget):
         self.pair_chk.toggled.connect(lambda on: (core.save_state({"library_pairs": on}), self._show_albums(),
                                                   self.load_folder()))
         self.sub_chk.toggled.connect(lambda _: self.load_folder())
+        self.map_btn = button("Map", self.show_map, "The photos where they were taken, in place of the thumbnails ({library.map})")
+        self.map_btn.setCheckable(True)
         self.count_lbl = ElideLabel()
         self.count_lbl.setProperty("hint", True)
         lay.addWidget(bar(
@@ -139,7 +146,7 @@ class LibraryTab(QtWidgets.QWidget):
              button("Refresh", self._refresh_now, "Read the folders and photos again from disk ({library.refresh})"),
              accent(button("Import from card...", self.import_dialog,
                            "Copy new photos from a memory card into your photo folder"))],
-            [hint("Show", wrap=False), self.show_box, 6, self.search, 6, self.pair_chk, 6, self.sub_chk, 6, self.ir_chk, 10, self.count_lbl]))
+            [hint("Show", wrap=False), self.show_box, 6, self.search, 6, self.map_btn, 6, self.pair_chk, 6, self.sub_chk, 6, self.ir_chk, 10, self.count_lbl]))
 
         split = QtWidgets.QSplitter(Qt.Horizontal)
         from .foldertree import FolderTree
@@ -175,7 +182,17 @@ class LibraryTab(QtWidgets.QWidget):
         self.grid.verticalScrollBar().valueChanged.connect(lambda _: self.want_timer.start())
         self._viewport = self.grid.viewport()
         self._viewport.installEventFilter(self)
-        split.addWidget(self.grid)
+        self.map_page = MapPage(lambda i: self.thumbs.get(str(self.view[i]["path"])) if i < len(self.view) else None)
+        self.map_page.pick.connect(self._map_pick)
+        self.map_page.openPhoto.connect(lambda i: self.openInDevelop.emit(str(self.view[i]["path"])))
+        self.map_page.wantPictures.connect(self._map_wants)
+        self.map_page.place.connect(self.set_place)
+        self.map_page.undo.connect(self.undo_place)
+        self.map_page.selectWithout.connect(self._select_without_place)
+        self.middle = QtWidgets.QStackedWidget()
+        self.middle.addWidget(self.grid)
+        self.middle.addWidget(self.map_page)
+        split.addWidget(self.middle)
 
         area, rl = scroll_panel(340)
         self.panel, self.panel_area = rl, area
@@ -333,7 +350,8 @@ class LibraryTab(QtWidgets.QWidget):
         keys += [("compare", self.compare), ("full_screen", lambda: self.view_large(True)),
                  ("copy", self.copy_edit), ("paste", self.paste_edit), ("refresh", self._refresh_now),
                  ("rename", self.rename_photos), ("search", self.focus_search), ("keywords", self.focus_keywords),
-                 ("album", self.album_menu), ("unalbum", self.remove_from_album)]
+                 ("album", self.album_menu), ("unalbum", self.remove_from_album),
+                 ("map", lambda: self.show_map(not self.mapped()))]
         for key, fn in keys:
             bind_key(self, f"library.{key}", fn)
 
@@ -347,6 +365,8 @@ class LibraryTab(QtWidgets.QWidget):
             out.append((f"Renaming {self.renaming} photos (Library tab)", True))
         if self.keywording:
             out.append((f"Saving keywords for {self.keywording} photos (Library tab)", True))
+        if self.placing:
+            out.append((f"Saving the place of {self.placing} photos (Library tab)", True))
         if self.batch_left:
             out.append((f"Developing {self.batch_left} more photos (Library tab, Develop selected)", True))
         return out
@@ -639,6 +659,7 @@ class LibraryTab(QtWidgets.QWidget):
         self.count_lbl.setText(text)
         self.want_timer.start()
         self._show_selected()
+        self._refresh_map()
 
     def _look(self, it, e):
         name = e["path"].name + (" +JPG" if e["twin"] else "")
@@ -714,6 +735,8 @@ class LibraryTab(QtWidgets.QWidget):
     def _show_selected(self):
         sel = self._selected()
         self.keywords.show_for(sel)
+        if self.mapped():
+            self.map_page.set_selected(self._rows(sel))
         if not sel:
             self.info.setText(SC.fill("Select photos to rate, label and tag them; double-click opens one in Develop. "
                                       "Reject: {library.reject}. Keywords: {library.keywords}. "
@@ -798,7 +821,7 @@ class LibraryTab(QtWidgets.QWidget):
 
     def _want_visible(self):
         g = self.grid
-        if not g.count():
+        if not g.count() or self.mapped():
             return
         gs = g.gridSize()
         gw, gh = max(1, gs.width()), max(1, gs.height())
@@ -822,12 +845,16 @@ class LibraryTab(QtWidgets.QWidget):
         it = self.items.get(src)
         if it is not None:
             it.setIcon(icon)
+        if self.mapped():
+            self.map_page.map.update()
 
     def _thumbs_again(self):
         """Some photos look different now (edited, tagged): their pictures are made again."""
         if not self.isVisible():
             return                                    # showEvent asks for them
         self.want_timer.start()
+        if self.mapped():
+            self.map_page.map.changed()
         e = self._big_entry
         if e is not None and str(e["path"]) in self.thumbs.stale:
             threading.Thread(target=self._load_big, args=(e,), daemon=True).start()
@@ -890,6 +917,16 @@ class LibraryTab(QtWidgets.QWidget):
             self.status.emit("Saving keywords: {} of {}".format(*payload))
         elif kind == "keywords_done":
             self._keywords_done(*payload)
+        elif kind == "places":
+            token, places, last = payload
+            if token == self.load_token:
+                for e in self.entries:
+                    if str(e["path"]) in places:
+                        e.setdefault("place", places[str(e["path"])])      # (not over one given meanwhile)
+                self._reading_places = 0 if last else token
+                self._refresh_map()
+        elif kind == "place_done":
+            self._place_done(*payload)
         elif kind == "batch_done":
             self._batch_done(*payload)
         elif kind == "sim_progress":
@@ -1360,6 +1397,139 @@ class LibraryTab(QtWidgets.QWidget):
         photo_hub().looksChanged.emit([*moved, *moved.values()])
         self.refresh()                                  # at once, with the same photos selected
         self.load_folder()
+
+    # ================================================================ the map
+    def mapped(self):
+        """Whether the map is shown in place of the thumbnails."""
+        return self.middle.currentWidget() is self.map_page
+
+    def show_map(self, on):
+        self.map_btn.setChecked(on)
+        self.middle.setCurrentWidget(self.map_page if on else self.grid)
+        if on:
+            self._refresh_map()
+            self.map_page.map.setFocus(Qt.OtherFocusReason)
+        else:
+            sel = self.grid.selectedItems()
+            if sel:
+                self.grid.scrollToItem(sel[0])
+            self.want_timer.start()
+            self.grid.setFocus(Qt.OtherFocusReason)
+
+    def _rows(self, entries):
+        at = {id(e): i for i, e in enumerate(self.view)}
+        return [at[id(e)] for e in entries if id(e) in at]
+
+    def _refresh_map(self):
+        """Show the places of the photos in view; those not known yet are read first, in the background."""
+        if not self.mapped():
+            return
+        entries = getattr(self, "entries", [])
+        todo = [(str(e["path"]), self._all_files([e])) for e in entries if "place" not in e]
+        token = getattr(self, "load_token", 0)
+        if todo and self._reading_places != token:
+            self._reading_places = token
+            threading.Thread(target=self._read_places, args=(token, todo), daemon=True, name="library-places").start()
+        self.map_page.show_photos([e.get("place") for e in self.view], [Path(e["path"]).name for e in self.view],
+                                  self._rows(self._selected()), str(self.folder), bool(todo))
+
+    def _read_places(self, token, todo):
+        found, t0 = {}, time.time()
+        for path, files in todo:
+            if token != self.load_token:
+                return                                    # another folder was opened
+            try:
+                found[path] = PL.of_photo(files)
+            except Exception as e:                        # one odd file must not hide the others
+                core.alog(f"Library: couldn't read the place of {path}: {e}", "warning")
+                found[path] = None
+            if time.time() - t0 > 1:
+                self.bridge.message.emit("places", (token, found, False))
+                found, t0 = {}, time.time()
+        self.bridge.message.emit("places", (token, found, True))
+
+    def _map_wants(self, rows):
+        for i in reversed(rows):
+            if i < len(self.view):
+                e = self.view[i]
+                self.loader.want(str(e["path"]), (e["twin"], *e["outputs"]))
+
+    def _select_rows(self, rows, add=False):
+        g = self.grid
+        g.blockSignals(True)
+        if not add:
+            g.clearSelection()
+        for i in rows:
+            g.item(i).setSelected(True)
+        if rows:
+            g.setCurrentItem(g.item(rows[0]), QtCore.QItemSelectionModel.NoUpdate)
+        g.blockSignals(False)
+        self._show_selected()
+        self._pf_timer.start()
+
+    def _map_pick(self, rows, add):
+        """A pin was clicked; with Ctrl or Shift its photos join the selection, or leave it."""
+        if add and rows and all(self.grid.item(i).isSelected() for i in rows):
+            gone = set(rows)
+            rows, add = [i for i in range(self.grid.count()) if self.grid.item(i).isSelected() and i not in gone], False
+        self._select_rows(rows, add)
+
+    def _select_without_place(self):
+        rows = [i for i, e in enumerate(self.view) if not e.get("place")]
+        self._select_rows(rows)
+        self.status.emit(f"Selected {len(rows)} photo{'s' if len(rows) != 1 else ''} without a place.")
+
+    def set_place(self, place):
+        """Give the selected photos this (latitude, longitude), or take away the one given by hand."""
+        sel = [e for e in self._selected() if place or (e.get("place") or (0, 0, False))[2]]
+        self._save_places([self._all_files([e]) for e in sel], lambda _f: place, "put" if place else "removed")
+
+    def undo_place(self):
+        if self._place_undo and not self.placing:
+            photos, before = self._place_undo.pop()
+            self._save_places(photos, before.get, "undone")
+
+    def _save_places(self, photos, place_of, what):
+        if not photos:
+            return
+        if self.placing:
+            self.status.emit("The last change of place is still being saved.")
+            return
+        self.placing = len(photos)
+
+        def work():
+            try:
+                res = PL.put_many(photos, place_of)
+            except Exception as e:
+                core.alog(f"Library: saving places failed: {e}", "error", exc=True)
+                res = {}, {}, [(str(photos[0][0]), str(e))]
+            self.bridge.message.emit("place_done", (*res, photos, what))
+        threading.Thread(target=work, daemon=True, name="library-place").start()
+
+    def _place_done(self, now, before, failed, photos, what):
+        self.placing = 0
+        for e in getattr(self, "entries", []):
+            if str(e["path"]) in now:
+                e["place"] = now[str(e["path"])]
+        bad = {f for f, _e in failed}
+        done = [[f for f in files if str(f) not in bad] for files in photos]
+        done = [files for files in done if files]
+        if what != "undone" and done:
+            self._place_undo.append((done, before))
+            del self._place_undo[:-10]
+        self.map_page.undo_btn.setVisible(bool(self._place_undo))
+        n = len(done)
+        text = {"put": f"Put {n} photo{'s' if n != 1 else ''} on the map.",
+                "removed": f"Took away the place of {n} photo{'s' if n != 1 else ''}.",
+                "undone": f"{n} photo{'s have their' if n != 1 else ' has its'} old place back."}[what]
+        if failed:
+            text = f"Couldn't save the place in {len(failed)} file{'s' if len(failed) != 1 else ''}: " \
+                   f"{Path(failed[0][0]).name}, {failed[0][1]}" + (" (the others are in the log)." if len(failed) > 1 else ".")
+            for f, err in failed:
+                core.alog(f"Library: couldn't save the place of {f}: {err}", "error")
+        core.alog(f"Library: place {what} for {n} photos")
+        self.status.emit(text)
+        self._refresh_map()
 
     # ================================================================ similar photos
     def find_similar(self):

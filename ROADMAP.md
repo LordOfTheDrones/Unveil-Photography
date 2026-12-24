@@ -62,7 +62,8 @@ Not part of the parity goal. Kept here so they aren't lost; no order or date.
 - [ ] Albums: step through the open album in Develop's filmstrip, which shows the photo's folder now, and put an album's photos in your own order
 - [ ] MIDI controller support
 - [ ] Slideshow
-- [ ] Maps
+- [x] Maps: photos where they were taken, and placing photos by hand (M)
+- [ ] Maps, later: places from a GPS track (GPX) by the time a photo was taken, a "No place" choice under Show, and hand-given places in exported files
 - [ ] Print
 - [ ] HDR display and export
 - [ ] Red-eye correction

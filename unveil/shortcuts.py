@@ -44,6 +44,7 @@ ACTIONS = [
     Action("library.album", "library", "Add to album", ("Ctrl+B",)),
     Action("library.unalbum", "library", "Remove from the open album", ("Del",)),
     Action("library.rename", "library", "Rename photos", ("Ctrl+Shift+R",)),
+    Action("library.map", "library", "Map or thumbnails", ("M",)),
     Action("library.refresh", "library", "Refresh", ("Ctrl+R",)),
     *_stars("library"),
     *(Action(f"library.{c}", "library", f"{c.capitalize()} label", (f"F{i}",))

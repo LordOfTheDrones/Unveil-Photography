@@ -7106,6 +7106,257 @@ def _():
         app.processEvents()
 
 
+def gps_jpeg(path, place, status=None, order="<"):
+    """A small JPEG with a place saved the way a phone does (None: without)."""
+    from PIL import Image
+    ex = Image.Exif()
+    ex[0x010F] = "Test"
+    if place:
+        dms = lambda v: (int(abs(v)), int(abs(v) * 60 % 60), round(abs(v) * 3600 % 60, 3))
+        ex[0x8825] = {1: "N" if place[0] >= 0 else "S", 2: dms(place[0]), 3: "E" if place[1] >= 0 else "W",
+                      4: dms(place[1]), **({9: status} if status else {})}
+    Image.new("RGB", (90, 60), (90, 60, 160)).save(path, exif=ex)
+
+
+@check("map: the place in a photo and in its .xmp file; one given by hand counts first and can be taken away")
+def _():
+    import struct
+    import xml.etree.ElementTree as ET
+    import ir_meta
+    from unveil import library as LB
+    from unveil import places as PL
+    d = TMP / "places"
+    d.mkdir()
+    near = lambda a, b: a is not None and abs(a[0] - b[0]) < 1e-5 and abs(a[1] - b[1]) < 1e-5
+    for i, p in enumerate(((51.5007, -0.1246), (-33.8568, 151.2153), (0.5, -78.25))):
+        gps_jpeg(d / f"{i}.jpg", p)
+        assert near(ir_meta.place(d / f"{i}.jpg"), p), (p, ir_meta.place(d / f"{i}.jpg"))
+    gps_jpeg(d / "nofix.jpg", (51.5, -0.1), "V")
+    gps_jpeg(d / "zero.jpg", (0, 0))
+    gps_jpeg(d / "none.jpg", None)
+    (d / "empty.jpg").write_bytes(b"")
+    (d / "noise.nef").write_bytes(b"II*\0" + bytes(range(256)) * 4)
+    for n in ("nofix.jpg", "zero.jpg", "none.jpg", "empty.jpg", "noise.nef", "gone.jpg"):
+        assert ir_meta.place(d / n) is None, n
+    # RAW files: a TIFF kind with either byte order, and Canon's CR3
+    for e, name in (("<", "a.NEF"), (">", "b.NEF")):
+        def ifd(tags, at):
+            body, extra, end = b"", b"", at + 2 + 12 * len(tags) + 4
+            for tag, typ, cnt, data in tags:
+                if len(data) > 4:
+                    data, extra = struct.pack(e + "I", end + len(extra)), extra + data
+                body += struct.pack(e + "HHI", tag, typ, cnt) + data.ljust(4, b"\0")
+            return struct.pack(e + "H", len(tags)) + body + b"\0" * 4 + extra
+        rat = lambda *v: struct.pack(e + "%dI" % (2 * len(v)), *(x for a in v for x in (int(a * 1000), 1000)))
+        gps = [(1, 2, 2, b"S\0"), (2, 5, 3, rat(10, 30, 0)), (3, 2, 2, b"W\0"), (4, 5, 3, rat(20, 15, 36))]
+        head = (b"II*\0" if e == "<" else b"MM\0*") + struct.pack(e + "I", 8)
+        (d / name).write_bytes(head + ifd([(0x8825, 4, 1, struct.pack(e + "I", 26))], 8) + ifd(gps, 26))
+        assert near(ir_meta.place(d / name), (-10.5, -20.26)), ir_meta.place(d / name)
+    box = lambda t, b: struct.pack(">I4s", len(b) + 8, t) + b
+    (d / "c.CR3").write_bytes(box(b"ftyp", b"crx \0\0\0\1") + box(b"moov", box(b"uuid", ir_meta.CANON_UUID + box(
+        b"CMT4", head + ifd(gps, 8)))))
+    assert near(ir_meta.place(d / "c.CR3"), (-10.5, -20.26))
+    # by hand: beside the rating, readable as XML, the photo untouched
+    f = d / "0.jpg"
+    was = f.read_bytes()
+    LB.write_sidecar(f, rating=4, labels=["red"])
+    assert PL.of_photo([f])[2] is False and PL.put(f, (-12.999999999, 179.5)) is None
+    ET.fromstring(LB.sidecar(f).read_bytes())
+    assert near(PL.of_photo([f]), (-13, 179.5)) and PL.of_photo([f])[2] and ",60." not in LB.sidecar_text(f)
+    assert near(PL.put(f, (1.25, 2)), (-13, 179.5)) and LB.sidecar_text(f).count("GPSLatitude") == 1
+    PL.put(f, None)
+    assert near(PL.of_photo([f]), (51.5007, -0.1246)) and "GPSL" not in LB.sidecar_text(f)
+    assert LB.read_sidecar(f) == (4, ["red"]) and f.read_bytes() == was
+    PL.put(d / "1.jpg", None)
+    assert not LB.sidecar(d / "1.jpg").exists(), "a file made for nothing"
+    # as other programs write it
+    ns = '<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/"'
+    assert near(PL.read(ns + " exif:GPSLatitude='48,51,30N' exif:GPSLongitude='2,21.0E'/>"), (48.858333, 2.35))
+    t = ns + "><exif:GPSLatitude>48,30.0S</exif:GPSLatitude><exif:GPSLongitude>2,0.0W</exif:GPSLongitude></rdf:Description>"
+    assert near(PL.read(t), (-48.5, -2)) and near(PL.read(PL.change(t, (3, 4))), (3, 4)) and PL.read("exif") is None
+    assert PL.read(ns + ' exif:GPSLatitude="95,0N" exif:GPSLongitude="2,0E"/>') is None
+    # one that can't be saved is named, the others still are; a RAW and its JPEG are one photo
+    LB.sidecar(d / "none.jpg").write_bytes(b"not xmp")
+    now, before, failed = PL.put_many([[d / "none.jpg"], [d / "a.NEF", d / "2.jpg"]], lambda _f: (5.0, 6.0))
+    assert [Path(p).name for p, _e in failed] == ["none.jpg"] and now[str(d / "a.NEF")] == (5, 6, True)
+    assert before == {str(d / "a.NEF"): None, str(d / "2.jpg"): None}
+    assert LB.sidecar(d / "none.jpg").read_bytes() == b"not xmp"
+
+
+@check("map: places and map points agree, pins join and part, fitting across the date line, finding a town")
+def _():
+    from unveil import places as PL
+    for lat, lon in ((0, 0), (51.5, -0.12), (-33.9, 151.2), (84.9, 179.9)):
+        x, y = PL.to_world(lat, lon)
+        a, b = PL.to_place(float(x), float(y))
+        assert abs(a - lat) < 1e-6 and abs(b - lon) < 1e-6
+    pt = lambda lat, lon: tuple(float(v) for v in PL.to_world(lat, lon))
+    x, y, z = PL.fit([pt(-17, 178), pt(-17, -178)], 800, 600, 14)            # Fiji, on both sides of the edge
+    assert min(x, 1 - x) < 1e-6 and z == 8, (x, z)
+    assert PL.fit([pt(50, 5)], 800, 600, 14)[2] == 14
+    pts = [pt(51.5, -0.12), pt(51.501, -0.12), pt(48.85, 2.35), pt(0, 179.99), pt(0, -179.99)]
+    assert PL.groups(pts, 3, 60) == [[0, 1, 2], [3, 4]] and PL.groups(pts, 8, 60) == [[0, 1], [2], [3, 4]]
+    assert len(PL.groups(pts, 17, 60)) == 5 and PL.groups([], 5, 60) == []
+    assert PL.find("51.5, -0.12") == PL.find("51.5 N 0.12 W") == (51.5, -0.12) and PL.find("95, 0") is None
+    for t, lat in (("paris", 48.9), ("Paris, France", 48.9), ("Reykjav\u00edk", 64.1), ("reykj", 64.1)):
+        assert abs(PL.find(t)[0] - lat) < 0.2, t
+    assert PL.find("no such town") is None and PL.find(" ") is None
+    many = [pt(*p) for p in np.random.default_rng(1).uniform((-60, -180), (70, 180), (20000, 2))]
+    t0 = time.time()
+    n = len(PL.groups(many, 10, 60))
+    assert time.time() - t0 < 5
+    return f"20000 photos into {n} pins in {time.time() - t0:.2f} s"
+
+
+@check("map in the Library: pins, placing and undo, no internet until agreed to, a refusing server (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtTest, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    import http.server
+    import threading
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import library as LB
+    from unveil import map_view as MV
+    from unveil import places as PL
+    from unveil.app import MainWindow
+    d = TMP / "map_lib"
+    for sub in ("one", "two"):
+        (d / sub).mkdir(parents=True)
+    for n, p in (("a", (51.5, -0.12)), ("b", (51.5, -0.12)), ("c", (43.7, 7.26)), ("d", None)):
+        gps_jpeg(d / "one" / f"{n}.jpg", p)
+    gps_jpeg(d / "two" / "e.jpg", None)
+    seen, answer = [], {"status": 200}
+    png = cv2.imencode(".png", np.full((256, 256, 3), 200, np.uint8))[1].tobytes()
+
+    class Server(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, dict(self.headers)))
+            self.send_response(answer["status"])
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Cache-Control", "max-age=3600")
+            self.end_headers()
+            self.wfile.write(png if answer["status"] == 200 else b"")
+
+        def log_message(self, *_a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def wait(ok, secs=20):
+        t = time.time()
+        while not ok() and time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "took too long"
+
+    def pause(secs=0.4):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+    url, ask = PL.TILE_URL, QtWidgets.QMessageBox.question
+    core.save_state({"map_online": False, "map_online_agreed": False, "map_view": "damaged"})
+    PL.TILE_URL = f"http://127.0.0.1:{srv.server_port}/{{z}}/{{x}}/{{y}}.png"
+    w = MainWindow()
+    w.resize(1500, 1000)
+    w.show()
+    lib = w.library
+    w.tabs.setCurrentWidget(lib)
+    page, m = lib.map_page, lib.map_page.map
+    left = lambda pos, mod=QtCore.Qt.NoModifier: QtTest.QTest.mouseClick(m, QtCore.Qt.LeftButton, mod, pos.toPoint())
+    names = lambda: sorted(Path(e["path"]).stem for e in lib._selected())
+    pin = lambda n: next(r.center() for g, r in m.visible() if any(m.names[i].startswith(n) for i in g))
+    said = []
+    lib.status.connect(said.append)
+    try:
+        lib.open_folder(d / "one")
+        wait(lambda: len(getattr(lib, "entries", [])) == 4)
+        assert not any("place" in e for e in lib.entries), "read before the map was opened"
+        lib.show_map(True)
+        wait(lambda: page.count_lbl.text() == "3 of 4 photos have a place")
+        assert lib.mapped() and len(m.pins()) == 2 and len(m.visible()) == 2
+        left(pin("a"))
+        assert names() == ["a", "b"] and m.chosen and not page.remove_btn.isEnabled()
+        left(pin("c"), QtCore.Qt.ControlModifier)
+        assert names() == ["a", "b", "c"]
+        left(pin("a"), QtCore.Qt.ControlModifier)
+        assert names() == ["c"]
+        lib.search.setText("a")                                            # the map follows the search
+        lib.refresh()
+        assert len(m.points) == 1
+        lib.search.clear()
+        lib.refresh()
+        # placing: Esc gives up, a click saves, Undo takes back
+        page.none_btn.click()
+        assert names() == ["d"]
+        page.place_btn.click()
+        assert m.placing and "Click where" in m.message
+        QtTest.QTest.keyClick(m, QtCore.Qt.Key_Escape)
+        assert not m.placing and not page.place_btn.isChecked()
+        page.place_btn.click()
+        at = QtCore.QPointF(m.width() * 0.6, m.height() * 0.7)
+        lat, lon = PL.to_place(*m.from_screen(QtCore.QPointF(at.toPoint())))
+        left(at)
+        wait(lambda: not lib.placing)
+        got = PL.read(LB.sidecar_text(d / "one" / "d.jpg"))
+        assert abs(got[0] - lat) < 1e-4 and abs(got[1] - lon) < 1e-4 and len(m.points) == 4, (got, lat, lon)
+        assert page.remove_btn.isEnabled() and page.undo_btn.isVisible() and said[-1] == "Put 1 photo on the map."
+        page.undo_btn.click()
+        wait(lambda: not lib.placing)
+        assert PL.read(LB.sidecar_text(d / "one" / "d.jpg")) is None and len(m.points) == 3
+        # moving about: the world has an end above and below, not at the sides
+        m.go(-0.1, -3, 99)
+        assert 0 <= m.x < 1 and 0 < m.y < 1 and m.zoom == PL.SIMPLE_ZOOM
+        page.find.setText("Paris, France")
+        page.find_town()
+        assert abs(PL.to_place(m.x, m.y)[0] - 48.87) < 0.1
+        m.grab()
+        # the internet: nothing without a yes
+        pause()
+        QtWidgets.QMessageBox.question = staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Cancel)
+        page.net_chk.click()
+        pause()
+        assert not seen and not page.net_chk.isChecked() and not m.detailed
+        QtWidgets.QMessageBox.question = staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Ok)
+        page.net_chk.click()
+        wait(lambda: len(seen) >= len(m._in_view()) and not m.tiles.asked)
+        n = len(seen)
+        assert len({p for p, _h in seen}) == n and n <= len(m._in_view()), "asked for more than is in view"
+        assert all(h["User-Agent"].startswith("Unveil/") and "Referer" not in h for _p, h in seen), seen[0]
+        m.tiles.got.clear()                                                # kept on disk: not asked for again
+        m.changed()
+        wait(lambda: len(m.tiles.got) >= len(m._in_view()))
+        assert len(seen) == n
+        assert MV.CREDIT[True][0] == "\u00a9 OpenStreetMap contributors" and m._credit_at.width() > 50
+        # the server refuses: said on the map, and left in peace
+        answer["status"] = 403
+        m.step(1)
+        wait(lambda: m.tiles.refused)
+        pause()
+        n = len(seen)
+        m.step(1)
+        pause()
+        assert len(seen) == n and "403" in m.trouble
+        m.grab()
+        page.net_chk.click()
+        assert not m.detailed and m.zoom <= PL.SIMPLE_ZOOM
+        # another folder; back to the thumbnails with the same photos selected
+        lib.open_folder(d / "two")
+        wait(lambda: page.count_lbl.text() == "0 of 1 photo has a place")
+        assert "None of these photos" in m.message
+        page.none_btn.click()
+        QtTest.QTest.keyClick(m, QtCore.Qt.Key_M)
+        assert not lib.mapped() and names() == ["e"] and not lib.map_btn.isChecked()
+    finally:
+        PL.TILE_URL, QtWidgets.QMessageBox.question = url, ask
+        srv.shutdown()
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]
