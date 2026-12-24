@@ -278,6 +278,7 @@ def video_context(src, params, meta=None):
     """Noise model (measured on a frame) and mask placement for a video's frames."""
     meta = meta or info(src)
     out = C.mask_context(params, meta["width"], meta["height"])
+    out["full_height"] = meta["height"]
     if params.get("nr_lum") or params.get("nr_color"):
         try:
             import ir_noise as N

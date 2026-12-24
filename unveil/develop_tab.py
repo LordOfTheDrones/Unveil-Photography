@@ -32,6 +32,7 @@ from . import lenses as LN
 from .core import C, F, H, R
 from . import batch as BT
 from .develop_panels import Filmstrip, LookBrowser, ToolStrip
+from .grade_widgets import ColorWheel, CurveEditor, Swatch
 from .widgets import (Section, SliderRow, FillSlider, Bridge, ElideLabel, PhotoCanvas, Toast, WrapBar, accent, button, choose_wb,
                       even, flat,
                       hbox, hint, np_to_qimage, photo_hub, scroll_panel, title, tool_button, COLORS)
@@ -48,7 +49,7 @@ SAVE_FORMATS = {"TIFF (16-bit)": ".tif", "JPEG": ".jpg", "PNG (16-bit)": ".png",
                 "Layers for GIMP / Krita (.ora)": ".ora"}
 RETOUCH = ("spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local")   # this photo's own
 PER_PHOTO = ("wb", "wb_axes", "temp", "tint", "exposure") + RETOUCH          # kept when a look is applied
-LOOK_DETAIL = ("nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze",
+LOOK_DETAIL = ("defringe", "defringe_radius", "nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze",
                "tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail")
 CAMERA = ("auto_dust", "lens_on", "lens_name", "lens_dist", "lens_tca", "lens_vig", "flat", "flat_strength",
           "hot_size", "hot_bright", "hot_blue", "hot_green", "gamut")
@@ -102,6 +103,11 @@ def _tip(row, text):
     for wdg in row.widgets()[:2]:
         wdg.setToolTip(text + "\n\nDouble-click to reset.")
     return row
+GRADE_ZONES = {"shadows": "Shadows", "mid": "Midtones", "high": "Highlights", "all": "Everything"}
+CURVE_NAMES = {"rgb": "All", "r": "Red", "g": "Green", "b": "Blue"}
+POINT_SLIDERS = (("Range", "range", 1, 100, "{:.0f}"), ("Hue", "hue", -180, 180, "{:+.0f}°"),
+                 ("Saturation", "sat", -100, 100, "{:+.0f}"), ("Lightness", "light", -100, 100, "{:+.0f}"))
+MOST_POINTS = 8
 RAW_ENGINES = {"Unveil (fast)": "unveil", "Darktable": "darktable"}
 DT_BASE_EV = 1.0          # Darktable's plain render is ~1 stop darker than Unveil's (measured on D90 NEFs)
 
@@ -160,6 +166,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.params = C.default_params()
         self.action_steps, self.action_label = [], ""
         self.atn_actions, self.atn_path = [], ""
+        self._pick_point = False         # the next click picks a single colour to change
         self._pick_filter = False        # the next click measures a filter's white balance
         self.src = None                  # the photo as the preview and colouring see it (spots fixed, cropped)
         self.base = None                 # the developed photo before spots and crop
@@ -502,8 +509,6 @@ class DevelopTab(QtWidgets.QWidget):
         self.light_lbl.setVisible(False)
         s.row(self.light_lbl)
         self.del_look_btn = button("Delete look", self.delete_look, "Delete the saved look that is in use")
-        s.row(even(2, button("Save as my look...", self.save_look, "Keep these settings as a look of your own"),
-                   button("Photoshop action...", self._show_actions, "Colour the photo with a Photoshop action (.atn)")))
 
         # which look is in use (its name, as the edits and the looks refer to it); the browser shows it
         self.preset_box = QtWidgets.QComboBox(self)
@@ -513,6 +518,11 @@ class DevelopTab(QtWidgets.QWidget):
         self.looks.hovered.connect(self._look_hovered)
         self.preset_box.currentIndexChanged.connect(lambda _: self._show_look())
         page.addWidget(self.looks)
+        s.row(even(2, button("Save as my look...", self.save_look, "Keep these settings as a look of your own"),
+                   button("Photoshop action...", self._show_actions, "Colour the photo with a Photoshop action (.atn)")))
+        _tip(self._slider(s, "Look strength", "look_amount", 0, 150, "{:.0f}%", 100.0),
+             "Fades the photo's colour and tone settings, down to the plain channel swap at 0%. Over 100% "
+             "makes them stronger")
 
         s = self._section("About this look", "look", open_=False)
         self.about_lbl = hint("")
@@ -622,6 +632,20 @@ class DevelopTab(QtWidgets.QWidget):
         self._slider(s, "Brightness", "brightness", -100, 100)
         self._slider(s, "Contrast", "contrast", -100, 100)
 
+        s = self._section("Curves", "adjust", open_=False, keys=("curves",))
+        self.curve_btns = {}
+        for c, name in CURVE_NAMES.items():
+            b = button(name, lambda _=False, c=c: self._curve_channel(c))
+            b.setCheckable(True)
+            b.setStyleSheet("QPushButton { padding: 6px 2px; font-size: 9pt; }")
+            self.curve_btns[c] = b
+        s.row(even(4, *self.curve_btns.values()))
+        self.curve = CurveEditor()
+        self.curve.moved.connect(lambda: self._curve_changed(True))
+        self.curve.done.connect(lambda: self._curve_changed(False))
+        s.row(self.curve)
+        self._curve_channel("rgb")
+
         s = self._section("Highlights and tone equalizer", "adjust", open_=False,
                           keys=("tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth",
                                 "teq_detail"))
@@ -674,15 +698,68 @@ class DevelopTab(QtWidgets.QWidget):
         s.row(self.range_hint)
         self._range_changed("Yellows")
 
-        s = self._section("Effects", "adjust", keys=("shadow_tone", "highlight_tone", "glow", "glow_radius"))
+        s = self._section("Single colours", "adjust", open_=False, keys=("points",))
+        self.point_btn = button("Pick a colour", self.toggle_point_pick,
+                                "Click a colour on the photo, then change just that colour with the sliders")
+        self.point_del = button("Remove", self.remove_point, "Take this colour's change away")
+        s.row(even(2, self.point_btn, self.point_del))
+        self.point_box = QtWidgets.QComboBox()
+        self.point_box.setAccessibleName("Picked colour")
+        self.point_box.activated.connect(lambda _: self._show_point())
+        s.row(self.point_box)
+        self.point_rows = {}
+        for label, key, lo, hi, fmt in POINT_SLIDERS:
+            row = SliderRow(s, label, lo, hi, 0.0, fmt, 50.0 if key == "range" else 0.0)
+            row.moved.connect(lambda v, k=key: self._point_moved(k, v, True))
+            row.done.connect(lambda v, k=key: self._point_moved(k, v, False))
+            self.point_rows[key] = row
+        _tip(self.point_rows["range"], "How far from the picked colour the change reaches")
+
+        s = self._section("Colour grading", "adjust", open_=False, keys=("grade", "grade_blend", "grade_balance"))
+        self.wheels = {}
+        for z, name in GRADE_ZONES.items():
+            w = ColorWheel(name)
+            w.picked.connect(lambda z=z: self._show_zone(z))
+            w.moved.connect(lambda h, v, z=z: self._wheel_moved(z, h, v, True))
+            w.done.connect(lambda h, v, z=z: self._wheel_moved(z, h, v, False))
+            self.wheels[z] = w
+        s.row(even(2, *self.wheels.values()))
+        self.zone_rows = {}
+        for z, name in GRADE_ZONES.items():
+            self.zone_rows[z] = [self._slider(s, f"{name}: hue", f"grade.{z}.0", 0, 360, "{:.0f}°", 0.0),
+                                 self._slider(s, f"{name}: strength", f"grade.{z}.1", 0, 100, "{:.0f}", 0.0),
+                                 self._slider(s, f"{name}: brightness", f"grade.{z}.2", -100, 100)]
+            self.zone_rows[z][0].slider.colors = ("#d05050", "#c8c850", "#50c850", "#50c8c8", "#5050d0", "#c850c8",
+                                                  "#d05050")
+        self._show_zone("shadows")
+        _tip(self._slider(s, "Overlap", "grade_blend", 0, 100, "{:.0f}", 50.0),
+             "How softly shadows, midtones and highlights run into each other")
+        _tip(self._slider(s, "Balance", "grade_balance", -100, 100),
+             "Right: more of the photo counts as highlights. Left: more counts as shadows")
+
+        s = self._section("Effects", "adjust", keys=("shadow_tone", "highlight_tone", "glow", "glow_radius", "halation",
+                                                     "halation_radius", "vignette", "vignette_size",
+                                                     "vignette_feather", "grain", "grain_size", "grain_color"))
         self._slider(s, "Shadows blue/yellow", "shadow_tone", -100, 100)
         self._slider(s, "Highlights blue/yellow", "highlight_tone", -100, 100)
         self._slider(s, "IR film glow", "glow", 0, 100, "{:.0f}%", 0.0)
         self._slider(s, "Glow size", "glow_radius", 0.1, 3.0, "{:.1f}%", 0.6, step=0.1)
+        _tip(self._slider(s, "Halation", "halation", 0, 100, "{:.0f}%", 0.0),
+             "The red-orange glow some film has around bright lights")
+        self._slider(s, "Halation size", "halation_radius", 0.3, 3.0, "{:.1f}", 1.0, step=0.1)
+        _tip(self._slider(s, "Vignette", "vignette", -100, 100),
+             "Darken (left) or lighten (right) the edges of the cropped photo")
+        _tip(self._slider(s, "Vignette size", "vignette_size", 0, 100, "{:.0f}", 50.0),
+             "How much of the middle stays as it is")
+        self._slider(s, "Vignette softness", "vignette_feather", 0, 100, "{:.0f}", 60.0)
+        _tip(self._slider(s, "Grain", "grain", 0, 100, "{:.0f}%", 0.0),
+             "Film grain. Judge it at 100% zoom: zoomed out it looks finer than it is")
+        self._slider(s, "Grain size", "grain_size", 0.5, 4.0, "{:.1f}", 1.0, step=0.1)
+        _tip(self._slider(s, "Grain colour", "grain_color", 0, 100, "{:.0f}%", 25.0), "0%: grey grain, as black and white film")
 
         s = self._section("Detail", "adjust", open_=False,
                           keys=("nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture",
-                                "dehaze"))
+                                "dehaze", "defringe", "defringe_radius"))
         _tip(self._slider(s, "Noise: brightness", "nr_lum", 0, 100, "{:.0f}", 0.0),
              "Smooths grain in brightness, keeping edges. Judge it at 100% zoom.")
         _tip(self._slider(s, "Noise: colour", "nr_color", 0, 100, "{:.0f}", 0.0),
@@ -699,6 +776,10 @@ class DevelopTab(QtWidgets.QWidget):
              "Fine detail only, e.g. bark and leaves (negative: smoother)")
         _tip(self._slider(s, "Dehaze", "dehaze", -100, 100),
              "Removes haze and adds depth (negative adds haze)")
+        _tip(self._slider(s, "Defringe", "defringe", 0, 100, "{:.0f}", 0.0),
+             "Takes thin coloured edges away, such as around branches against the sky, whatever their colour")
+        _tip(self._slider(s, "Fringe width", "defringe_radius", 1.0, 10.0, "{:.1f} px", 3.0, step=0.5),
+             "Width of the coloured edges, in pixels of the full-size photo")
         s.row(hint("Judge noise and sharpening at 100% zoom (key 1)."))
         self.noise_lbl = hint("")
         s.row(self.noise_lbl)
@@ -1039,6 +1120,8 @@ class DevelopTab(QtWidgets.QWidget):
             self._update_mix_label()
         if key.startswith("ranges."):
             self._update_range_hint()
+        if key.startswith("grade."):
+            self._sync_wheels()
         self._mark_sections()
         self.request(not quick)
 
@@ -1064,6 +1147,123 @@ class DevelopTab(QtWidgets.QWidget):
             self._reprep()
         if "exposure" in keys and self._dt_active():
             self.dt_timer.start()
+        self.request(True)
+
+    # ---- curves
+    def _curve_channel(self, c):
+        self.curve.set_channel(c)
+        self._curve_marks()
+
+    def _curve_marks(self):
+        used = self.params.get("curves") or {}
+        for c, b in self.curve_btns.items():
+            b.setChecked(c == self.curve.channel)
+            b.setText(CURVE_NAMES[c] + (" •" if c in used else ""))
+
+    def _curve_changed(self, quick):
+        self.params["curves"] = self.curve.value()
+        self._curve_marks()
+        self._mark_sections()
+        self.request(not quick)
+
+    # ---- colour grading
+    def _show_zone(self, zone):
+        for z, rows in self.zone_rows.items():
+            self.wheels[z].set_current(z == zone)
+            for r in rows:
+                r.set_visible(z == zone)
+
+    def _sync_wheels(self):
+        for z, w in self.wheels.items():
+            w.set_value(*self.params["grade"][z])
+
+    def _wheel_moved(self, zone, hue, strength, quick):
+        self.params["grade"][zone][:2] = [round(float(hue), 1), round(float(strength), 1)]
+        for r, v in zip(self.zone_rows[zone], self.params["grade"][zone]):
+            r.set_value(v)
+        self._mark_sections()
+        self.request(not quick)
+
+    # ---- single colours
+    def _points(self):
+        return self.params.setdefault("points", [])
+
+    def _fill_points(self, select=None):
+        pts, at = self._points(), self.point_box.currentIndex() if select is None else select
+        self.point_box.clear()
+        for i, p in enumerate(pts):
+            self.point_box.addItem(Swatch(p.get("color", (128, 128, 128))), f"Colour {i + 1}")
+        if not pts:
+            self.point_box.addItem("No colour picked yet")
+        self.point_box.setCurrentIndex(min(max(0, at), max(0, len(pts) - 1)))
+        self._show_point()
+
+    def _show_point(self):
+        pts, i = self._points(), self.point_box.currentIndex()
+        p = pts[i] if 0 <= i < len(pts) else None
+        self.point_box.setEnabled(p is not None)
+        self.point_del.setEnabled(p is not None)
+        for key, row in self.point_rows.items():
+            row.box.setEnabled(p is not None)
+            row.set_value(float((p or {}).get(key, row.default)))
+
+    def _point_moved(self, key, v, quick):
+        pts, i = self._points(), self.point_box.currentIndex()
+        if 0 <= i < len(pts):
+            pts[i][key] = float(v)
+            self._mark_sections()
+            self.request(not quick)
+
+    def remove_point(self, *_):
+        pts, i = self._points(), self.point_box.currentIndex()
+        if 0 <= i < len(pts):
+            del pts[i]
+            self._fill_points(i)
+            self._mark_sections()
+            self.request(True)
+
+    def toggle_point_pick(self, *_):
+        if self.src is None:
+            return
+        was = self._pick_point
+        if self.canvas.picking:
+            self._end_pick()
+        if was:
+            return
+        if len(self._points()) >= MOST_POINTS:
+            self.status.emit(f"Up to {MOST_POINTS} colours: remove one first.")
+            return
+        self._pick_point = True
+        self.canvas.start_pick()
+        self.canvas.setFocus()
+        self.point_btn.setText("Click the photo...")
+
+    def _picked_point(self, ix, iy):
+        """Add the colour at this place, as it is when the recipe gets to the single colours."""
+        an, (h, w) = self.analysis, self.src.shape[:2]
+        if an is None:
+            return
+        p = copy.deepcopy(self._eff_params(self.params))
+        p.update(points=[dict(color=[0, 0, 0], hue=1.0)], look_amount=100)
+        steps = C.build_steps(p, self.action_steps, self.headroom)
+        at = next(i for i, s in enumerate(steps) if s.get("op") == "points")
+        # around the click at the photo's own size, or at the size on screen if that's smaller
+        n = max(1, int(round(1 / max(self.canvas.zoom, 0.02))))
+        m = min(400, C.step_margin(steps[:at], w, 1 / n)) + 6
+        x, y = int(ix) // n, int(iy) // n                 # in blocks of n x n pixels
+        x0, y0 = max(0, x - m), max(0, y - m)
+        part = self.src[y0 * n:(y + m + 1) * n, x0 * n:(x + m + 1) * n]
+        part = cv2.resize(part, (max(1, part.shape[1] // n), max(1, part.shape[0] // n)), interpolation=cv2.INTER_AREA)
+        ctx = self._ctx(steps)
+        ctx.update(self._mask_ctx() or {})
+        ctx.update(scale=1 / n, full_width=w, full_height=h, origin=(x0, y0))
+        got = C.run_steps(C.to_float(part), steps[:at], ctx)
+        spot = got[max(0, y - y0 - 2):y - y0 + 3, max(0, x - x0 - 2):x - x0 + 3].reshape(-1, 3)
+        color = [round(float(v) * 255, 1) for v in np.clip(np.median(spot, 0), 0, 1)]
+        self._points().append({"color": color, "range": 50.0, "hue": 0.0, "sat": 0.0, "light": 0.0})
+        self._fill_points(len(self._points()) - 1)
+        self._mark_sections()
+        self.status.emit("Colour picked: change it with Hue, Saturation and Lightness.")
         self.request(True)
 
     def _range_changed(self, name):
@@ -1123,6 +1323,10 @@ class DevelopTab(QtWidgets.QWidget):
         self.gamut_chk.blockSignals(False)
         self._update_range_hint()
         self._update_mix_label()
+        self.curve.set_curves(self.params.get("curves"))
+        self._curve_marks()
+        self._sync_wheels()
+        self._fill_points()
         self._mark_sections()
 
     def _follow_swap(self):
@@ -1788,8 +1992,9 @@ class DevelopTab(QtWidgets.QWidget):
 
     def _end_pick(self):
         self.canvas.stop_pick()
-        self._pick_filter = False
+        self._pick_filter = self._pick_point = False
         self.pick_btn.setText("Pick neutral")
+        self.point_btn.setText("Pick a colour")
         self.savewb_btn.setText("Save for this filter")
 
     # ---- your own white balance for a camera and filter
@@ -1891,13 +2096,16 @@ class DevelopTab(QtWidgets.QWidget):
             choose_wb(clean.rawwb_box, clean.rawwb_box.currentText())
 
     def _picked(self, ix, iy):
-        measure = self._pick_filter
+        measure, point = self._pick_filter, self._pick_point
         self._end_pick()
         h, w = self.src.shape[:2]
         if not (0 <= ix < w and 0 <= iy < h):
             return
         if measure:
             self._picked_filter(ix, iy)
+            return
+        if point:
+            self._picked_point(ix, iy)
             return
         r = max(2, int(3 / max(self.canvas.zoom, 0.05)))
         y0, y1 = max(0, int(iy) - r), min(h, int(iy) + r + 1)
@@ -3824,7 +4032,7 @@ class DevelopTab(QtWidgets.QWidget):
         ctx = self._ctx(steps) if steps else {}
         ctx.update(r.get("maskctx") or {})
         w = src.shape[1]
-        out = C.run_steps(an, steps, dict(ctx, scale=an.shape[1] / max(w, 1), full_width=w, origin=(0, 0))) \
+        out = C.run_steps(an, steps, dict(ctx, scale=an.shape[1] / max(w, 1), full_width=w, full_height=src.shape[0], origin=(0, 0))) \
             if steps else an
         self.bridge.message.emit("hist", DTL.histogram(out))
 
@@ -3923,7 +4131,7 @@ class DevelopTab(QtWidgets.QWidget):
         sx1, sy1 = min(sx1, Ww), min(sy1, Hh)
         a0, b0 = max(0, sx0 - margin_s), max(0, sy0 - margin_s)
         a1, b1 = min(Ww, sx1 + margin_s), min(Hh, sy1 + margin_s)
-        ctx.update(scale=scale, full_width=w, origin=(a0, b0))
+        ctx.update(scale=scale, full_width=w, full_height=h, origin=(a0, b0))
         if r.get("visualize"):
             out = self._visualize(lv[b0:b1, a0:a1], w * scale)
         elif steps:

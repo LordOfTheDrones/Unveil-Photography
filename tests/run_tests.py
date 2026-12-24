@@ -4187,6 +4187,224 @@ def _():
         DS.forget(f2)
 
 
+def _colour_scene(w=640, h=430):
+    """Blue sky, orange leaves, a grey wall and a dark post, with a little noise (float RGB)."""
+    a = np.empty((h, w, 3), np.float32)
+    a[:] = (0.25, 0.42, 0.70)
+    a[h // 2:, :w // 2] = (0.85, 0.62, 0.30)
+    a[h // 2:, w // 2:] = (0.45, 0.45, 0.45)
+    a[:, 300:312] = (0.08, 0.07, 0.07)
+    a = cv2.GaussianBlur(a, (0, 0), 1.0)
+    return np.clip(a + np.random.default_rng(4).normal(0, 0.01, a.shape).astype(np.float32), 0, 1)
+
+
+@check("curves, grading, single colours, vignette, defringe: each does its own thing only")
+def _():
+    import ir_grade as G
+    a = _colour_scene()
+    h, w = a.shape[:2]
+    sky, leaf, wall = (slice(20, 120), slice(20, 250)), (slice(h - 100, h - 20), slice(20, 250)), \
+        (slice(h - 100, h - 20), slice(400, 600))
+    # nothing set: no steps, also with every key there
+    assert C.build_steps({}) == [] and C.build_steps(C.default_params()) == []
+    assert C.build_steps({"look_amount": 40}) == []
+    # curves: through the points, and never turning between them
+    for pts in ([[0, 0], [64, 20], [128, 160], [255, 255]], [[0, 0], [100, 100], [104, 200], [255, 210]],
+                [[20, 40], [255, 200]], [[0, 255], [255, 0]]):
+        t = G.curve_table(pts)
+        for x, y in pts:
+            assert abs(t[round(x / 255 * (len(t) - 1))] * 255 - y) < 0.6, (pts, x, y)
+        d = np.diff([p[1] for p in pts])
+        assert (np.diff(t) >= -1e-6).all() if (d > 0).all() else (np.diff(t) <= 1e-6).all()
+    assert G.curves_in_use({"rgb": [[0, 0], [255, 255]], "r": [[0, 10], [255, 255]], "g": []}) == \
+        {"r": [[0.0, 10.0], [255.0, 255.0]]}
+    out = G.op_curve(a, {"r": [[0, 0], [128, 200], [255, 255]]})
+    assert np.abs(out[..., 1:] - a[..., 1:]).max() < 1e-3 and out[..., 0].mean() > a[..., 0].mean() + 0.05
+    ramp = np.repeat(np.linspace(0, 1, 65536, dtype=np.float32).reshape(256, 256, 1), 3, 2)
+    assert len(np.unique(G.op_curve(ramp, {"rgb": [[0, 0], [128, 150], [255, 255]]})[..., 0])) > 10000, "banding"
+    # grading: shadows only touch the dark, highlights only the bright; brightness stays with a tint
+    g = np.repeat(np.linspace(0, 1, 400, dtype=np.float32)[None, :, None], 3, 2).repeat(20, 0)
+    s = G.op_grade(g, {"shadows": [220, 60, 0]})
+    assert np.abs(s[:, 220:] - g[:, 220:]).max() < 1e-4 and s[0, 80, 2] > s[0, 80, 0] + 0.05
+    assert np.abs((s - g) @ np.array([0.299, 0.587, 0.114]))[:, 60:].max() < 0.004
+    s = G.op_grade(g, {"high": [40, 60, 30]})
+    assert np.abs(s[:, :180] - g[:, :180]).max() < 1e-4 and s[0, 320].mean() > g[0, 320].mean() + 0.03
+    assert np.abs(G.op_grade(g, {"all": [40, 100, 0]})[0, [0, -1]] - g[0, [0, -1]]).max() < 0.15
+    # a single colour: the sky turns, leaves and wall stay
+    p = {"color": (np.median(a[sky].reshape(-1, 3), 0) * 255).tolist(), "range": 50, "hue": 60, "sat": 0, "light": 0}
+    out = G.op_points(a, [p])
+    assert np.abs(out[sky] - a[sky]).mean() > 0.05
+    assert np.abs(out[leaf] - a[leaf]).mean() < 0.002 and np.abs(out[wall] - a[wall]).mean() < 0.002
+    grey = G.op_points(a, [dict(p, hue=0, sat=-100)])[sky]
+    assert (grey.max(-1) - grey.min(-1)).mean() < 0.08
+    # vignette: the middle stays; the corners change, and it follows the photo's shape
+    v = G.op_vignette(a, {}, -60)
+    assert np.abs(v[h // 2 - 20:h // 2 + 20, w // 2 - 20:w // 2 + 20] - a[h // 2 - 20:h // 2 + 20, w // 2 - 20:w // 2 + 20]).max() < 1e-6
+    assert v[2, 2].mean() < 0.7 * a[2, 2].mean() and G.op_vignette(a, {}, 60)[2, 2].mean() > a[2, 2].mean()
+    # defringe: a purple line along the post goes, the big areas stay
+    f = a.copy()
+    f[:h // 2 - 5, 312:315] = (0.75, 0.25, 0.85)
+    d = G.op_defringe(f, 100, 3.0)
+    ref = a[60:150, 330:345].reshape(-1, 3).mean(0)
+
+    def cast(x):
+        c = x[60:150, 312:315].reshape(-1, 3).mean(0)
+        return float(np.linalg.norm((c - c.mean()) - (ref - ref.mean())))
+    assert cast(d) < 0.45 * cast(f), (cast(d), cast(f))
+    for area in (sky, leaf, wall):
+        assert np.abs(d[area] - f[area]).mean() < 0.002
+
+
+@check("curves, grading, look strength: preview, crop and saved photo agree")
+def _():
+    a = _colour_scene(900, 620)
+    u = (a * 65535 + 0.5).astype(np.uint16)
+    a = C.to_float(u)
+    p = {"mixer": C.SWAP_RB, "auto_levels": True, "saturation": 20, "curves": {"rgb": [[0, 0], [90, 70], [255, 250]]},
+         "grade": {"shadows": [220, 40, 10], "high": [40, 30, 0]}, "defringe": 80, "vignette": -50, "halation": 40,
+         "grain": 40, "points": [{"color": [178, 107, 64], "range": 60, "hue": 30, "sat": 10, "light": -10}]}
+    extra = [{"op": "auto_levels", "per_channel": False}, {"op": "hue_map", "points": [(30, 60, 1, 1)]}]
+    small = cv2.resize(a, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+    for amount in (100, 45, 130):
+        steps = C.build_steps(dict(p, look_amount=amount), extra)
+        assert any(s["op"] == "group" for s in steps) == (amount != 100)
+        ctx = C.measure(steps, small, 900)
+        full = C.run_steps(a.copy(), steps, dict(ctx, scale=1.0, full_width=900, origin=(0, 0)))
+        for rows, workers in ((100, 1), (220, 3)):
+            got = C.render_full(u, steps, ctx, rows=rows, workers=workers)
+            assert np.abs(got - full).max() < 2e-3, (amount, rows, float(np.abs(got - full).max()))
+        m = C.step_margin(steps, 900, 1.0)
+        x0, y0, x1, y1 = 400, 260, 560, 380
+        ax, ay = max(0, x0 - m), max(0, y0 - m)
+        part = C.run_steps(a[ay:y1 + m, ax:x1 + m].copy(), steps, dict(ctx, scale=1.0, full_width=900, origin=(ax, ay)))
+        assert np.abs(part[y0 - ay:y1 - ay, x0 - ax:x1 - ax] - full[y0:y1, x0:x1]).max() < 2e-3, amount
+    # strength: 0% is the plain swap, between is between
+    q = {k: v for k, v in p.items() if k not in ("vignette", "grain", "halation")}
+
+    def look(q, more=()):
+        st = C.build_steps(q, more)
+        return C.run_steps(a.copy(), st, dict(C.measure(st, a, 900), scale=1.0, full_width=900, origin=(0, 0)))
+    none, half, whole = (look(dict(q, look_amount=v)) for v in (0, 50, 100))
+    assert np.abs(none - look({"mixer": C.SWAP_RB, "auto_levels": True})).max() < 1e-5
+    assert np.abs(half - (none + whole) / 2).max() < 1e-4
+    # the settings of a look are never changed by editing the photo
+    src = {"points": [{"color": [1, 2, 3], "hue": 5}], "curves": {"r": [[0, 0], [255, 200]]}, "grade": {"mid": [10, 20, 0]}}
+    m = C.merge_params(src)
+    m["points"][0]["hue"] = 9
+    m["curves"]["r"][0][1] = 50
+    m["grade"]["mid"][0] = 99
+    assert src["points"][0]["hue"] == 5 and src["curves"]["r"][0][1] == 0 and src["grade"]["mid"][0] == 10
+    assert m["grade"]["shadows"] == [0, 0, 0]
+
+
+@check("Develop: curve editor, colour wheels and picked colours with the mouse; undo; saved")
+def _():
+    from PySide6 import QtCore, QtGui, QtWidgets
+    from unveil import develop_store as DS
+    from unveil import develop_tab as DV
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    Qt = QtCore.Qt
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    f = TMP / "grade.png"
+    cv2.imwrite(str(f), (_colour_scene() * 65535).astype(np.uint16)[..., ::-1])
+    dv = DV.DevelopTab(Main())
+    dv.resize(1300, 900)
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 20:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+
+    def mouse(w, kind, x, y, button=Qt.LeftButton):
+        down = Qt.NoButton if kind == "Release" else button
+        e = QtGui.QMouseEvent(getattr(QtCore.QEvent, "MouseMove" if kind == "Move" else f"MouseButton{kind}"),
+                              QtCore.QPointF(x, y), w.mapToGlobal(QtCore.QPointF(x, y)),
+                              Qt.NoButton if kind == "Move" else button, down, Qt.NoModifier)
+        app.sendEvent(w, e)
+
+    def drag(w, a, b):
+        mouse(w, "Press", a.x(), a.y())
+        for t in (0.3, 0.7, 1.0):
+            mouse(w, "Move", a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t)
+        mouse(w, "Release", b.x(), b.y())
+    try:
+        dv.show()
+        dv.show_tool("adjust")
+        for s in dv.sections:
+            s._open = True
+            s._apply()
+        dv.load(f)
+        wait(lambda: not dv.loading and dv.src is not None)
+        app.processEvents()
+        # curve: a click adds a point, dragging moves it
+        c = dv.curve
+        drag(c, c._at(128, 128), c._at(128, 180))
+        pts = dv.params["curves"]["rgb"]
+        assert len(pts) == 3 and abs(pts[1][0] - 128) < 3 and abs(pts[1][1] - 180) < 3, pts
+        drag(c, c._at(128, 180), c._at(400, 90))                    # not past its neighbour
+        pts = dv.params["curves"]["rgb"]
+        assert len(pts) == 3 and pts[1][0] <= 253 and abs(pts[1][1] - 90) < 3, pts
+        dv._commit_edit()
+        q = c._at(*pts[1])
+        mouse(c, "Press", q.x(), q.y(), Qt.RightButton)
+        assert dv.params["curves"] == {}
+        dv._commit_edit()
+        dv.undo()
+        assert dv.params["curves"]["rgb"] == pts and c.points() == pts
+        dv.curve_btns["b"].click()
+        assert c.channel == "b" and c.points() == [[0, 0], [255, 255]]
+        # wheel: dragging right = red, strong at the rim; its sliders follow
+        w = dv.wheels["high"]
+        mid, r = w._circle()
+        drag(w, mid, QtCore.QPointF(mid.x() + r * 0.8, mid.y()))
+        hue, strength, _l = dv.params["grade"]["high"]
+        assert min(hue, 360 - hue) < 4 and abs(strength - 80) < 5, dv.params["grade"]
+        assert not dv.zone_rows["high"][0].box.isHidden() and dv.zone_rows["shadows"][0].box.isHidden()
+        assert abs(dv.sliders["grade.high.1"].value() - strength) < 1
+        dv.sliders["grade.high.1"].reset()
+        assert w.strength == 0 and dv.params["grade"]["high"][1] == 0
+        mouse(w, "Press", mid.x() + 20, mid.y())
+        mouse(w, "Release", mid.x() + 20, mid.y())
+        assert dv.params["grade"]["high"][1] == 0, "a click only chooses the wheel"
+        # pick the sky, turn it: only the sky changes
+        dv.toggle_point_pick()
+        assert dv.canvas.picking
+        dv._picked(100, 60)
+        p, = dv.params["points"]
+        assert dv.point_box.count() == 1 and dv.point_del.isEnabled() and not dv.canvas.picking
+        assert np.abs(np.array(p["color"]) / 255 - C.run_steps(C.to_float(dv.src), C.build_steps(
+            dict(dv.params, curves={}, points=[])), {})[60, 100]).max() < 0.05, p
+        dv.point_rows["hue"].set_value(50, quiet=False)
+        assert dv.params["points"][0]["hue"] == 50
+        dv.toggle_point_pick()                                       # stopped by a second click on the button
+        dv.toggle_point_pick()
+        assert not dv.canvas.picking and dv.point_btn.text() == "Pick a colour"
+        dv.toggle_point_pick()
+        dv._end_pick()
+        dv.toggle_pick()                                             # the white balance pick isn't a colour pick
+        dv._picked(500, 380)
+        assert len(dv.params["points"]) == 1 and dv.params["wb"] != [1.0, 1.0, 1.0]
+        # remembered with the photo
+        dv.flush_settings()
+        got = DS.get(f)["params"]
+        assert got["points"][0]["hue"] == 50 and got["curves"]["rgb"] == pts
+        dv.remove_point()
+        assert dv.params["points"] == [] and not dv.point_del.isEnabled()
+        # a new look starts without them, and at full strength
+        dv.sliders["look_amount"].set_value(60, quiet=False)
+        dv.apply_preset(next(n for n in dv._all_looks() if "erochrome" in n))
+        assert dv.params["curves"] == {} and dv.params["look_amount"] == 100 and c.points() == [[0, 0], [255, 255]]
+        wait(lambda: not dv.req_event.is_set())
+    finally:
+        dv.close()
+        DS.forget(f)
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

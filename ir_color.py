@@ -752,6 +752,14 @@ def default_params():
         "vibrance": 0, "brightness": 0, "contrast": 0,
         "shadow_tone": 0, "highlight_tone": 0,
         "glow": 0, "glow_radius": 0.6,
+        # ir_grade: curves {"rgb"/"r"/"g"/"b": [[x, y], ...]} 0..255 (only those in use); colour grading
+        # per zone [hue, strength, brightness]; single colours [{color, range, hue, sat, light}]
+        "curves": {}, "grade": {z: [0, 0, 0] for z in ("shadows", "mid", "high", "all")},
+        "grade_blend": 50, "grade_balance": 0, "points": [],
+        "vignette": 0, "vignette_size": 50, "vignette_feather": 60, "defringe": 0, "defringe_radius": 3.0,
+        "halation": 0, "halation_radius": 1.0, "grain": 0, "grain_size": 1.0, "grain_color": 25,
+        # 100: the look as made; less fades its colours and tone, down to the plain channel swap
+        "look_amount": 100,
         # detail (ir_retouch): amounts 0..100 (clarity, texture, dehaze -100..100)
         "nr_lum": 0, "nr_color": 0, "sharpen": 0, "sharpen_radius": 1.0, "sharpen_mask": 0,
         "clarity": 0, "texture": 0, "dehaze": 0,
@@ -783,6 +791,10 @@ def merge_params(p):
             for n, vals in v.items():
                 if n in d["ranges"]:
                     d["ranges"][n].update(vals)
+        elif k == "grade" and isinstance(v, dict):
+            d["grade"].update({z: list(x) for z, x in v.items() if z in d["grade"]})
+        elif k in ("curves", "points"):         # edited in place: never the look's own
+            d[k] = copy.deepcopy(v) if v else type(d[k])()
         elif k in d:
             d[k] = v
     return d
@@ -886,6 +898,7 @@ def build_steps(params, action_steps=(), headroom=1.0):
         steps.append(st)
     if p["dehaze"]:
         steps.append({"op": "dehaze", "amount": p["dehaze"]})
+    look_from = len(steps)
     late = []                       # steps that run after the colour sliders (see lift_to_params)
     for s in action_steps or []:
         if s.get("enabled", True) and s.get("supported", True):
@@ -905,20 +918,47 @@ def build_steps(params, action_steps=(), headroom=1.0):
     if p["vibrance"]:
         steps.append({"op": "vibrance", "vibrance": p["vibrance"], "saturation": 0})
     steps.extend(late)
+    if p["defringe"]:
+        steps.append({"op": "defringe", "amount": p["defringe"], "radius": p["defringe_radius"]})
+    pts = [q for q in p["points"] or [] if q.get("hue") or q.get("sat") or q.get("light")]
+    if pts:
+        steps.append({"op": "points", "points": pts})
     if p["shadow_tone"] or p["highlight_tone"]:
         steps.append({"op": "split_tone", "shadows": p["shadow_tone"], "highlights": p["highlight_tone"]})
     if p["brightness"] or p["contrast"]:
         steps.append({"op": "brightness_contrast", "brightness": p["brightness"], "contrast": p["contrast"]})
+    if p["curves"]:
+        steps.append({"op": "curve", "curves": p["curves"]})
+    if any(v[1] or v[2] for v in p["grade"].values()):
+        steps.append({"op": "grade", "grade": p["grade"], "overlap": p["grade_blend"], "balance": p["grade_balance"]})
+    share = float(p["look_amount"]) / 100
+    if abs(share - 1) > 1e-3 and not any(s.get("op") == "ndvi" for s in steps):
+        # channel swap and auto levels stay whole: half a swap is mud, not half a look
+        while look_from < len(steps) and steps[look_from].get("op") in ("mixer", "auto_levels") \
+                and _plain(steps[look_from]):
+            look_from += 1
+        if look_from < len(steps):
+            steps[look_from:] = [{"op": "group", "steps": steps[look_from:], "opacity": share}]
+    else:
+        share = 1.0
     if p["clarity"] or p["texture"]:
         steps.append({"op": "local_contrast", "clarity": p["clarity"], "texture": p["texture"]})
     loc = [a for a in (p.get("local") or []) if a.get("on", True)]
     if loc:
         steps.append({"op": "local", "adjustments": loc})
     if p["glow"]:
-        steps.append({"op": "glow", "amount": p["glow"], "radius": p["glow_radius"]})
+        steps.append({"op": "glow", "amount": p["glow"] * share, "radius": p["glow_radius"]})
+    if p["halation"]:
+        steps.append({"op": "halation", "amount": p["halation"] / 100, "radius": p["halation_radius"]})
     if p["sharpen"]:
         steps.append({"op": "sharpen", "amount": p["sharpen"], "radius": p["sharpen_radius"],
                       "masking": p["sharpen_mask"]})
+    if p["vignette"]:
+        steps.append({"op": "vignette", "amount": p["vignette"], "size": p["vignette_size"],
+                      "feather": p["vignette_feather"]})
+    if p["grain"]:                  # last: nothing after it may change or blur the grain
+        steps.append({"op": "grain", "amount": p["grain"] / 100, "size": p["grain_size"],
+                      "color": p["grain_color"] / 100})
     return steps
 
 
@@ -1234,6 +1274,14 @@ def step_margin(steps, full_width, scale):
         elif s.get("op") == "halation":
             import ir_film as FM
             m += FM.halation_margin(full_width, scale, s.get("radius", 1.0))
+        elif s.get("op") == "group":
+            m += step_margin(s.get("steps") or [], full_width, scale)
+        elif s.get("op") == "points":
+            import ir_grade as G
+            m += G.POINT_MARGIN
+        elif s.get("op") == "defringe":
+            import ir_grade as G
+            m += G.defringe_margin(scale, s.get("radius", 3.0))
         elif s.get("op") == "scnr":
             import ir_astro as AS
             m += AS.SCNR_MARGIN
@@ -1323,6 +1371,25 @@ def run_step(img, s, ctx, i):
         import ir_film as FM
         out = FM.op_halation(img, ctx.get("full_width", img.shape[1]), ctx.get("scale", 1.0), s.get("amount", 0.5),
                              s.get("radius", 1.0), s.get("threshold", 0.75), s.get("tint", (1.0, 0.32, 0.12)))
+    elif op == "group":
+        # several steps faded together; more than 100% goes past them
+        subs = s.get("steps") or []
+        own = ctx.setdefault("stats", {}).setdefault(i, {})
+        out = run_steps(img, subs, dict(ctx, stats=own))
+        share = float(s.get("opacity", 1.0))
+        return np.clip(cv2.addWeighted(img, 1 - share, out, share, 0), 0, 1)
+    elif op in ("curve", "grade", "points", "vignette", "defringe"):
+        import ir_grade as G
+        if op == "curve":
+            out = G.op_curve(img, s.get("curves") or {})
+        elif op == "grade":
+            out = G.op_grade(img, s.get("grade"), s.get("overlap", 50), s.get("balance", 0))
+        elif op == "points":
+            out = G.op_points(img, s.get("points"))
+        elif op == "vignette":
+            out = G.op_vignette(img, ctx, s.get("amount", 0), s.get("size", 50), s.get("feather", 60))
+        else:
+            out = G.op_defringe(img, s.get("amount", 0), s.get("radius", 3.0), ctx.get("scale", 1.0))
     elif op == "ndvi":
         import ir_ndvi as NV
         a = {k: s.get(k, v) for k, v in (("mode", "blue"), ("ir_in_blue", 0.0))}
@@ -1386,7 +1453,7 @@ def run_step(img, s, ctx, i):
     return out
 
 
-_POINTWISE = {"white_balance", "levels", "curves", "brightness_contrast", "exposure", "invert", "auto_levels"}
+_POINTWISE = {"white_balance", "levels", "curves", "curve", "brightness_contrast", "exposure", "invert", "auto_levels"}
 _TN = 16384
 _RAMP = np.repeat(np.linspace(0, 1, _TN, dtype=np.float32)[:, None, None], 3, axis=2)
 
@@ -1469,7 +1536,8 @@ def measure(steps, analysis_img, full_width, extra=None):
     ctx = dict(extra or {})
     ctx.update(stats={}, measure=True, full_width=full_width, origin=(0, 0),
                scale=analysis_img.shape[1] / max(full_width, 1))
-    last = max((i for i, s in enumerate(steps) if s.get("op") in AUTO_OPS), default=-1)
+    ctx.setdefault("full_height", full_width * analysis_img.shape[0] / max(analysis_img.shape[1], 1))
+    last = max((i for i, s in enumerate(steps) if is_auto(s)), default=-1)
     if last >= 0:
         run_steps(analysis_img, steps[:last + 1], ctx)
     ctx.pop("measure", None)
@@ -1479,6 +1547,13 @@ def measure(steps, analysis_img, full_width, extra=None):
 
 AUTO_OPS = ("auto_levels", "eir", "aero", "astro_bg", "astro_stretch", "star_reduce", "nb_extract", "ndvi",
             "dehaze", "local")      # steps whose values are measured on the whole photo
+
+
+def is_auto(s):
+    """A step whose values are measured on the whole photo (or a group with one in it)."""
+    return s.get("op") in AUTO_OPS or (s.get("op") == "group" and any(is_auto(t) for t in s.get("steps") or []))
+
+
 RENDER_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 1))   # strips coloured at once (memory: ~0.5 GB each)
 
 
@@ -1492,7 +1567,7 @@ def render_full(src_u, steps, ctx, rows=None, progress=None, workers=None):
     photo, so the result doesn't depend on the bands. Per-pixel steps in a row run as
     one lookup table, as in run_steps. rows: most rows per band (default from BAND_PIXELS)."""
     h, w = src_u.shape[:2]
-    c = dict(ctx, scale=1.0, full_width=w, origin=(0, 0))
+    c = dict(ctx, scale=1.0, full_width=w, full_height=h, origin=(0, 0))
     return _run_banded(to_float(src_u), steps, c, 0, len(steps), rows, progress, workers)
 
 
@@ -1540,7 +1615,7 @@ def _run_banded(cur, steps, c, lo_all, hi_all, rows, progress, workers):
         for k, (lo, hi) in enumerate(units):
             s0 = steps[lo]
             # an automatic step not measured yet measures on what it's given: give it the whole photo
-            whole = any(steps[t].get("op") in AUTO_OPS and t not in stats for t in range(lo, hi))
+            whole = any(is_auto(steps[t]) and t not in stats for t in range(lo, hi))
             m = 0 if hi - lo > 1 or _is_pointwise(s0, c, lo) else step_margin([s0], full_w, scale)
             if whole:
                 bands = [(0, h)]
