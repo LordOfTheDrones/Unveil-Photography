@@ -102,7 +102,12 @@ def _load(path, settings, params, long_side):
 
 
 def draw(path, settings, long_side):
-    """The photo with these Develop settings, small (uint8 RGB). As Develop shows it but for
+    """The photo with these Develop settings, small (uint8 RGB)."""
+    return _draw(path, settings, long_side)[0]
+
+
+def _draw(path, settings, long_side):
+    """draw(), and the (width, height) of the photo at full size. As Develop shows it but for
     what can't be seen at this size: noise reduction, dust and healed spots."""
     from . import lenses as LN
     params = C.merge_params(copy.deepcopy(settings.get("params") or {}))
@@ -111,6 +116,8 @@ def draw(path, settings, long_side):
     x0, y0, x1, y1 = params.get("crop") or (0, 0, 1, 1)
     part = min(1.0, max(0.1, x1 - x0, y1 - y0))
     img, w, h, headroom = _load(path, settings, params, long_side / part)
+    if max(img.shape[:2]) > 1.2 * long_side / part:       # (blocks of sensor pixels only come in whole sizes)
+        img = RU.fit(img, round(long_side / part), round(long_side / part))
     small_w = img.shape[1]
     ex = {}
     if params.get("lens_on") or params.get("flat") or params.get("persp_v") or params.get("persp_h") \
@@ -118,11 +125,11 @@ def draw(path, settings, long_side):
         ex = LN.prepare_extras(params, LN.meta_for(path))
     work = C.to_float(C.prepare(img, dict(params, spots=[]), (), ex))
     steps = C.build_steps(params, settings.get("steps") or [], headroom)
+    full_w, full_h = (max(1, round(n * w / small_w)) for n in work.shape[1::-1])
     if steps:
-        full_w = max(1, round(work.shape[1] * w / small_w))
         ctx = C.measure(steps, work, full_w, C.mask_context(params, w, h, ex.get("focal35")))
         work = C.run_steps(work, steps, dict(ctx, scale=work.shape[1] / full_w, full_width=full_w, origin=(0, 0)))
-    return (np.clip(work, 0, 1) * 255 + 0.5).astype(np.uint8)
+    return (np.clip(work, 0, 1) * 255 + 0.5).astype(np.uint8), (full_w, full_h)
 
 
 def _cache_file(got, thumb_dir):
@@ -155,12 +162,38 @@ def thumbnail(got, thumb_dir):
     return rgb
 
 
-def picture(path, others=(), long_side=700):
-    """A larger picture for a preview: as the thumbnail, or the camera's."""
+def sized(path, others=(), long_side=700):
+    """A larger picture for a preview, as the thumbnail (or the camera's), and the
+    (width, height) of the photo at full size."""
     got = recipe(path, others)
     if got is not None:
         try:
-            return RU.fit(draw(*got, long_side), long_side, long_side)
+            rgb, size = _draw(*got, long_side)
+            return RU.fit(rgb, long_side, long_side) if max(rgb.shape[:2]) > long_side else rgb, size
         except Exception as e:
             core.alog(f"No infrared picture of {Path(path).name}: {e}", "warning")
-    return RU.load_rgb(path, long_side)
+    rgb = RU.load_rgb(path, 10 ** 6)
+    size = rgb.shape[1::-1]
+    return RU.fit(rgb, long_side, long_side) if max(size) > long_side else rgb, size
+
+
+def picture(path, others=(), long_side=700):
+    return sized(path, others, long_side)[0] if recipe(path, others) else RU.load_rgb(path, long_side)
+
+
+def full_picture(path, others=()):
+    """The photo at full size (uint8 RGB), developed as Export would (a Darktable edit is
+    drawn with Unveil's own RAW engine)."""
+    from . import batch as BT
+    got = recipe(path, others)
+    if got is None:
+        return RU.load_rgb(path, 10 ** 6)
+    if Path(got[0]).suffix.lower() in H.VIDEO_EXTS:
+        return draw(*got, 10 ** 6)
+    src, s = got
+    params = C.merge_params(copy.deepcopy(s.get("params") or {}))
+    raw = H.is_raw(Path(src))
+    headroom = C.RAW_HEADROOM if raw else 1.0
+    img, _info = C.load_photo(src, core.load_settings().get("map"), raw_wb=_raw_wb(s), headroom=headroom, soft_gamut=params["gamut"] == "soft")
+    out = BT.render(img, params, s.get("steps") or [], src, headroom)
+    return (np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8)

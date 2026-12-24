@@ -3902,6 +3902,106 @@ def _():
         ld.close()
 
 
+@check("compare: linked zoom across photo sizes, full size only when needed, ratings, stepping")
+def _():
+    from PySide6 import QtCore, QtTest, QtWidgets
+    from unveil import compare as CP
+    from unveil import ir_thumbs as IT
+    from unveil import widgets as UW
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    sizes = {"a": (3000, 2000), "b": (1500, 1000), "c": (2000, 3000), "bad": None}
+    full, rated = [], []
+
+    def sized(p, others=(), long_side=0):
+        w, h = sizes[p]
+        k = 600 / max(w, h)
+        return np.full((round(h * k), round(w * k), 3), 90, np.uint8), (w, h)
+
+    def full_picture(p, others=()):
+        full.append(p)
+        w, h = sizes[p]
+        return np.full((h - 4, w - 4, 3), 200, np.uint8)      # a few pixels off the estimate
+    old = IT.sized, IT.full_picture
+    IT.sized, IT.full_picture = sized, full_picture
+    es = [{"path": k, "rating": 0} for k in sizes]
+    K = QtCore.Qt
+    v = None
+
+    def until(what):
+        t0 = time.time()
+        while not what() and time.time() - t0 < 15:
+            app.processEvents()
+            time.sleep(0.005)
+        assert what()
+
+    def rate(entries, n):
+        rated.append((entries[0]["path"], n))
+        entries[0]["rating"] = n
+    try:
+        v = CP.Viewer(es[:3], es, rate)
+        v.resize(1200, 700)
+        v.show()
+        a, b, c = (x.pane for x in v.cards)
+        until(lambda: a.size_img and b.size_img and c.size_img)
+        assert a.fit_mode and b.fit_mode and not full, "fitted photos need no full size"
+        a.set_zoom(1.0)
+        a.ox, a.oy = 1700.0, 900.0
+        a.viewChanged.emit(False)
+        near = lambda p, q: all(abs(x - y) < 0.01 for x, y in zip(p.centre(), q.centre()))
+        assert near(a, b) and abs(a.zoom * 3000 - b.zoom * 1500) < 1, (a.centre(), b.centre(), b.zoom)
+        until(lambda: a.full is not None and b.full is not None)
+        assert a.size_img == (2996, 1996) and near(a, b) and abs(b.zoom - 2.0) < 0.02 and a.badge == ""
+        # unlinked: line one up, link again: it keeps its place
+        v.link_chk.setChecked(False)
+        at = a.centre()
+        b.ox -= 60
+        b.viewChanged.emit(False)
+        assert a.centre() == at
+        gap = b.centre()[0] - at[0]
+        assert gap < -0.03
+        v.link_chk.setChecked(True)
+        a.ox -= 200
+        a.viewChanged.emit(False)
+        assert abs(b.centre()[0] - a.centre()[0] - gap) < 0.005
+        # keys: the active photo is rated, taken out; F fits all
+        QtTest.QTest.keyClick(v, K.Key_Right)
+        QtTest.QTest.keyClick(v, K.Key_3)
+        QtTest.QTest.keyClick(v, K.Key_R)
+        assert rated == [("b", 3), ("b", -1)] and es[1]["rating"] == -1
+        QtTest.QTest.keyClick(v, K.Key_F)
+        assert a.fit_mode and b.fit_mode and c.fit_mode
+        QtTest.QTest.keyClick(v, K.Key_Delete)
+        assert [x.entry["path"] for x in v.cards] == ["a", "c"]
+        n = len(v.cards)
+        UW.photo_hub().looksChanged.emit(["a"])                # edited meanwhile: loaded again
+        until(lambda: a.full is None and len(v.cards) == n)
+        QtTest.QTest.keyClick(v, K.Key_Delete)
+        assert len(v.cards) == 1
+        QtTest.QTest.keyClick(v, K.Key_Delete)
+        assert len(v.cards) == 1, "the last one stays"
+        # one photo: Left / Right go through the folder, and stop at its ends
+        v.close()
+        v = CP.Viewer(es[:1], es, None)
+        v.show()
+        QtTest.QTest.keyClick(v, K.Key_Left)
+        assert v.cards[0].entry["path"] == "a"
+        for want in ("b", "c"):
+            QtTest.QTest.keyClick(v, K.Key_Right)
+            assert v.cards[0].entry["path"] == want
+            until(lambda: v.cards[0].pane.size_img == sizes[want])
+        QtTest.QTest.keyClick(v, K.Key_Right)
+        until(lambda: v.cards[0].pane.message.startswith("Couldn't open"))
+        QtTest.QTest.keyClick(v, K.Key_Right)
+        assert v.cards[0].entry["path"] == "bad"
+        QtTest.QTest.keyClick(v, K.Key_Escape)
+        assert v.closed
+        v = None
+    finally:
+        IT.sized, IT.full_picture = old
+        if v is not None:
+            v.close()
+
+
 @check("Develop: strong colours - new photos keep gradients, old edits and NDVI don't; ticking it develops again")
 def _():
     from PySide6 import QtWidgets

@@ -24,6 +24,11 @@ New in 1.10
     filter (a red/blue swap for 550 to 720nm, black and white for 850nm). The camera's
     picture shows until the new one is ready; each is made once and kept.
     Library > "Infrared thumbnails" switches it off.
+  - Compare (Library, or C): two to six selected photos side by side. Zoom and drag move
+    all of them; untick "Link zoom" to line one up, then tick it again. Rate with 0-5 and
+    R, take a photo out with Delete.
+  - Full screen (F11 in the Library and Develop): Left / Right for the other photos,
+    Z = 100%, F = fit, Esc closes.
 
 New in 1.9
   - Your own white balance for each camera and filter: open a RAW photo of a grey or

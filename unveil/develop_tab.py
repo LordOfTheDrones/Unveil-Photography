@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import threading
 import time
 from pathlib import Path
@@ -1620,6 +1621,23 @@ class DevelopTab(QtWidgets.QWidget):
             self._remember_error = (Path(self._settings_path).name, str(e))
             self.remember_lbl.setText(f"Couldn't remember the settings for {Path(self._settings_path).name}: {e}")
             core.alog(f"Develop: couldn't remember settings: {e}", "warning")
+
+    def view_large(self):
+        """The photo on the whole screen, as edited so far; Left / Right for the others."""
+        from . import compare as CP
+        path = self._cur_path()
+        if not path or self.provisional:
+            return
+        self.flush_settings()
+        more = self.film.entries()
+        k = os.path.normcase(os.path.abspath(str(path)))
+        one = next((e for e in more if k in (e["key"], e["twin"])), {"path": str(path)})
+        self.viewer = CP.open_viewer(self, [one], more, None, self._from_viewer, True)
+
+    def _from_viewer(self, path):
+        if str(path) != str(self._cur_path()):
+            self.load(path)
+        self.canvas.setFocus()
 
     def flush_settings(self):
         """Save the current photo's edit now (before switching photos, saving, closing)."""
@@ -4096,7 +4114,7 @@ class DevelopTab(QtWidgets.QWidget):
                    Qt.Key_M: lambda: self.show_tool("masks"), Qt.Key_Y: self.split_chk.toggle,
                    Qt.Key_J: self.clip_chk.toggle, Qt.Key_W: self.toggle_pick, Qt.Key_F: self.canvas.fit,
                    Qt.Key_1: lambda: self.canvas.set_zoom(1.0), Qt.Key_Left: lambda: self.film.step(-1),
-                   Qt.Key_Right: lambda: self.film.step(1)}.get(k)
+                   Qt.Key_Right: lambda: self.film.step(1), Qt.Key_F11: self.view_large}.get(k)
             if k == Qt.Key_Backslash:
                 act = (lambda: None) if e.isAutoRepeat() else lambda: self.orig_chk.setChecked(True)
         if act is None or (e.isAutoRepeat() and k not in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Z, Qt.Key_Backslash)):

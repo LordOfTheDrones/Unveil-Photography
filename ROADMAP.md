@@ -20,7 +20,7 @@ Needs: RAW files per camera and filter, ideally with a grey card shot.
 ## Stage 2: See infrared colour while browsing
 
 - [x] Thumbnails in the Library, Review and filmstrip show your edit, or a quick look for the filter tag, instead of the camera's red JPEG. (M, beyond)
-- [ ] Compare two or more photos side by side with linked zoom, and a full-screen view. (M)
+- [x] Compare two or more photos side by side with linked zoom, and a full-screen view. (M)
 
 Needs: a folder of mixed infrared RAWs, some edited.
 
