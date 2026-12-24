@@ -33,6 +33,7 @@ ICONS = {
     "crop": "M7 2v15h15M2 7h15v15",
     "retouch": "M12 3v4M12 17v4M3 12h4M17 12h4M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
     "masks": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 3v18M12 8h8M12 12h9M12 16h8",
+    "history": "M4 13a8 8 0 1 0 2.4-6.6L3 9M3 4v5h5M12 8v5l3.5 2",
     "export": "M12 15V3M7 8l5-5 5 5M4 14v6h16v-6",
     "undo": "M8 5 3 10l5 5M3 10h11a5 5 0 0 1 0 10h-3",
     "redo": "m16 5 5 5-5 5M21 10H10a5 5 0 0 0 0 10h3",
@@ -149,6 +150,7 @@ def apply_dark_theme(app):
         QListWidget::item:hover:!selected, QTreeWidget::item:hover:!selected {{ background: {c['panel']}; }}
         QListWidget:focus, QTreeWidget:focus, QPlainTextEdit:focus {{ border-color: {c['track']}; }}
         QListWidget#photoGrid {{ padding: 8px; }}
+        QListWidget#roomy::item {{ padding: 4px 4px; }}
         QToolButton#star {{ background: transparent; border: none; border-radius: 6px; color: {c['faint']};
                             font-size: 15pt; min-width: 28px; min-height: 30px; }}
         QToolButton#star[on="true"] {{ color: {c['accent']}; }}

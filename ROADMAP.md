@@ -45,7 +45,7 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 
 ## Stage 5: Workflow
 
-- [ ] Saved versions of an edit, and a history list that survives closing the photo (M)
+- [x] Saved versions of an edit, and a history list that survives closing the photo (M)
 - [x] Apply an edit to many photos without exporting them, choosing which settings to copy (M)
 - [ ] Keywords, albums, text search and batch rename (L)
 - [ ] Export: colour space, sharpening, watermark and metadata choices (M)

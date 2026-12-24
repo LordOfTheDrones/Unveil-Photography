@@ -1912,11 +1912,15 @@ def _():
         dv.params["saturation"] = 30.0
         dv._reset_keys(("contrast",))
         assert dv.params["contrast"] == 0 and dv.params["saturation"] == 30.0
-        # another photo starts with nothing to undo; asked for while one is loading, it still opens
+        # another photo starts with nothing to undo
         dv.load(photos[1])
+        assert wait(lambda: not dv.loading and Path(dv.src_info["path"]) == photos[1])
+        assert not dv.undo_btn.isEnabled()
+        # asked for while one is loading, it still opens, and what was done to it can still be undone
+        dv.load(photos[1], fresh=True)
         dv.load(photos[0])
         assert wait(lambda: not dv.loading and Path(dv.src_info["path"]) == photos[0] and dv._film_wanted is None)
-        assert not dv.undo_btn.isEnabled()
+        assert dv.undo_btn.isEnabled()
         # a smaller copy
         out = TMP / "undo" / "small.jpg"
         ask = QtWidgets.QFileDialog.getSaveFileName
@@ -2598,6 +2602,206 @@ def _():
             DS.forget(f)
         w.server.close()
         w.deleteLater()
+        app.processEvents()
+
+
+@check("edit history: steps named, stored small, read back; damaged and too long files")
+def _():
+    from unveil import develop_store as DS, edit_copy as EC, edit_history as EH
+    f = TMP / "history" / "DSC_1700.jpg"
+    f.parent.mkdir(exist_ok=True)
+    f.write_bytes(b"x")
+    sl = {"contrast": ("Contrast", "{:+.0f}"), "exposure": ("Exposure", "{:+.2f} EV"), "hot_size": ("Size", "{:.0f}%")}
+
+    def change(s, **k):
+        s = json.loads(json.dumps(s))
+        top = {x: k.pop(x) for x in list(k) if x in s}
+        s["params"].update(k)
+        return dict(s, **top)
+    a = EC.fresh(f)
+    assert EH.describe(a, change(a, contrast=25.0), sl) == "Contrast +25"
+    assert EH.describe(a, change(a, contrast=25.0, exposure=0.5), sl) == "Exposure +0.50 EV, Contrast +25"
+    assert EH.describe(a, change(a, hot_size=30), sl) == "Hotspot size 30%"
+    assert EH.describe(a, change(a, look="Pink", contrast=9.0, hue=4), sl) == "Look: Pink"
+    assert EH.describe(a, change(a, look="", action_label="Faux", steps=[{"op": "x"}]), sl) == "Photoshop action: Faux"
+    assert EH.describe(a, change(a, raw_wb="Hoya R72 infrared"), sl) == "RAW white balance: Hoya R72 infrared"
+    one = change(a, spots=[{"x": 5, "y": 5, "r": 9}], spots_ref=[600, 400])
+    assert EH.describe(a, one, sl) == "Spot removed" and EH.describe(one, a, sl) == "Spot taken back"
+    assert EH.describe(a, change(a, hue=1, contrast=2, vignette=3, grain=4), sl) == "4 settings"
+    assert EH.describe(a, a, sl) == "Changed"
+    # there and back
+    steps = [EH.Step(a, "Photo opened", "2026-01-01 10:00")]
+    for i in range(1, 100):
+        steps.append(EH.Step(change(steps[-1], contrast=float(i)), f"Contrast {i:+d}", "2026-01-01 10:01"))
+    steps[50] = EH.Step(change(steps[50], look="Pink"), "Look: Pink", "x")
+    EH.write(f, [{"name": "BW", "when": "x", "settings": one}], steps, 60)
+    size = EH._file(f).stat().st_size
+    assert size < 40_000, size
+    h = EH.read(f)
+    assert h["at"] == 60 and len(h["steps"]) == 100 and h["versions"][0]["settings"] == one
+    assert all(DS.same(x, y) and (x.what, x.when) == (y.what, y.when) for x, y in zip(h["steps"], steps))
+    # settings a later Unveil adds don't make it another edit
+    old = change(a)
+    del old["params"]["grain"]
+    assert EH.same_edit(old, a) and not EH.same_edit(change(a, grain=5), old) and not EH.same_edit(None, a)
+    # too much: the oldest steps go, never the one the photo is at or what follows
+    was, EH.MAX_BYTES = EH.MAX_BYTES, 8000
+    try:
+        EH.write(f, [], steps, 60)
+        h = EH.read(f)
+        assert 40 <= len(h["steps"]) < 100 and DS.same(h["steps"][h["at"]], steps[60]) and DS.same(h["steps"][-1], steps[-1])
+    finally:
+        EH.MAX_BYTES = was
+    # a damaged file is put aside, not written over
+    EH._file(f).write_text("{broken", encoding="utf-8")
+    assert EH.read(f) == EH.EMPTY and EH._file(f).with_suffix(".bad").exists()
+    EH.write(f, [], steps[:2], 1)
+    EH.write(f, [], steps[:1], 0)
+    assert not EH._file(f).exists() and EH.read(f)["steps"] == []
+    vs = [{"name": "Version 1"}, {"name": "Sunset"}]
+    assert (EH.free_name(vs), EH.free_name(vs, " sunset "), EH.free_name(vs, "BW")) == ("Version 2", "sunset (2)", "BW")
+
+
+@check("develop tab: History - versions and steps, still there after closing Unveil (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import core, develop_store as DS, develop_tab as DT, edit_copy as EC, edit_history as EH
+
+    class Main:
+        settings_tab = None
+
+        def app_settings(self):
+            return core.load_settings()
+    d = TMP / "historyui"
+    d.mkdir(exist_ok=True)
+    files = [d / f"DSC_{1800 + i}.png" for i in range(2)]
+    for i, f in enumerate(files):
+        cv2.imwrite(str(f), cv2.cvtColor(scene(300, 200, 95 + i), cv2.COLOR_RGB2BGR))
+
+    def wait(cond, what="", secs=30):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            if cond():
+                return
+            time.sleep(0.01)
+        raise AssertionError("timed out " + what)
+
+    def opened(dv, f):
+        dv.load(f)
+        wait(lambda: not dv.loading and dv.src is not None and str(dv.src_info["path"]) == str(f), f.name)
+
+    def rows(w):
+        return [w.item(i).text() for i in range(w.count())]
+    ask, text = QtWidgets.QMessageBox.question, QtWidgets.QInputDialog.getText
+    answer = [QtWidgets.QMessageBox.Yes]
+    names = []
+    QtWidgets.QMessageBox.question = staticmethod(lambda *a, **k: answer[0])
+    QtWidgets.QInputDialog.getText = staticmethod(lambda *a, **k: (names.pop(0) or k.get("text", ""), True))
+    tabs = []
+    try:
+        dv = DT.DevelopTab(Main())
+        tabs.append(dv)
+        dv.show()
+        dv.show_tool("history")
+        dv.save_version()                                       # no photo: nothing happens
+        opened(dv, files[0])
+        assert rows(dv.history_list) == ["Photo opened"] and not dv.clear_steps_btn.isEnabled()
+        dv._slider_moved("contrast", 20, False)
+        dv._commit_edit()
+        names.append("")
+        dv.save_version()
+        assert rows(dv.version_list) == ["Version 1"] and dv.version_btns[0].isEnabled()
+        dv._slider_moved("contrast", 40, False)
+        dv._slider_moved("hue", 10, False)
+        dv._commit_edit()
+        names.append("Second")
+        dv.save_version()
+        dv.reset_all()
+        dv._commit_edit()
+        got = rows(dv.history_list)
+        assert got[0] == "Reset photo" and got[-1] == "Photo opened" and "Contrast" in got[2] and len(got) == 4, got
+        # a version is one step, and gives back exactly what was saved
+        dv.version_list.setCurrentRow(0)
+        dv.use_version()
+        assert dv.params["contrast"] == 20 and dv.params["hue"] == 0 and dv.sliders["contrast"].value() == 20
+        assert rows(dv.history_list)[0] == "Version: Version 1"
+        dv.undo()
+        assert dv.params["contrast"] == 0 and dv.history_list.currentRow() == 1
+        # any step, back and forward again
+        dv.go_to_step(2)
+        assert dv.params["contrast"] == 40 and dv.params["hue"] == 10 and len(rows(dv.history_list)) == 5
+        dv.go_to_step(4)
+        assert dv.params["contrast"] == 20 and dv.params["hue"] == 0
+        dv.go_to_step(1)
+        assert dv.params["contrast"] == 20 and dv.history_list.currentItem().text().startswith("Contrast")
+        names.append("Soft")
+        dv.version_list.setCurrentRow(0)
+        dv.rename_version()
+        names.append("second")                                  # taken
+        dv.rename_version()
+        assert rows(dv.version_list) == ["second (2)", "Second"]
+        # another photo has its own; then as after closing and starting again
+        opened(dv, files[1])
+        assert rows(dv.history_list) == ["Photo opened"] and rows(dv.version_list) == []
+        opened(dv, files[0])
+        assert len(rows(dv.history_list)) == 5 and dv.history_list.currentRow() == 3 and dv.redo_btn.isEnabled()
+        dv._slider_moved("hue", 0, False)                    # clicked, not moved: no step
+        dv.close()
+        dv = DT.DevelopTab(Main())
+        tabs.append(dv)
+        dv.show()
+        opened(dv, files[0])
+        dv.show_tool("history")
+        assert len(rows(dv.history_list)) == 5 and rows(dv.version_list) == ["second (2)", "Second"]
+        dv.redo()
+        assert dv.params["contrast"] == 40
+        dv.undo()
+        dv.undo()
+        assert dv.params["contrast"] == 0 and not dv.undo_btn.isEnabled(), \
+            (dv.params["contrast"], rows(dv.history_list), dv.history_list.currentRow())
+        dv.redo()
+        # a change drops what was undone; one made just before another photo is opened is kept
+        dv._slider_moved("saturation", 33, False)
+        opened(dv, files[1])
+        h = EH.read(files[0])
+        assert len(h["steps"]) == 3 and h["at"] == 2 and h["steps"][2]["params"]["saturation"] == 33, \
+            (h["at"], [x.what for x in h["steps"]])
+        # given another edit in the Library while closed: one more step, the old one can be had back
+        s = EC.fresh(files[0])
+        s["params"]["hue"] = 77
+        DS.put(files[0], s)
+        opened(dv, files[0])
+        assert rows(dv.history_list)[0] == "Changed in the Library" and dv.params["hue"] == 77
+        dv.undo()
+        assert dv.params["saturation"] == 33 and dv.params["hue"] == 0
+        # update, delete, clear; saying No changes nothing
+        answer[0] = QtWidgets.QMessageBox.No
+        dv.version_list.setCurrentRow(0)
+        dv.update_version()
+        dv.delete_version()
+        dv.clear_steps()
+        assert len(dv._versions) == 2 and dv._versions[0]["settings"]["params"]["saturation"] == 0 and dv._redo
+        answer[0] = QtWidgets.QMessageBox.Yes
+        dv.update_version()
+        assert dv._versions[0]["settings"]["params"]["saturation"] == 33
+        dv.clear_steps()
+        assert rows(dv.history_list) == ["Edit so far"] and dv.params["saturation"] == 33 and not dv.undo_btn.isEnabled()
+        dv.delete_version()
+        dv.delete_version()
+        assert rows(dv.version_list) == [] and not dv.version_btns[0].isEnabled() and not EH._file(files[0]).exists()
+    finally:
+        QtWidgets.QMessageBox.question, QtWidgets.QInputDialog.getText = ask, text
+        for dv in tabs:
+            dv.close()
+            dv.deleteLater()
+        for f in files:
+            DS.forget(f)
+            EH.write(f, [], [], 0)
         app.processEvents()
 
 
