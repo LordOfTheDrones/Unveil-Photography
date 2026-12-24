@@ -642,7 +642,9 @@ class LayoutPart:
         s.row(even(1, button("Apply to more photos and save...", self.batch_more,
                              "Give photos selected in the Library tab these settings and save them (Develop "
                              "selected); with none selected, the Library opens on this photo's folder so you "
-                             "can pick them"), self.gimp_btn))
+                             "can pick them"), self.gimp_btn,
+                      button("Print...", self.print_photo, "Print this photo with its edit, or save the page as a PDF "
+                                                           "({develop.print})")))
         self.layers_chk = QtWidgets.QCheckBox("Send to GIMP with layers")
         self.layers_chk.setChecked(bool(core.load_state().get("gimp_layers", False)))
         self.layers_chk.toggled.connect(lambda on: core.save_state({"gimp_layers": bool(on)}))

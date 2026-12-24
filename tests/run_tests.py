@@ -7357,6 +7357,218 @@ def _():
         app.processEvents()
 
 
+@check("printing: places on the page, fit, turn, size, caption, and damaged choices")
+def _():
+    from unveil import printing as P
+    a4, near = (210, 297), lambda a, b, t=0.6: abs(a - b) < t
+    o = P.clean({})
+    assert o == P.DEFAULTS
+    # one landscape photo: the page lies down, the photo keeps its shape inside the margins
+    lying, (p,) = P.page(o, a4, [1.5])
+    assert lying and near(p.w / p.h, 1.5, 0.01) and p.x >= 9.99 and p.y >= 9.99 and not p.turned
+    assert near(p.x + p.w / 2, 148.5) and near(p.y + p.h / 2, 105) and p.crop == (0, 0, 1, 1)
+    assert not P.page(o, a4, [2 / 3])[0] and P.page(dict(o, page="landscape"), a4, [2 / 3])[0]
+    # every layout stays inside the margins and no two photos overlap
+    for n in P.GRIDS:
+        for lie in (False, True):
+            c = P.cells(dict(o, per_page=str(n)), a4, lie)
+            w, h = sorted(a4, reverse=lie)
+            assert len(c) == n and min(x for x, *_r in c) >= 9.99 and min(y for _x, y, *_r in c) >= 9.99
+            assert max(x + cw for x, _y, cw, _h in c) <= w - 9.99 and max(y + ch for _x, y, _w, ch in c) <= h - 9.99
+            for i, a in enumerate(c):
+                for b in c[:i]:
+                    assert a[0] >= b[0] + b[2] + 4.99 or a[1] >= b[1] + b[3] + 4.99 or b[0] >= a[0] + a[2] + 4.99
+    # fill: the space is full and the edges are cut evenly
+    q = P.place(dict(o, fill="fill"), 1.5, (0, 0, 100, 100))
+    assert (q.w, q.h) == (100, 100) and near(q.crop[2] - q.crop[0], 2 / 3, 0.001) and near(q.crop[0], 1 / 6, 0.001)
+    # turned: only when it helps, and the cut is that of the photo before the turn
+    t = P.place(dict(o, turn=True), 1.5, (0, 0, 100, 150))
+    assert t.turned and near(t.w, 100) and near(t.h, 150) and not P.place(dict(o, turn=True), 1.0, (0, 0, 100, 150)).turned
+    t = P.place(dict(o, turn=True, fill="fill"), 2.0, (0, 0, 100, 150))
+    assert t.turned and near(t.crop[2] - t.crop[0], 0.75, 0.001) and t.crop[1::2] == (0, 1)
+    # a size in centimetres, either way up, and one that doesn't fit
+    s = P.place(dict(o, size="10x15", fill="fill"), 1.4, (0, 0, 190, 277))
+    assert near(s.w, 150, 0.01) and near(s.h, 100, 0.01) and not s.reduced
+    assert P.place(dict(o, size="20x30"), 1.5, (0, 0, 190, 277)).reduced
+    assert P.place(dict(o, caption="name"), 1.0, (0, 0, 100, 100)).h == 95
+    assert P.pages(dict(o, per_page="4", repeat=3.0), 2) == [[0, 0, 0, 1], [1, 1]] and P.pages(o, 0) == []
+    assert near(P.pixels_per_inch(P.place(o, 1.5, (0, 0, 254, 254)), (3000, 2000)), 300)
+    # the picture has the size on paper, and shows the right part the right way round
+    img = np.zeros((200, 300, 3), np.float32)
+    img[:, 200:] = (1, 0, 0)                            # red on the right
+    plain = dict(o, sharpen="off")
+    out = P.picture(img, P.place(plain, 1.5, (0, 0, 50.8, 50.8)), plain)
+    assert out.shape == (400, 600, 3) and out[200, 590, 0] == 255 and out[200, 10, 0] == 0
+    out = P.picture(img, P.place(dict(plain, turn=True), 1.5, (0, 0, 50.8, 76.2)), plain)
+    assert out.shape == (900, 600, 3) and out[890, 300, 0] == 255 and out[10, 300, 0] == 0, "clockwise turn"
+    out = P.picture(img, P.place(dict(plain, fill="fill"), 1.5, (0, 0, 25.4, 25.4)), plain)
+    assert out.shape == (300, 300, 3) and near(int((out[150, :, 0] > 127).sum()), 75, 3)
+    # a paper profile changes the numbers, not the look; a wrong file is refused in words
+    import ir_export as X
+    icc = TMP / "paper.icc"
+    icc.write_bytes(X.icc_profile("adobe"))
+    prof = dict(plain, colours="profile", profile=str(icc), intent="relative")
+    assert P.problem(prof, a4) == ""
+    got = P.picture(img, P.place(plain, 1.5, (0, 0, 50.8, 50.8)), prof)[200, 590]
+    want = X.convert(np.array([[[1, 0, 0]]], np.float32), "adobe")[0, 0] * 255
+    assert np.abs(got - want).max() <= 2, (got, want)
+    (TMP / "bad.icc").write_bytes(b"nothing")
+    assert "can't be read" in P.problem(dict(prof, profile=str(TMP / "bad.icc")), a4)
+    assert "Choose" in P.problem(dict(prof, profile=""), a4)
+    assert "no room" in P.problem(dict(o, per_page="30", margin=50.0), (105, 148)) and not P.problem(o, a4)
+    # damaged choices
+    bad = {"per_page": "7", "margin": "x", "gap": float("nan"), "repeat": 900, "page": None, "turn": 1, "gone": 3}
+    assert P.clean(bad) == dict(o, repeat=30, turn=True) and P.clean("x") == o
+
+
+@check("printing: photos chosen, and an edit prints as Export saves it")
+def _():
+    from unveil import batch as BT, develop_store as DS, printing as P
+    d = TMP / "printpick"
+    d.mkdir(exist_ok=True)
+    f = d / "a.png"
+    cv2.imwrite(str(f), scene(300, 200, 3))
+    its, videos = P.items([{"path": f, "twin": None, "outputs": []}, {"path": d / "b.mp4", "twin": None}])
+    assert [i.path for i in its] == [str(f)] and videos == 1
+    keep = core.load_state().get("infrared_thumbs", True)
+    try:
+        rgb = cv2.cvtColor(cv2.imread(str(f)), cv2.COLOR_BGR2RGB)
+        assert np.abs(P.full(its[0]) * 255 - rgb).max() < 1, "an unedited photo is printed as it is"
+        s = {"params": {"contrast": 40, "crop": [0, 0, 0.5, 1]}, "steps": []}
+        DS.put(f, s)
+        for shown in (True, False):                     # also while the Library shows the camera's pictures
+            core.save_state({"infrared_thumbs": shown})
+            got = P.full(its[0])
+            size = P.preview(its[0], 100)[1]
+            assert got.shape == (200, 150, 3) and abs(size[0] - 150) <= 2 and abs(size[1] - 200) <= 2, size
+        out = BT.develop_one(f, DS.get(f), d / "out.tif")
+        saved = cv2.cvtColor(cv2.imread(str(out), cv2.IMREAD_UNCHANGED), cv2.COLOR_BGR2RGB) / 65535
+        assert np.abs(got - saved).max() < 1e-3
+        assert P.full(its[0]._replace(settings={"params": {}})).shape == (200, 300, 3), "the edit given wins"
+    finally:
+        core.save_state({"infrared_thumbs": keep})
+        DS.forget(f)
+
+
+@check("printing: the window, a PDF, landscape pages on a printer, stopping and failures (needs Qt)")
+def _():
+    try:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtGui, QtWidgets
+        from PySide6.QtPdf import QPdfDocument
+        from PySide6.QtPrintSupport import QPrinter
+    except ImportError:
+        raise _Skip("PySide6 is not installed in this Python")
+    from unveil import print_window as W, printing as P
+    from unveil.app import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def wait(cond, secs=30):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            if cond():
+                return True
+            time.sleep(0.01)
+        return False
+
+    def page_colours(pdf, n):
+        """Page n at 1 pixel per mm."""
+        doc = QPdfDocument()
+        doc.load(str(pdf))
+        size = doc.pagePointSize(n)
+        w, h = round(size.width() / 72 * 25.4), round(size.height() / 72 * 25.4)
+        im = QtGui.QImage(w, h, QtGui.QImage.Format_RGB888)
+        im.fill(QtGui.QColor("white"))
+        p = QtGui.QPainter(im)
+        p.drawImage(0, 0, doc.render(n, im.size()))
+        p.end()
+        count = doc.pageCount()
+        doc.close()
+        return count, (w, h), lambda x, y: im.pixelColor(x, y).getRgb()[:3]
+    d = TMP / "printui"
+    d.mkdir(exist_ok=True)
+    wide, tall = np.zeros((400, 600, 3), np.uint8), np.zeros((600, 400, 3), np.uint8)
+    wide[:, :300], wide[:, 300:] = (0, 0, 255), (255, 0, 0)        # red left, blue right (BGR)
+    tall[:] = (0, 255, 0)
+    cv2.imwrite(str(d / "wide.png"), wide)
+    cv2.imwrite(str(d / "tall.png"), tall)
+    (d / "broken.png").write_bytes(b"no picture")
+    kept = core.load_state().get("print")
+    core.save_state({"print": {}})
+    ask, find = QtWidgets.QFileDialog.getSaveFileName, W.find_printers
+    W.find_printers = lambda: ({"Test printer": [QtGui.QPageSize(QtGui.QPageSize.A6), QtGui.QPageSize(QtGui.QPageSize.A4)]},
+                               "Test printer")
+    w = MainWindow()
+    dlg = None
+    try:
+        w.show()
+        items = [P.Item(str(d / n)) for n in ("wide.png", "tall.png")]
+        dlg = W.PrintDialog(w, w.printing, items)
+        dlg.show()
+        assert wait(lambda: dlg.printer.isEnabled() and len(dlg.pics) == 2), "no preview"
+        assert dlg.printer.currentText() == "Test printer" and dlg.paper.currentText() == "A6"
+        assert dlg.page_lbl.text() == "Page 1 of 2" and dlg.preview.lying and not dlg.prev_btn.isEnabled()
+        dlg.next_btn.click()
+        assert dlg.page_lbl.text() == "Page 2 of 2" and not dlg.preview.lying and not dlg.next_btn.isEnabled()
+        dlg.colours.setCurrentIndex(1)
+        assert not dlg.print_btn.isEnabled() and "profile" in dlg.note.text() and not dlg.profile.isHidden()
+        # a PDF needs no profile; its pages lie the way they are read
+        dlg.printer.setCurrentText(W.PDF)
+        assert dlg.print_btn.isEnabled() and dlg.print_btn.text() == "Save PDF..." and dlg.paper.currentText() == "A6"
+        dlg.paper.setCurrentIndex(dlg.paper.findText("A4"))
+        assert "look soft" in dlg.note.text(), dlg.note.text()
+        pdf = d / "out.pdf"
+        QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (str(d / "out"), ""))
+        dlg._go()
+        assert w.printing.left and w.printing.busy_tasks() and not w.printing.stop_btn.isHidden()
+        assert wait(lambda: not w.printing.left) and w.printing.stop_btn.isHidden()
+        assert core.load_state()["print"]["paper"] == "A4" and not (d / "out.pdf.part").exists(), w.status_text()
+        n, size, at = page_colours(pdf, 0)
+        assert n == 2 and size == (297, 210), (n, size)
+        assert at(20, 105)[0] > 240 and at(277, 105)[2] > 240 and at(4, 4) == (255, 255, 255), "margins or sides"
+        n, size, at = page_colours(pdf, 1)
+        assert size == (210, 297) and at(105, 148)[1] > 240 and at(105, 148)[0] < 15
+        # a printer gets upright paper: the landscape page is turned on it (a file stands in for the printer)
+        o = dict(P.clean({"page": "landscape", "sharpen": "off", "caption": "name"}))
+
+        def to_file(name, its, **k):
+            pr = QPrinter(QPrinter.HighResolution)
+            pr.setOutputFormat(QPrinter.PdfFormat)
+            pr.setOutputFileName(str(d / name))
+            W.PrintDialog._set_up(pr, QtGui.QPageSize(QtGui.QPageSize.A4))
+            w.printing.start(pr, its, o, (210, 297), **k)
+            assert wait(lambda: not w.printing.left)
+            return w.status_text()
+        assert "Sent 1 page" in to_file("turned.pdf", items, only=(1, 1))
+        n, size, at = page_colours(d / "turned.pdf", 0)
+        assert n == 1 and size == (210, 297) and at(100, 277)[0] > 240 and at(100, 20)[2] > 240, "turned the wrong way"
+        # a photo that can't be read is left out and named; the others are printed
+        text = to_file("some.pdf", [P.Item(str(d / "broken.png")), items[1]])
+        assert "Sent 1 page" in text and "broken.png" in text, text
+        text = to_file("none.pdf", [P.Item(str(d / "broken.png"))])
+        assert "Nothing was printed" in text and not (d / "none.pdf").exists(), text
+        # stopping leaves the PDF that was there alone
+        old, full = pdf.read_bytes(), P.full
+        P.full = lambda *a: (w.printing.stop.set(), full(*a))[1]
+        try:
+            dlg._save_pdf(o, QtGui.QPageSize(QtGui.QPageSize.A4))
+            assert wait(lambda: not w.printing.left)
+        finally:
+            P.full = full
+        assert "stopped" in w.status_text() and pdf.read_bytes() == old and not (d / "out.pdf.part").exists()
+        # a folder that isn't there
+        QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (str(d / "gone" / "x.pdf"), ""))
+        dlg._save_pdf(o, QtGui.QPageSize(QtGui.QPageSize.A4))
+        assert wait(lambda: not w.printing.left) and "Couldn't print" in w.status_text(), w.status_text()
+    finally:
+        QtWidgets.QFileDialog.getSaveFileName, W.find_printers = ask, find
+        core.save_state({"print": kept or {}})
+        if dlg is not None:
+            dlg.close()
+        w.close()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

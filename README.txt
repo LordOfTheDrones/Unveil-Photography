@@ -52,6 +52,14 @@ New in 1.19
     "Detailed map (internet)" for streets from OpenStreetMap. Unveil asks first: the map's
     server sees your internet address and which part of the map you look at, but not your
     photos.
+  - Print (Ctrl+P): print the photos selected in the Library, or the one open in Develop,
+    with their edits. A preview shows every page before it is printed.
+  - 1 to 30 photos on a page, as large as fits or at a set size such as 10 x 15 cm, whole or
+    filling the space, with margins, several copies of each photo and file names underneath.
+  - Photos are sharpened for glossy or matte paper. The colours are matched by the printer, or
+    with a colour profile (.icc) for your paper.
+  - Choose "PDF file" as the printer to save the pages as a PDF.
+  - Printing goes on in the background; Stop printing is at the bottom of the window.
 
 New in 1.18.1
   A clean-up version: no new tools, but many problems fixed.

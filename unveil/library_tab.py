@@ -235,6 +235,8 @@ class LibraryTab(QtWidgets.QWidget):
         s.row(even(2, self.album_btn, self.unalbum_btn))
         s.row(even(2, button("Clean selected...", self.clean_selected), self.batch_btn,
                    button("Send to GIMP", self.send_gimp), button("Show in folder", self.show_in_folder),
+                   (button("Print...", self.print_photos, "Print the selected photos with their edits, or save the "
+                                                          "pages as a PDF ({library.print})"), 2),
                    (self.batch_stop_btn, 2)))
         self.unrename_btn = button("Undo rename", self.undo_rename, "Give the photos of the last rename their old names back")
         self.unrename_btn.hide()
@@ -349,7 +351,8 @@ class LibraryTab(QtWidgets.QWidget):
         keys += [(lab, lambda lab=lab: self.toggle_label(lab)) for lab in LB.LABELS]
         keys += [("compare", self.compare), ("full_screen", lambda: self.view_large(True)),
                  ("copy", self.copy_edit), ("paste", self.paste_edit), ("refresh", self._refresh_now),
-                 ("rename", self.rename_photos), ("search", self.focus_search), ("keywords", self.focus_keywords),
+                 ("rename", self.rename_photos), ("print", self.print_photos),
+                 ("search", self.focus_search), ("keywords", self.focus_keywords),
                  ("album", self.album_menu), ("unalbum", self.remove_from_album),
                  ("map", lambda: self.show_map(not self.mapped()))]
         for key, fn in keys:
@@ -988,6 +991,7 @@ class LibraryTab(QtWidgets.QWidget):
         if self.album:
             menu.addAction("Remove from this album", self.remove_from_album)
         menu.addAction(f"Rename {n} photos..." if n > 1 else "Rename...", self.rename_photos)
+        menu.addAction("Print...", self.print_photos)
         menu.addSeparator()
         menu.addAction("Copy edit", self.copy_edit)
         a = menu.addAction(f"Paste edit onto {n} photos..." if n > 1 else "Paste edit...", self.paste_edit)
@@ -1661,6 +1665,12 @@ class LibraryTab(QtWidgets.QWidget):
             files.append(str(tifs[0] if tifs else e["path"]))
         if files:
             self.sendToGimp.emit(files)
+
+    def print_photos(self):
+        from . import printing as PR
+        self.main.develop.flush_settings()                     # the open photo's edit counts as it is now
+        order = {str(e["path"]): i for i, e in enumerate(self.view)}
+        self.main.printing.open(*PR.items(sorted(self._selected(), key=lambda e: order[str(e["path"])])))
 
     def clean_selected(self):
         """Queue the selected photos for cleaning, one set per filter tag so each
