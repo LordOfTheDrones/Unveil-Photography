@@ -18,12 +18,13 @@ _GROUPS = {"wb": "White balance picked", "wb_axes": "", "mixer": "Channel mixer"
            "grade": "Colour grading", "points": "Single colours", "skin": "Picked skin", "skin_area": "Protected skin area", "spots_ref": "",
            "crop": "Crop", "aspect": "Crop shape", "teq": "Tone equalizer", "local": "Masks",
            "auto_levels": "Auto levels", "auto_color": "Neutral midtones", "auto_dust": "Sensor dust",
-           "tone_curve": "Highlight curve", "lens_on": "Lens correction", "lens_name": "Lens correction",
+           "tone_curve": "Highlight curve", "hdr": "HDR", "lens_on": "Lens correction", "lens_name": "Lens correction",
            "lens_dist": "Lens correction", "lens_tca": "Lens correction", "lens_vig": "Lens correction",
            "flat": "Flat field", "gamut": "Strong colours", "mono_raw": "Black and white from the sensor"}
 _TOP = {"look": "Look", "raw_wb": "RAW white balance", "engine": "RAW engine", "highlights": "RAW highlights",
         "steps": "Photoshop action", "action_label": "Photoshop action", "trim": "Video start / end"}
-_NAMES = {"hot_size": "Hotspot size", "hot_bright": "Hotspot brightness", "hot_blue": "Hotspot colour",
+_NAMES = {"hdr_peak": "HDR brightest", "hdr_boost": "HDR highlight boost",
+          "hot_size": "Hotspot size", "hot_bright": "Hotspot brightness", "hot_blue": "Hotspot colour",
           "hot_green": "Hotspot green", "flat_strength": "Flat field strength", "grade_blend": "Grading overlap",
           "grade_balance": "Grading balance"}      # sliders whose label needs its section's title
 

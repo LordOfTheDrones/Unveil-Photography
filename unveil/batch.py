@@ -10,6 +10,7 @@ from pathlib import Path
 
 import cv2
 
+import ir_hdr as HD
 from ir_files import plain_reason, write_picture
 
 from . import core, darktable as DT, develop_store as DS, export_opts as EO, library as LB, video as V
@@ -151,7 +152,7 @@ def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quali
     result, info = developed(src, settings, hotpixel_map, dt)
     result = resize_long(result, long_edge)
     out.parent.mkdir(parents=True, exist_ok=True)
-    EO.save_photo(out, result, src, options, quality)
+    EO.save_photo(out, result, src, options, quality, hdr=info.get("hdr"))
     save_legends(out, info)
     return out
 
@@ -194,7 +195,8 @@ def render(base, params, action_steps, src, headroom=1.0, meta=None, dust=None, 
            info=None):
     """A developed photo -> the finished full-size photo (float RGB), exactly as Develop:
     dust, flat field, lens, spots, straighten / tilt / crop, then the recipe with this
-    photo's noise model and the masks placed on it."""
+    photo's noise model and the masks placed on it. info: a dict that gets the recipe
+    ("steps", "ctx") and, with HDR on, the gain map ("hdr", see ir_hdr)."""
     from . import dustmap as DM
     from . import lenses as LN
     meta = meta if meta is not None else LN.meta_for(src)
@@ -210,9 +212,10 @@ def render(base, params, action_steps, src, headroom=1.0, meta=None, dust=None, 
     ctx = C.measure(steps, analysis, w, C.mask_context(params, base.shape[1], base.shape[0], ex.get("focal35")))
     if params.get("nr_lum") or params.get("nr_color"):
         ctx["nlf"] = LN.noise_model(stages.get("lens", work), meta)   # measured before spots and crop, as Develop
+    out = C.render_full(work, steps, ctx, progress=progress)
     if info is not None:
-        info.update(steps=steps, ctx=ctx)
-    return C.render_full(work, steps, ctx, progress=progress)
+        info.update(steps=steps, ctx=ctx, hdr=HD.gain_map(work, out, params, headroom) if params.get("hdr") else None)
+    return out
 
 
 def develop_many(todo, hotpixel_map=None, dt=None, stop=None, progress=None, workers=1, quality=95, long_edge=0,

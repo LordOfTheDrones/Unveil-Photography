@@ -73,6 +73,17 @@ New in 1.19
     edge, darkens it and keeps the small reflection of the light. It also works on pupils
     that glow white, as they can in infrared, and on animals' eyes. The circle can be
     dragged, resized and taken back like a removed spot.
+  - HDR (Develop > Adjust > HDR): on phones and screens that can, bright leaves, clouds and
+    snow shine brighter than white, using the light above white that RAW files hold. Set how
+    bright they may get and how much, and tick "Show what gets brighter" to see where, on
+    any screen.
+  - Save as JPEG, in Export or Develop selected: the file looks the same as before on
+    ordinary screens and programs, and brighter where HDR is supported. TIFF and PNG are
+    saved without HDR.
+  - View in HDR shows the photo on the whole screen; Space compares it with and without. On
+    Windows, first switch HDR on in Settings > System > Display. If the screen has no HDR,
+    Unveil says so and shows the ordinary photo.
+  - It is off unless you tick it, and your edits look the same as before.
 
 New in 1.18.1
   A clean-up version: no new tools, but many problems fixed.

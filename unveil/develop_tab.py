@@ -40,6 +40,7 @@ from .develop_common import (SAVE_FORMATS, RETOUCH, PER_PHOTO, PREPARED, lens_ke
                              RAW_ENGINES, DT_BASE_EV, _tiff_orientation, spots_in_result)
 from .develop_crop import CropPart
 from .develop_edits import EditsPart
+from .develop_hdr import HdrPart
 from .develop_layout import LayoutPart
 from .develop_lens import LensPart
 from .develop_look import LookPart
@@ -47,13 +48,14 @@ from .develop_masks import MasksPart
 from .develop_raw import RawPart
 from .develop_retouch import RetouchPart
 from .develop_video import VideoPart
+import ir_hdr as HD
 from ir_files import plain_reason
 
 Qt = QtCore.Qt
 
 
 class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart, RetouchPart, CropPart,
-                 LensPart, MasksPart, QtWidgets.QWidget):
+                 LensPart, MasksPart, HdrPart, QtWidgets.QWidget):
     status = QtCore.Signal(str)
     notice = QtCore.Signal(str, str, float, bool)   # long work finished: title, text, seconds, warning
 
@@ -743,7 +745,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             t0 = time.time()
             try:
                 self._write(job, f, src, progress=lambda x: self.bridge.message.emit("save_progress", x))
-                self.bridge.message.emit("saved", (f, time.time() - t0))
+                lost = job["params"].get("hdr") and Path(f).suffix.lower() not in (".jpg", ".jpeg")
+                self.bridge.message.emit("saved", (f, time.time() - t0, lost))
             except Exception as e:
                 core.alog(f"Develop: save failed: {e}", "error", exc=True)
                 self.bridge.message.emit("save_error", e)
@@ -806,7 +809,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                         progress=progress, extras=extras, info=info)
         if f.suffix.lower() != ".ora":
             EO.save_photo(f, BT.resize_long(out, job.get("long_edge", 0)), src, job.get("options"),
-                          meta=job.get("meta") or None)
+                          meta=job.get("meta") or None, hdr=info.get("hdr"))
             if job.get("legend", True):
                 BT.save_legends(f, info)
             return
@@ -974,6 +977,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                         "original": self.orig_chk.isChecked(), "src": self.src, "ver": self.src_ver,
                         "split": self.split_chk.isChecked() and not self.crop_mode, "outclip": self.hist.show_clip,
                         "visualize": self.vis_chk.isChecked(), "an": self.analysis,
+                        "hdr_show": self.hdr_show_chk.isChecked(),
                         "headroom": self.headroom, "nlf": self.nlf, "maskctx": self._mask_ctx(),
                         "mask_show": self._mask_shown(), "mask_index": self.selected_adj or 0,
                         "skin_show": self.skin_show_chk.isChecked()}
@@ -1050,6 +1054,10 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         else:
             out = C.to_float(lv[b0:b1, a0:a1])
         out = out[sy0 - b0:sy0 - b0 + (sy1 - sy0), sx0 - a0:sx0 - a0 + (sx1 - sx0)]
+        gain = None
+        if r.get("hdr_show") and r["params"].get("hdr") and not (r["original"] or r.get("visualize") or r.get("clip")):
+            above = HD.above_white(lv[b0:b1, a0:a1], r["params"], hr, w, scale)
+            gain = HD.stops(out, above[sy0 - b0:sy1 - b0, sx0 - a0:sx1 - a0], r["params"])
         dw, dh = max(1, int(round(vw * z))), max(1, int(round(vh * z)))
         interp = cv2.INTER_NEAREST if z >= 2 and q == 1 else cv2.INTER_LINEAR
         if out.shape[1] != dw or out.shape[0] != dh:
@@ -1083,6 +1091,10 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             v = (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)
             return self._clip_overlay(v, part, dw, dh, hr) if r.get("clip") else v
         rgb = finish(out)
+        if gain is not None:
+            if gain.shape != (dh, dw):
+                gain = cv2.resize(gain, (dw, dh), interpolation=interp)
+            rgb = HD.overlay(rgb, gain, r["params"]["hdr_peak"])
         if r.get("split") and not r.get("visualize"):        # the canvas shows it left of its divider
             key = (r["ver"], round(scale, 6), sx0, sy0, sx1, sy1, dw, dh, hr, bool(r.get("clip")))
             if self._before_cache[0] != key:
@@ -1196,7 +1208,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
     ANSWERS = {"loaded": "_loaded", "load_error": "_load_failed", "provisional": "_provisional",
                "prepared": "_prepared", "measured": "_measured", "hotspot": "_hotspot_done",
                "flat_done": "_flat_done", "dustmap": "_dustmap_done", "video_frame": "_show_video_frame",
-               "video_saved": "_video_saved"}
+               "video_saved": "_video_saved", "hdr_view": "_open_hdr_view"}
 
     def _on_message(self, kind, payload):
         if kind in self.ANSWERS:
@@ -1237,10 +1249,11 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         elif kind == "save_progress":
             self.status.emit(f"Saving... {payload * 100:.0f}%")
         elif kind == "saved":
-            f, secs = payload
+            f, secs, lost = payload
             self._saving = None
             self.save_btn.setEnabled(True)
-            self.status.emit(f"Saved {Path(f).name} ({secs:.1f} s) in {Path(f).parent}")
+            self.status.emit(f"Saved {Path(f).name} ({secs:.1f} s) in {Path(f).parent}" +
+                             (". Only JPEG files keep the HDR." if lost else ""))
             core.alog(f"Develop: saved {f} in {secs:.1f}s")
         elif kind == "to_gimp":
             self._saving = None
@@ -1310,5 +1323,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             self._dust_stop.set()
         self.flush_settings()
         self.closing = True
+        if self.hdr_view is not None:
+            self.hdr_view.close()
         self.film.close_strip()
         self.req_event.set()

@@ -66,7 +66,7 @@ Not part of the parity goal. Kept here so they aren't lost; no order or date.
 - [x] Maps: photos where they were taken, and placing photos by hand (M)
 - [ ] Maps, later: places from a GPS track (GPX) by the time a photo was taken, a "No place" choice under Show, and hand-given places in exported files
 - [x] Print: photos per page, sizes, captions, sharpening for paper, paper profiles, or a PDF
-- [ ] HDR display and export
+- [x] HDR display and export
 - [x] Red-eye correction, also for pupils that glow in infrared (S)
 
 ## Look at later: AI features

@@ -242,6 +242,8 @@ class LayoutPart:
 
     def _stop_tools(self, keep=""):
         self._look_hovered("")
+        if keep != "adjust":
+            self.hdr_show_chk.setChecked(False)
         if self.canvas.picking:
             self._end_pick()
         if self.crop_mode and keep != "crop":

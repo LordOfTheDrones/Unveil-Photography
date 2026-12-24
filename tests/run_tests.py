@@ -8010,6 +8010,249 @@ def _():
         app.processEvents()
 
 
+def _light_photo():
+    """A photo as RAW files are developed (2 stops darker, light above white kept), with four
+    bands: dark, mid-grey, just white, and 2 stops above white."""
+    img = np.empty((400, 600, 3), np.float32)
+    for i, light in enumerate((0.02, 0.18, 1.0, 4.0)):
+        img[:, i * 150:(i + 1) * 150] = light / 4
+    return C.to_u16(C.to_gamma(img))
+
+
+@check("HDR: only bright places get brighter, by the light above white; the look and old edits stay the same")
+def _():
+    import ir_hdr as HD
+    from unveil import batch as BT
+    assert C.default_params()["hdr"] is False and C.merge_params({"contrast": 5})["hdr"] is False
+    img = _light_photo()
+    mid = lambda a: [float(a[a.shape[0] // 2, int(a.shape[1] * (i + 0.5) / 4)]) for i in range(4)]
+
+    def run(headroom=4.0, src=img, **p):
+        info = {}
+        out = BT.render(src, C.merge_params(p), [], "x.nef", headroom, meta={}, dust=[], extras={}, info=info)
+        return out, info["hdr"]
+    plain, none = run()
+    assert none is None
+    out, g = run(hdr=True, hdr_boost=0, hdr_peak=4.0)
+    assert np.array_equal(out, plain) and g.shape == (200, 300) and g.dtype == np.float32
+    dark, grey, white, above = mid(g)
+    assert dark == grey == 0 and white < 0.02 and 1.4 < above < 2, mid(g)       # (it nears the limit softly)
+    for curve in ("sigmoid", "soft"):                                           # squeezed in, not cut off
+        assert mid(run(hdr=True, hdr_boost=0, hdr_peak=4.0, tone_curve=curve)[1])[3] > 1.2, curve
+    assert mid(run(hdr=True, hdr_boost=0, hdr_peak=0.5)[1])[3] <= 0.5           # never above the limit
+    assert mid(run(hdr=True, hdr_boost=0, exposure=-2.0)[1])[3] < 0.02          # darker: nothing above white left
+    # the boost, for photos with nothing above white
+    jpeg = C.to_u16(C.to_gamma(np.minimum(C.to_linear(C.to_float(img)) * 4, 1)))
+    assert max(mid(run(1.0, jpeg, hdr=True, hdr_boost=0)[1])) == 0
+    got = mid(run(1.0, jpeg, hdr=True, hdr_boost=100)[1])
+    assert got[0] == got[1] == 0 and got[3] > 1, got
+    # what the look makes dark stays dark, also where the scene was bright
+    up = np.zeros((40, 40), np.float32) + 2
+    assert HD.stops(np.full((40, 40, 3), 0.3, np.float32), up, {"hdr_peak": 4}).max() == 0
+    return f"2 stops above white: +{above:.2f}"
+
+
+@check("HDR: the JPEG is the ordinary photo with a gain map any HDR program finds; metadata, sizes, watermark")
+def _():
+    import re
+    import struct
+    import ir_hdr as HD
+    from PIL import Image
+    from unveil import export_opts as EO
+    d = TMP / "hdr"
+    d.mkdir(exist_ok=True)
+    src = d / "IMG_1.png"
+    cv2.imwrite(str(src), scene(601, 401, 3))
+    img = cv2.cvtColor(cv2.imread(str(src)), cv2.COLOR_BGR2RGB).astype(np.float32) / 255
+    gain = np.tile(np.linspace(0, 1.5, 301, dtype=np.float32), (201, 1))
+    a, b = d / "plain.jpg", d / "hdr.jpg"
+    EO.save_photo(a, img, src, None)
+    EO.save_photo(b, img, src, None, hdr=gain)
+    assert not list(d.glob("*.part*")) and np.array_equal(cv2.imread(str(a)), cv2.imread(str(b)))
+
+    def parts(f):
+        """The two pictures, found the two ways programs do, and the second one's numbers."""
+        data = f.read_bytes()
+        xmp = re.search(rb'Item:Semantic="GainMap"[^>]*Item:Length="(\d+)"', data)
+        second = data[-int(xmp[1]):]
+        at = data.index(b"MPF\0") + 4
+        size1, off1 = struct.unpack("<II", data[at + 50 + 4:at + 50 + 12])
+        size2, off2 = struct.unpack("<II", data[at + 50 + 20:at + 50 + 28])
+        assert off1 == 0 and size1 + size2 == len(data) and data[at + off2:] == second and size2 == len(second)
+        assert second[:2] == b"\xff\xd8" and data[size1 - 2:size1] == b"\xff\xd9"
+        most = float(re.search(rb'hdrgm:GainMapMax="([\d.]+)"', second)[1])
+        iso = second.index(HD._ISO) + len(HD._ISO)
+        n = struct.unpack(">HHB14i", second[iso:iso + 61])
+        assert n[:3] == (0, 0, 0x40) and [round(x / y, 4) for x, y in zip(n[3::2], n[4::2])] == \
+            [0, round(most, 4), 0, round(most, 4), 1, round(1 / 64, 4), round(1 / 64, 4)], n
+        assert data[:size1].count(HD._ISO) == 1
+        return cv2.imdecode(np.frombuffer(second, np.uint8), cv2.IMREAD_UNCHANGED).astype(np.float32) / 255 * most
+    back = parts(b)
+    assert back.shape == gain.shape and np.abs(back - gain).max() < 0.05
+    with Image.open(b) as im:
+        assert im.info.get("icc_profile"), "without a profile programs don't show the HDR"
+    # the metadata choices, another colour space; a watermark doesn't glow; a smaller photo
+    o = EO.clean({"space": "p3", "mark": "text", "mark_text": "MMMM", "mark_size": 20, "mark_opacity": 100,
+                  "author": "Me"})
+    EO.save_photo(b, img[:200, :300], src, o, hdr=gain)
+    back = parts(b)
+    assert back.shape == (100, 150) and back[60:95, 90:].min() < 0.1 < back[:40, 90:].min(), "the watermark glows"
+    with Image.open(b) as im:
+        assert b"Display P3" in im.info["icc_profile"] and im.getexif()[0x013B] == "Me"
+    # the photo's own XMP stays; a gain map described by an older one goes
+    own = b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="r"><rdf:Description xmp:Rating="4"/></rdf:RDF></x:xmpmeta>'
+    raw = a.read_bytes()
+    with_own = raw[:2] + HD._segment(0xE1, HD._XMP + own) + raw[2:]
+    once = HD.pack(with_own, gain)
+    assert b'xmp:Rating="4"' in once and once.count(HD._XMP) == 2
+    f = d / "twice.jpg"
+    f.write_bytes(HD.pack(once[:len(once) - int(re.search(rb'Item:Length="(\d+)"', once)[1])], gain))
+    parts(f)
+    assert f.read_bytes().count(b"MPF\0") == 1 and f.read_bytes().count(b"Item:Semantic=\"GainMap\"") == 1
+    # TIFF and PNG don't hold it
+    EO.save_photo(d / "a.tif", img, src, None)
+    EO.save_photo(d / "b.tif", img, src, None, hdr=gain)
+    assert (d / "a.tif").read_bytes() == (d / "b.tif").read_bytes()
+    try:
+        import imagecodecs
+        data = (d / "twice.jpg").read_bytes()
+        got = imagecodecs.ultrahdr_decode(data, dtype="float16")[..., :3].astype(np.float32)
+    except ImportError:
+        return "not compared with Google's decoder (imagecodecs isn't installed)"
+    want = HD.linear(cv2.imread(str(a))[..., ::-1].astype(np.float32) / 255, cv2.resize(gain, (601, 401)))
+    off = np.abs(np.log2((got.sum(2) + 1 / 64) / (want.sum(2) + 1 / 64)))
+    assert np.median(off) < 0.05 and np.percentile(off, 95) < 0.3, (np.median(off), np.percentile(off, 95))
+    return "Google's decoder agrees"
+
+
+@check("HDR: Develop's controls, the preview of what gets brighter, saving, batch, undo, the HDR view (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtGui, QtWidgets
+        from unveil import hdr_view as HV
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import batch as BT, develop_store as DS, edit_copy as EC
+    from unveil.app import MainWindow
+
+    def wait(cond, secs=30):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            if cond():
+                return True
+            time.sleep(0.02)
+        return False
+    d = TMP / "hdrui"
+    d.mkdir(exist_ok=True)
+    f = d / "IMG_0720.png"
+    pic = np.full((600, 900, 3), 60, np.uint8)
+    pic[:300] = 250
+    cv2.imwrite(str(f), pic)
+    ask = QtWidgets.QFileDialog.getSaveFileName
+    w = MainWindow()
+    try:
+        w.resize(1100, 760)
+        w.show()
+        dv, said = w.develop, []
+        dv.status.connect(said.append)
+        w.tabs.setCurrentWidget(dv)
+        dv.load(f)
+        assert wait(lambda: not dv.loading and not dv.provisional and dv.src is not None)
+        dv.show_tool("adjust")
+        assert dv.hdr_btn.isHidden() and not dv.hdr_chk.isChecked()
+        frames = []
+        show = dv.canvas.show_frame
+        dv.canvas.show_frame = lambda img, *a: (frames.append(img), show(img, *a))
+        dv.hdr_chk.click()
+        assert dv.params["hdr"] and not dv.hdr_btn.isHidden()
+        assert wait(lambda: frames), "no preview"
+
+        def rows(q):
+            """The colour of the bright and of the dark half."""
+            return [q.pixelColor(q.width() // 2, q.height() * k // 4).getRgb()[:3] for k in (1, 3)]
+        assert rows(frames[-1]) == [(250,) * 3, (60,) * 3], "HDR changed the ordinary preview"
+        frames.clear()
+        dv.hdr_show_chk.click()
+        assert wait(lambda: frames), "no preview"
+        (r, _g, b), dark = rows(frames[-1])
+        assert r > b + 60 and max(dark) - min(dark) < 3, rows(frames[-1])
+        dv.show_tool("look")
+        assert not dv.hdr_show_chk.isChecked(), "the preview stayed on in another panel"
+        # it goes along with copied settings, and undo takes it back
+        dv._commit_edit()
+        assert "tone" in EC.FIRST and EC.used(dv._snapshot(), "tone")
+        dv.undo()
+        assert not dv.params["hdr"] and not dv.hdr_chk.isChecked() and dv.hdr_btn.isHidden(), "undo"
+        dv.redo()
+        assert dv.params["hdr"] and dv.hdr_chk.isChecked(), "redo"
+        # saved: JPEG with it, TIFF without it and says so; Develop selected makes the same file
+        for name in ("one.jpg", "one.tif"):
+            QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a, n=name, **k: (str(d / n), ""))
+            said.clear()
+            dv.save_dialog()
+            assert wait(lambda: (d / name).is_file() and not dv._saving), (name, said)
+            assert ("Only JPEG" in said[-1]) == (name == "one.tif"), said
+        dv.flush_settings()
+        BT.develop_one(f, DS.get(f), d / "two.jpg")
+        assert b"hdr-gain-map" in (d / "one.jpg").read_bytes(), "saved without it"
+        assert (d / "one.jpg").read_bytes() == (d / "two.jpg").read_bytes(), "Develop selected saves something else"
+        # the view: on this screen without HDR it says so
+        dv.show_tool("adjust")
+        dv.view_hdr()
+        assert wait(lambda: dv.hdr_view is not None and dv.hdr_view.hdr is not None), said
+        v = dv.hdr_view
+        assert not v.hdr and "isn't showing HDR" in v.page.property("note"), (v.hdr, v.page.property("note"))
+        assert v.pictures.img.pixelColor(2, 2).red() == 250
+        # and what it hands to one that has it: light, white as bright as in other programs
+        key = lambda k: QtWidgets.QApplication.sendEvent(v, QtGui.QKeyEvent(QtCore.QEvent.KeyPress, k,
+                                                                            QtCore.Qt.NoModifier))
+        v.start(True, white=2.5)
+        light = v.pictures.img.pixelColor(2, 2).getRgbF()[0] if v.pictures.img.format() != \
+            QtGui.QImage.Format_RGBA16FPx4 else np.frombuffer(v.pictures.img.constBits(), np.float16)[0]
+        key(QtCore.Qt.Key_Space)
+        plain = np.frombuffer(v.pictures.img.constBits(), np.float16)[0]
+        assert abs(plain - 2.5 * ((250 / 255 + 0.055) / 1.055) ** 2.4) < 0.01 and light > plain * 1.3, (light, plain)
+        key(QtCore.Qt.Key_Escape)
+        assert wait(lambda: dv.hdr_view is None)
+    finally:
+        QtWidgets.QFileDialog.getSaveFileName = ask
+        w.develop.close()
+        DS.forget(f)
+        w.close()
+
+    class Screens:                                    # two screens, as Windows describes them
+        NAMES = {7: "\\\\.\\DISPLAY1", 8: "\\\\.\\DISPLAY2"}
+
+        class MonitorFromWindow:
+            def __new__(cls, *_):
+                return 1
+
+        def GetMonitorInfoW(self, _mon, info):
+            info._obj.name[:12] = [ord(c) for c in self.NAMES[8]]
+            return 1
+
+        def GetDisplayConfigBufferSizes(self, _f, a, b):
+            a._obj.value, b._obj.value = 2, 4
+            return 0
+
+        def QueryDisplayConfig(self, _f, _n, paths, *_):
+            for i, (src, target) in enumerate(((7, 70), (8, 80))):
+                paths[i * 18 + 2], paths[i * 18 + 7] = src, target
+            return 0
+
+        def DisplayConfigGetDeviceInfo(self, q):
+            h = q._obj.header
+            if h.type == 1:
+                q._obj.name[:12] = [ord(c) for c in self.NAMES[h.id]]
+            else:
+                q._obj.level = {70: 1000, 80: 3000}[h.id]
+            return 0
+    assert HV.white_level(5, Screens()) == 3.0, "the brightness of the wrong screen"
+    assert HV.white_level(5, object()) == 203 / 80
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

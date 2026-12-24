@@ -348,6 +348,7 @@ class LookPart:
         self.gamut_chk.setChecked(self._soft_gamut())
         self.gamut_chk.blockSignals(False)
         self.sensor_chk.setChecked(bool(self.params.get("mono_raw")))
+        self._show_hdr()
         self._update_range_hint()
         self._update_mix_label()
         self.curve.set_curves(self.params.get("curves"))
