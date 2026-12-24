@@ -1201,6 +1201,62 @@ class PhotoCanvas(QtWidgets.QWidget):
         self.setCursor(Qt.CrossCursor if self.tool is not None else Qt.ArrowCursor)
 
 
+class Toast(QtWidgets.QFrame):
+    """A message over the photo that goes away by itself (click it to close it sooner).
+    kind: "ok", "warn" or "busy" (stays until the next message or hide())."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setCursor(Qt.PointingHandCursor)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(16, 10, 16, 12)
+        lay.setSpacing(2)
+        self.title, self.text = QtWidgets.QLabel(), QtWidgets.QLabel()
+        for lab, look in ((self.title, f"color: {COLORS['fg']}; font-weight: 600; border: none;"),
+                          (self.text, f"color: {COLORS['soft']}; border: none;")):
+            lab.setWordWrap(True)
+            lab.setTextFormat(Qt.PlainText)
+            lab.setStyleSheet(look + " background: transparent;")
+            lab.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            lay.addWidget(lab)
+        self.timer = QtCore.QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.hide)
+        parent.installEventFilter(self)
+        self.hide()
+
+    def say(self, title, text="", kind="ok", secs=8):
+        self.title.setText(title)
+        self.text.setText(text)
+        self.text.setVisible(bool(text))
+        edge = COLORS["warn"] if kind == "warn" else COLORS["gold"]
+        self.setStyleSheet(f"Toast {{ background: {COLORS['panel']}; border: 1px solid {COLORS['line']}; "
+                           f"border-left: 4px solid {edge}; border-radius: 6px; }}")
+        self.timer.stop()
+        if kind != "busy":
+            self.timer.start(int(secs * 1000))
+        self.show()
+        self._place()
+        self.raise_()
+
+    def _place(self):
+        room = self.parentWidget().width()
+        w = max(120, min(420, room - 32))
+        self.setFixedWidth(w)
+        self.setFixedHeight(max(self.layout().heightForWidth(w), 1))
+        self.move((room - w) // 2, 16)
+
+    def eventFilter(self, obj, e):
+        if e.type() == QtCore.QEvent.Resize and self.isVisible():
+            self._place()
+        return False
+
+    def mousePressEvent(self, e):
+        self.hide()
+        e.accept()
+
+
 class Bridge(QtCore.QObject):
     """Carries results from worker threads to the GUI thread."""
     message = QtCore.Signal(str, object)

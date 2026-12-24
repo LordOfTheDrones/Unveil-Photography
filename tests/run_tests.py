@@ -3603,6 +3603,75 @@ def _():
         dv.close()
 
 
+@check("Develop: a message on the photo says when its RAW white balance has changed")
+def _():
+    from PySide6 import QtWidgets
+    from unveil import develop_store as DS
+    from unveil import develop_tab as DV
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    f, f2 = TMP / "toast.NEF", TMP / "toast2.NEF"
+    for x in (f, f2):
+        x.write_bytes(b"x" * 100)
+    fail = []
+
+    def fake(path, mp=None, raw_wb="as-shot", headroom=1.0, soft_gamut=False, **k):
+        if fail:
+            raise ValueError("broken")
+        return (scene(300, 200).astype(np.uint16) * 60), {"path": str(path), "name": Path(path).name, "kind": "raw",
+                                                          "headroom": headroom, "soft_gamut": soft_gamut}
+    real, C.load_photo = C.load_photo, fake
+    dv = DV.DevelopTab(Main())
+
+    def wait():
+        t0 = time.time()
+        while dv.loading and time.time() - t0 < 20:
+            app.processEvents()
+            time.sleep(0.01)
+        assert not dv.loading
+
+    def shown():
+        return dv.toast.title.text() if not dv.toast.isHidden() else None
+    try:
+        dv.show()
+        dv.load(f)
+        wait()
+        assert shown() is None, "opening a photo says nothing"
+        dv.rawwb_box.setCurrentText("Auto (each photo)")
+        dv._raw_wb_changed()
+        assert shown().startswith("Changing") and not dv.toast.timer.isActive()
+        wait()
+        assert shown() == "White balance changed" and "Auto" in dv.toast.text.text() and dv.toast.timer.isActive()
+        for w in (900, 700):
+            dv.resize(w, 600)
+            app.processEvents()
+            assert dv.canvas.rect().contains(dv.toast.geometry()), (w, dv.toast.geometry(), dv.canvas.rect())
+        _drag(dv.toast, 20, (20,))
+        assert shown() is None, "a click closes it"
+        dv._commit_edit()
+        dv.undo()
+        wait()
+        assert shown() == "White balance changed" and "As shot" in dv.toast.text.text(), dv.toast.text.text()
+        dv.load(f2)
+        assert shown() is None
+        wait()
+        assert shown() is None, "nor does the next photo"
+        dv.toggle_filter_pick()
+        assert shown() == "Choose the filter first" and not dv.canvas.picking
+        fail.append(1)
+        dv._raw_wb_changed()
+        wait()
+        assert shown() is None, "it never says changed when developing failed"
+    finally:
+        C.load_photo = real
+        DS.forget(f)
+        DS.forget(f2)
+        dv.close()
+
+
 @check("Develop: strong colours - new photos keep gradients, old edits and NDVI don't; ticking it develops again")
 def _():
     from PySide6 import QtWidgets
