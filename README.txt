@@ -18,6 +18,15 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.19
+  - Albums (Library, under the folders): collect photos from any folder under a name of your
+    own. Select photos and click "Add to album..." (Ctrl+B), use the right-click menu, or drag
+    them onto an album. The photos stay in their folders, and one can be in many albums.
+  - In an open album, search, ratings, Develop selected and the rest work as in a folder.
+    "Remove from album" (Delete) takes photos out of the album only; nothing is deleted.
+  - Photos that can't be found, on a drive that isn't connected for example, stay in the
+    album and come back by themselves. Right-click the album to remove them for good.
+
 New in 1.18.1
   A clean-up version: no new tools, but many problems fixed.
   - Broken files: an empty, cut-off or wrongly named photo or video is refused with the

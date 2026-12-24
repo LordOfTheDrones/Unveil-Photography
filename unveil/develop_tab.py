@@ -673,7 +673,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
 
     def _pick_in_library(self, lib):
         folder = Path(self._cur_path()).parent
-        if folder.is_dir():
+        if folder.is_dir() and not lib.shows_in_album(self._cur_path()):
             lib.open_folder(folder)
         self.main.tabs.setCurrentWidget(lib)
 

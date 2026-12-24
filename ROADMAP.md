@@ -48,7 +48,7 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [x] Saved versions of an edit, and a history list that survives closing the photo (M)
 - [x] Apply an edit to many photos without exporting them, choosing which settings to copy (M)
 - [x] Keywords on one or many photos, and text search in the Library (M)
-- [ ] Albums (M)
+- [x] Albums (M)
 - [ ] Batch rename (M)
 - [ ] Keywords that other programs saved inside a JPEG or in `DSC_0001.xmp`, and keywords in exported files (S-M)
 - [x] Export: colour space, sharpening, watermark and metadata choices (M)
@@ -58,6 +58,7 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 
 Not part of the parity goal. Kept here so they aren't lost; no order or date.
 
+- [ ] Albums: step through the open album in Develop's filmstrip, which shows the photo's folder now, and put an album's photos in your own order
 - [ ] MIDI controller support
 - [ ] Slideshow
 - [ ] Maps

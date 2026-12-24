@@ -5933,6 +5933,249 @@ def _():
     assert not old.exists()
 
 
+@check("albums: names, order, RAW and JPEG as one, renamed photos, a full disk and a damaged file")
+def _():
+    from unveil import albums as AL
+    f = TMP / "albums_logic.json"
+    p = lambda *n: [str(TMP / "alb" / x) for x in n]
+    s = AL.AlbumStore(f)
+    a = s.create("  Winter\n trees ", p("b.jpg", "a.NEF", "a.jpg", "b.jpg"))
+    assert s.name(a) == "Winter trees" and s.photos(a) == p("b.jpg", "a.NEF", "a.jpg")
+    assert s.count(a) == 2 and s.count(a, False) == 3
+    assert AL.pairs(s.photos(a)) == [(Path(p("b.jpg")[0]), None), (Path(p("a.NEF")[0]), Path(p("a.jpg")[0]))]
+    # the same name in two folders is two photos
+    assert len(AL.pairs(p("x/a.NEF", "y/a.jpg"))) == 2
+    b = s.create("alps")
+    assert [n for _i, n in s.all()] == ["alps", "Winter trees"]
+    for bad in ("", " \t", "WINTER trees"):
+        try:
+            s.create(bad)
+            assert False, f"{bad!r} was allowed"
+        except ValueError:
+            pass
+    s.rename(a, "winter Trees")                                   # its own name in other capitals
+    assert s.add(b, p("a.jpg", "c.jpg", "a.jpg")) == p("a.jpg", "c.jpg") and s.add(b, p("c.jpg")) == []
+    assert s.names_of(p("a.jpg")) == ["alps", "winter Trees"] and s.names_of(p("zz.jpg")) == []
+    # photos renamed by Unveil stay in every album, in place, also when names are swapped
+    assert s.renamed({p("a.jpg")[0]: p("c.jpg")[0], p("c.jpg")[0]: p("a.jpg")[0], p("q.jpg")[0]: p("r.jpg")[0]}) == 2
+    assert s.photos(b) == p("c.jpg", "a.jpg") and s.photos(a) == p("b.jpg", "a.NEF", "c.jpg")
+    assert s.renamed({p("c.jpg")[0]: p("a.jpg")[0], p("a.jpg")[0]: p("c.jpg")[0]}) == 2 and s.renamed({}) == 0
+    assert AL.AlbumStore(f).all() == s.all() and AL.AlbumStore(f).photos(a) == s.photos(a) == p("b.jpg", "a.NEF", "a.jpg")
+    # a change that can't be saved changes nothing
+    real, before = AL.write_json, (s.all(), s.photos(a), s.photos(b))
+
+    def full(*_a, **_k):
+        raise OSError(28, "No space left on device")
+    AL.write_json = full
+    try:
+        for change in (lambda: s.create("new"), lambda: s.delete(a), lambda: s.add(a, p("n.jpg")),
+                       lambda: s.remove(a, p("b.jpg")), lambda: s.renamed({p("b.jpg")[0]: p("n.jpg")[0]})):
+            try:
+                change()
+                assert False, "a failed save wasn't reported"
+            except OSError:
+                pass
+    finally:
+        AL.write_json = real
+    assert (s.all(), s.photos(a), s.photos(b)) == before and s.has(a, p("b.jpg")[0]) and not s.has(a, p("n.jpg")[0])
+    s.remove(a, p("a.NEF", "a.jpg"))
+    s.delete(b)
+    assert s.photos(a) == p("b.jpg") and [i for i, _n in AL.AlbumStore(f).all()] == [a]
+    # whatever a damaged file holds
+    f.write_text(json.dumps({"albums": [3, {"id": "x"}, {"id": "x", "name": "again"}, {"id": 5, "name": "n"},
+                                        {"id": "y", "name": "Album", "photos": [1, "", "p.jpg"]}]}))
+    s = AL.AlbumStore(f)
+    assert s.all() == [("x", "Album"), ("y", "Album (2)")] and s.photos("y") == ["p.jpg"]
+    f.write_text("{broken")
+    assert AL.AlbumStore(f).all() == [] and f.with_name(f.name + ".bad").exists()
+
+
+@check("Library: albums from several folders: menu, keys, drag, missing photos, restart (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtGui, QtWidgets
+        from PySide6.QtTest import QTest
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import album_list, albums as AL, library as LB, library_tab as LT
+    from unveil.app import MainWindow
+    Qt = QtCore.Qt
+    d = TMP / "albtab"
+    for sub in ("one", "two"):
+        (d / sub).mkdir(parents=True)
+        for i in range(3):
+            cv2.imwrite(str(d / sub / f"P{i}.jpg"), scene(300, 200, i + 7 * len(sub)))
+    shutil.copy(d / "one" / "P0.jpg", d / "one" / "P0.NEF")          # a RAW and its JPEG
+    before = {p: p.read_bytes() for p in d.rglob("*") if p.is_file()}
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    AL._STORE = None
+    ask, question = QtWidgets.QInputDialog.getText, QtWidgets.QMessageBox.question
+    drag, answers, asked = LT.drag_photos, [], []
+    QtWidgets.QInputDialog.getText = staticmethod(lambda *a, **k: (asked.append(a[2]), answers.pop(0))[1])
+    QtWidgets.QMessageBox.question = staticmethod(lambda *a, **k: (asked.append(a[2]), QtWidgets.QMessageBox.Yes)[1])
+    pairs_were = core.load_state().get("library_pairs", True)
+    w = MainWindow()
+    try:
+        lib, store = w.library, AL.store()
+        w.resize(1400, 900)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        w.activateWindow()
+        lib.pair_chk.setChecked(True)
+        lib.show_box.setCurrentIndex(0)
+        names = lambda: [f"{e['path'].parent.name}/{e['path'].name}" for e in getattr(lib, "entries", [])]
+        rows = lambda: ["{}  ({})".format(*map(lib.albums.tree.topLevelItem(i).text, (0, 1))) for i in range(lib.albums.tree.topLevelItemCount())]
+        said = []
+        lib.status.connect(said.append)
+
+        def select(*which):
+            lib.grid.clearSelection()
+            for i in range(lib.grid.count()):
+                it = lib.grid.item(i)
+                it.setSelected(lib._entry(it)["path"].stem in which)
+        lib.open_folder(d / "one")
+        wait(lambda: names() == ["one/P0.NEF", "one/P1.jpg", "one/P2.jpg"], "read")
+        assert not rows() and lib.albums.note.isVisible() and not lib.unalbum_btn.isEnabled()
+        lib.album_menu()
+        assert "Select the photos" in said[-1]
+        # a new album with the selected photos; a taken or empty name is asked for again
+        select("P0", "P1")
+        answers[:] = [("", True), ("Best", True)]
+        lib.album_menu()
+        lib._menu.actions()[-1].trigger()
+        lib._menu.close()
+        best = store.find("best")
+        assert "Type a name" in asked[-1] and rows() == ["Best  (2)"] and len(store.photos(best)) == 3, (asked, rows())
+        assert "Albums: Best" in lib.info.text()
+        answers[:] = [("BEST", True), ("", False)]
+        QTest.mouseClick(lib.albums.new_btn, Qt.LeftButton)
+        assert "already an album" in asked[-1] and rows() == ["Best  (2)"] and not answers
+        # another folder: by the right-click menu, and by dragging
+        lib.open_folder(d / "two")
+        wait(lambda: names() == ["two/P0.jpg", "two/P1.jpg", "two/P2.jpg"], "second folder")
+        select("P2")
+        lib._grid_menu(lib.grid.visualItemRect(lib.grid.item(2)).center())
+        sub = next(a.menu() for a in lib._menu.actions() if a.text() == "Add to album")
+        sub.actions()[0].trigger()
+        lib._menu.close()
+        assert rows() == ["Best  (3)"] and "Added 1 photo" in said[-1]
+        dragged = []
+        LT.drag_photos = lambda _src, files, n: dragged.append((files, n))
+        vp, at = lib.grid.viewport(), lib.grid.visualItemRect(lib.grid.item(2)).center()
+        QTest.mousePress(vp, Qt.LeftButton, Qt.NoModifier, at)
+        for k in (10, 30, 50):
+            ev = QtGui.QMouseEvent(QtCore.QEvent.MouseMove, QtCore.QPointF(at.x() - k, at.y()),
+                                   QtCore.QPointF(vp.mapToGlobal(at)), Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
+            QtWidgets.QApplication.sendEvent(vp, ev)
+        QTest.mouseRelease(vp, Qt.LeftButton, Qt.NoModifier, at)
+        assert dragged and dragged[0] == ([d / "two" / "P2.jpg"], 1), dragged
+        t = lib.albums.tree
+
+        def drop(files, on):
+            data = QtCore.QMimeData()
+            data.setData(album_list.PHOTOS, json.dumps([str(f) for f in files]).encode())
+            t.dropEvent(QtGui.QDropEvent(QtCore.QPointF(on), Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier))
+        drop([d / "two" / "P0.jpg", d / "two" / "P2.jpg"], t.visualItemRect(t.topLevelItem(0)).center())
+        assert rows() == ["Best  (4)"] and "Added 1 photo" in said[-1], (rows(), said[-1])
+        drop([d / "two" / "P1.jpg"], QtCore.QPoint(5, t.viewport().height() - 2))          # beside the albums
+        assert rows() == ["Best  (4)"]
+        # open it: photos of both folders, in the order they were added
+        QTest.mouseClick(t.viewport(), Qt.LeftButton, Qt.NoModifier, t.visualItemRect(t.topLevelItem(0)).center())
+        inside = ["one/P0.NEF", "one/P1.jpg", "two/P2.jpg", "two/P0.jpg"]
+        wait(lambda: names() == inside, "album opened")
+        assert lib.folder is None and lib.tree.current_path() is None and lib.entries[0]["twin"].name == "P0.jpg"
+        assert lib.unalbum_btn.isEnabled() and not lib.sub_chk.isEnabled()
+        lib.search.setText("p0")
+        lib.refresh()
+        assert lib.grid.count() == 2
+        lib.search.clear()
+        lib.refresh()
+        # ratings reach the photos, and a RAW and its JPEG count as two when shown apart
+        select("P1")
+        lib.rate(3)
+        assert LB.read_sidecar(d / "one" / "P1.jpg")[0] == 3
+        lib.pair_chk.setChecked(False)
+        wait(lambda: len(names()) == 5, "shown apart")
+        assert rows() == ["Best  (5)"]
+        lib.pair_chk.setChecked(True)
+        wait(lambda: names() == inside, "together again")
+        # Develop's "more photos" stays in an album that holds the open photo
+        assert lib.shows_in_album(d / "two" / "P2.jpg") and not lib.shows_in_album(d / "two" / "P1.jpg")
+        # Delete takes the photo out of the album, not off the disk
+        select("P2")
+        w.activateWindow()                                       # (the menus took the keyboard)
+        lib.grid.setFocus()
+        app.processEvents()
+        QTest.keyClick(lib.grid, Qt.Key_Delete)
+        wait(lambda: names() == ["one/P0.NEF", "one/P1.jpg", "two/P0.jpg"], "removed")
+        assert rows() == ["Best  (3)"] and (d / "two" / "P2.jpg").is_file()
+        # renamed by Unveil: still there. Gone from the disk: said, kept, and removed when asked to
+        (d / "one" / "P1.jpg").rename(d / "one" / "Fir.jpg")
+        (d / "two" / "P0.jpg").rename(d / "two" / "away.jpg")
+        store.renamed({d / "one" / "P1.jpg": d / "one" / "Fir.jpg"})
+        lib._refresh_now()
+        wait(lambda: names() == ["one/P0.NEF", "one/Fir.jpg"], "renamed")
+        assert "1 can't be found" in lib.count_lbl.text() and rows() == ["Best  (3)"], lib.count_lbl.text()
+        lib.albums._menu(t.visualItemRect(t.topLevelItem(0)).center())
+        next(a for a in lib.albums.menu.actions() if "can't be found" in a.text()).trigger()
+        lib.albums.menu.close()
+        wait(lambda: rows() == ["Best  (2)"] and "can't be found" not in lib.count_lbl.text()
+             and "Reading" not in lib.count_lbl.text(), "forgotten")
+        answers[:] = [("Trees", True)]
+        lib.rename_album(best)
+        assert rows() == ["Trees  (2)"]
+        # a full disk is reported and nothing pretends to be saved
+        real = AL.write_json
+
+        def full(*_a, **_k):
+            raise OSError(28, "No space left on device")
+        AL.write_json = full
+        try:
+            lib.add_to_album(best, [d / "two" / "P1.jpg"])
+        finally:
+            AL.write_json = real
+        assert "Couldn't save the albums: the disk is full" in said[-1] and rows() == ["Trees  (2)"], said[-1]
+        # it opens again after a restart
+        AL._STORE = None
+        w2 = MainWindow()
+        try:
+            wait(lambda: [e["path"].name for e in getattr(w2.library, "entries", [])] == ["P0.NEF", "Fir.jpg"], "restart")
+            assert w2.library.album == best
+        finally:
+            w2.server.close()
+            w2.close()
+            w2.deleteLater()
+        AL._STORE = store
+        # deleting an album leaves the photos alone
+        w.activateWindow()
+        t.setFocus()
+        app.processEvents()
+        t.setCurrentItem(t.topLevelItem(0))
+        QTest.keyClick(t, Qt.Key_Delete)
+        assert not rows() and lib.album is None and not lib.entries and lib.albums.note.isVisible()
+        lib.open_folder(d / "one")
+        wait(lambda: len(names()) == 3, "back to a folder")
+        assert lib.sub_chk.isEnabled() and not lib.unalbum_btn.isEnabled()
+        now = sorted(p.read_bytes() for p in d.rglob("*") if p.is_file() and p.suffix != ".xmp")
+        assert now == sorted(before.values()), "a photo was changed"
+    finally:
+        QtWidgets.QInputDialog.getText, QtWidgets.QMessageBox.question = ask, question
+        LT.drag_photos = drag
+        core.save_state({"library_pairs": pairs_were, "library_album": ""})
+        AL._STORE = None
+        w.server.close()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
 @check("Library: new exports show at once; a locked folder, a removed folder and a late search are handled (needs Qt)")
 def _():
     try:
