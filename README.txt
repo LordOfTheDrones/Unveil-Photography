@@ -60,6 +60,11 @@ New in 1.19
     with a colour profile (.icc) for your paper.
   - Choose "PDF file" as the printer to save the pages as a PDF.
   - Printing goes on in the background; Stop printing is at the bottom of the window.
+  - Slideshow (Library, Ctrl+L): the selected photos one after the other on the whole screen,
+    with your edits. With one photo or none selected it shows every photo in the list from
+    there on, except rejected ones. Move the mouse for the controls: the time for each
+    photo, fade, shuffle, repeat and names. Space pauses, Left / Right go back and
+    on, Esc closes. The screen stays on while it plays.
 
 New in 1.18.1
   A clean-up version: no new tools, but many problems fixed.
@@ -390,7 +395,7 @@ Your settings and data
 
 Tabs (hover over a tab for a reminder)
   Library   browse folders; cleaned / blurry / edited status; filter tags, ratings,
-            labels, keywords; search; import from a memory card; Clean selected; Develop selected
+            labels, keywords; search; slideshow; import from a memory card; Clean selected; Develop selected
   Clean     remove hot pixels into the output folder (photos and videos); queue; watch
   Review    blur check, missed focus, soft burst frames; Keep/Delete; train per camera
   Develop   colour a photo or video; highlight roll-off + tone equalizer; lens

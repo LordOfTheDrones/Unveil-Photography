@@ -7569,6 +7569,192 @@ def _():
         w.close()
 
 
+@check("slideshow: the order - shuffle, repeat, going back, photos that can't be opened, damaged settings")
+def _():
+    import random
+    from unveil import slides as SL
+    s = SL.Slides(4, 2, repeat=False)
+    assert (s.now, s.place()) == (2, 3) and s.step(1) == 3 and s.peek(1) is None and s.step(1) is None and s.now == 3
+    assert s.restart() == 0 and s.step(-1) is None
+    s.repeat = True
+    assert [s.step(-1) for _ in range(5)] == [3, 2, 1, 0, 3] and s.place() == 4
+    assert [s.step(1) for _ in range(5)] == [0, 1, 2, 3, 0]
+    for seed in range(40):
+        s = SL.Slides(5, 3, True, True, random.Random(seed))
+        seen = [s.now] + [s.step(1) for _ in range(14)]
+        assert seen[0] == 3 and all(sorted(seen[i:i + 5]) == [0, 1, 2, 3, 4] for i in (0, 5, 10)), seen
+        assert all(a != b for a, b in zip(seen, seen[1:])), seen
+        assert [s.step(-1) for _ in range(14)] == seen[-2::-1], "going back shows what was shown"
+        assert s.step(-1) != 3
+        now = s.now
+        s.set_shuffle(False)
+        assert s.now == now and s.peek(1) == (now + 1) % 5
+        s.repeat = False                          # ends with this round, however many there were
+        assert [s.step(1) for _ in range(5 - now)][-1] is None and s.now == 4
+    s = SL.Slides(4, 0)
+    s.bad = {1, 2}
+    assert s.peek(1) == 3 and s.step(1) == 3 and s.step(1) == 0
+    s.bad = {1, 2, 3}
+    assert s.peek(1) is None and s.peek(-1) is None
+    s.bad = {0, 1, 2, 3}
+    assert s.step(1) is None
+    assert SL.Slides(1).peek(1) is None
+    for bad in (None, [], "x", {"seconds": "5", "fade": 1, "shuffle": None}, {"seconds": 0}, {"seconds": True}):
+        assert SL.options(bad) == SL.DEFAULTS, bad
+    assert SL.options({"seconds": 10, "names": True, "old": 1}) == dict(SL.DEFAULTS, seconds=10, names=True)
+
+
+@check("slideshow: the window - plays, pauses, waits for slow photos, passes over broken ones, and the Library (needs Qt)")
+def _():
+    try:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtCore, QtTest, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 is not installed in this Python")
+    import threading
+    from unveil import awake, ir_thumbs as IT, slides as SL, slideshow as SS
+    from unveil.app import MainWindow
+    from unveil.widgets import photo_hub
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    K, key = QtCore.Qt, QtTest.QTest.keyClick
+    grey = {"a": 40, "b": 90, "c": 140, "d": 190}
+    slow, fulls, asked = threading.Event(), [], []
+    slow.set()
+
+    def sized(p, others=(), long_side=0):
+        if p == "b":
+            slow.wait(15)
+        if p not in grey:
+            raise ValueError("broken")
+        return np.full((200, 300, 3), grey[p], np.uint8), (300, 200)
+
+    def full_picture(p, others=()):
+        fulls.append(p)
+        return np.full((400, 600, 3), grey[p] + 5, np.uint8)
+    old = IT.sized, IT.full_picture, IT.recipe, awake.keep, core.load_state().get("slideshow")
+    IT.sized, IT.full_picture, awake.keep = sized, full_picture, asked.append
+    IT.recipe = lambda p, others=(): (p, {}) if p == "d" else None      # only d has an edit
+    v = w = None
+
+    def until(what):
+        t0 = time.time()
+        while not what() and time.time() - t0 < 15:
+            app.processEvents()
+            time.sleep(0.005)
+        assert what()
+
+    def middle():
+        return v.grab().toImage().pixelColor(v.width() // 2, 200).red()
+
+    def show(names, start=0, **opts):
+        core.save_state({"slideshow": dict(SL.DEFAULTS, **opts)})
+        s = SS.Slideshow([{"path": n, "rating": 0} for n in names], start)
+        s.resize(1100, 760)
+        s.show()
+        return s
+    try:
+        # by hand: a slow photo is waited for with the last one still on screen
+        slow.clear()
+        v = show("ab?d", fade=False, seconds=60)
+        until(lambda: v.shown == 0)
+        assert abs(middle() - 40) < 3 and v.timer.isActive() and asked == [True]
+        key(v, K.Key_Right)
+        assert v.slides.now == 1 and v.shown == 0 and v.message and not v.timer.isActive() and abs(middle() - 40) < 3
+        slow.set()
+        until(lambda: v.shown == 1 and not v.message)
+        assert abs(middle() - 90) < 3 and v.timer.isActive()
+        key(v, K.Key_Right)                              # the broken one is passed over
+        until(lambda: v.shown == 3)
+        until(lambda: v.pics[3][1])                      # and the edited one gets its finished picture
+        assert abs(middle() - 195) < 3 and set(fulls) == {"d"} and v.slides.bad == {2}
+        photo_hub().looksChanged.emit(["d"])             # edited meanwhile
+        until(lambda: len(fulls) == 2 and v.pics[3][1])
+        key(v, K.Key_Left)
+        until(lambda: v.shown == 1)
+        # pause, and the controls: gone while it plays, there while it is paused
+        assert v.bar.geometry().bottom() == v.height() - 1 and v.bar.isVisible()
+        v._hide_bar()
+        assert v.bar.isHidden() and v.cursor().shape() == K.BlankCursor
+        key(v, K.Key_Space)
+        assert not v.playing and not v.timer.isActive() and v.bar.isVisible() and v.play_btn.text() == "Play"
+        v._hide_bar()
+        assert v.bar.isVisible() and asked == [True, False]
+        key(v, K.Key_Space)
+        assert v.playing and v.timer.isActive() and asked[-1] is True
+        key(v, K.Key_N)
+        assert core.load_state()["slideshow"]["names"] is True and v.checks["names"].isChecked()
+        assert v.timer.interval() > 50000
+        v.secs.setCurrentIndex(0)
+        v.secs.activated.emit(0)
+        assert v.timer.interval() == 2000 and core.load_state()["slideshow"]["seconds"] == 2
+        got = []
+        v.ended.connect(got.append)
+        key(v, K.Key_Escape)
+        assert v.closed and got[0]["path"] == "b" and asked[-1] is False
+        # by itself, with fades, to the end; Play starts again
+        v = show("ac", fade=True, repeat=False, seconds=2)
+        v.opts["seconds"] = 0.05
+        until(lambda: v.anim.state() == v.anim.State.Running and 0.3 < v.anim.currentValue() < 0.8)
+        t = v.anim.currentValue()
+        assert abs(middle() - (40 * (1 - t) + 140 * t)) < 4, "the pictures add up while fading"
+        until(lambda: v.finished)
+        assert v.shown == 1 and v.old is None and "The end" in v.where.text() and not v.playing
+        key(v, K.Key_Space)
+        until(lambda: v.shown == 0)
+        assert v.playing
+        v.close()
+        v = show("??")
+        until(lambda: "None of these" in v.message)
+        assert not v.playing
+        key(v, K.Key_Right)
+        v.close()
+        v = None
+        # from the Library: the selection, or everything but rejected photos from the selected one on
+        w = MainWindow()
+        lib, opened = w.library, []
+        w.show()
+
+        class Fake(QtCore.QObject):
+            ended = QtCore.Signal(object)
+        fake = Fake()
+        real, SS.open_slideshow = SS.open_slideshow, lambda tab, es, start=0: (
+            opened.append(("".join(e["path"].stem for e in es), start)), fake)[1]
+        try:
+            lib.slideshow()
+            assert not opened and "no photos" in w.status_text()
+            lib.entries = [{"path": TMP / f"{n}.jpg", "twin": None, "rec": None, "status": None, "outputs": [], "edited": [],
+                            "rating": -1 if n == "b" else 0, "labels": [], "keywords": [], "tag": "", "dev": False}
+                           for n in "abcd"]
+            lib.show_box.setCurrentIndex(0)
+            lib.refresh()
+            item = lambda n: lib.items[str(TMP / f"{n}.jpg")]
+            lib.slideshow()
+            item("c").setSelected(True)
+            lib.slideshow()
+            fake.ended.emit(lib.entries[3])
+            assert [e["path"].stem for e in lib._selected()] == ["d"]
+            item("b").setSelected(True)
+            lib.slideshow()
+            lib.grid.clearSelection()
+            lib.show_box.setCurrentText("Rejected")
+            lib.refresh()
+            lib.slideshow()
+            assert opened == [("acd", 0), ("acd", 1), ("bd", 0), ("b", 0)], opened
+        finally:
+            SS.open_slideshow = real
+    finally:
+        slow.set()
+        IT.sized, IT.full_picture, IT.recipe, awake.keep = old[:4]
+        core.save_state({"slideshow": old[4]})
+        if v is not None:
+            v.close()
+        if w is not None:
+            w.develop.flush_settings()
+            w.server.close()
+            w.deleteLater()
+        app.processEvents()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]
