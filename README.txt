@@ -18,6 +18,22 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.8
+  - New Develop layout: a strip of tools at the right edge (Look, Adjust, Crop,
+    Retouch, Masks, Export), each with its own short panel.
+  - Looks are shown as small pictures of your own photo. Hold the mouse on one to
+    try it on the photo; click to use it. There is a search box.
+  - Before / after (Y): drag the divider across the photo. Double-click centres it.
+  - Undo and redo for the whole edit (Ctrl+Z, Ctrl+Shift+Z), per open photo.
+  - Filmstrip: the other photos in the folder below the photo; Left / Right steps.
+  - Export can save a smaller copy (choose the long edge).
+  - Each group of settings shows when it was changed and has its own Reset.
+    Click a slider's number to type a value; double-click a slider to reset it.
+  - Keys in Develop: L E C S M tools, Ctrl+E export, J clipping, F fit, 1 = 100%,
+    W pick neutral, Ctrl+Shift+C / V copy and paste settings.
+  - Library, Clean, Review, Combine and Settings have the same look. In the Library
+    the star buttons and Tag selected are no longer cut off.
+
 New in 1.7.5
   - Strong infrared colours keep their gradients: colours too saturated for a normal
     photo used to be cut off while a RAW file was developed, which could turn a sky into

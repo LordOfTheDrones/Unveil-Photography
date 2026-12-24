@@ -85,13 +85,13 @@ class Splash(QtWidgets.QWidget):
         self.setFixedSize(480, 230)
         self.setObjectName("splash")
         self.setStyleSheet(
-            "#splash { background: #1f2124; border: 1px solid #3a3d42; border-radius: 10px; }"
+            "#splash { background: #1e1f22; border: 1px solid #34363b; border-radius: 10px; }"
             "QLabel { color: #d8dadf; background: transparent; }"
             "#title { font-size: 22pt; font-weight: 600; color: #f0f1f3; }"
             "#sub { color: #8b9099; }"
             "#what { color: #b9bcc3; }"
-            "QProgressBar { background: #2b2e33; border: none; border-radius: 4px; height: 8px; }"
-            "QProgressBar::chunk { background: #c9a227; border-radius: 4px; }")
+            "QProgressBar { background: #323339; border: none; border-radius: 4px; height: 8px; }"
+            "QProgressBar::chunk { background: #d4ac35; border-radius: 4px; }")
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 22)
         top = QtWidgets.QHBoxLayout()

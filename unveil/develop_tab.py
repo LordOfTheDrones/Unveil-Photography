@@ -29,8 +29,10 @@ from . import develop_tools as DTL
 from . import dustmap as DM
 from . import lenses as LN
 from .core import C, F, H, R
-from .widgets import (Section, SliderRow, Bridge, PhotoCanvas, accent, button, hbox, hint,
-                      np_to_qimage, scroll_panel, COLORS)
+from . import batch as BT
+from .develop_panels import Filmstrip, LookBrowser, ToolStrip
+from .widgets import (Section, SliderRow, FillSlider, Bridge, ElideLabel, PhotoCanvas, WrapBar, accent, button, even, flat,
+                      hbox, hint, np_to_qimage, scroll_panel, title, tool_button, COLORS)
 
 Qt = QtCore.Qt
 
@@ -39,6 +41,7 @@ SWAPS = [("Red <> Blue", C.SWAP_RB), ("Red <> Green", [[0, 100, 0], [100, 0, 0],
          ("R>G>B>R", [[0, 100, 0], [0, 0, 100], [100, 0, 0]]),
          ("R>B>G>R", [[0, 0, 100], [100, 0, 0], [0, 100, 0]]),
          ("No swap", [[100, 0, 0], [0, 100, 0], [0, 0, 100]])]
+PANEL_MIN = 300                  # the settings on the right are at least this wide
 SAVE_FORMATS = {"TIFF (16-bit)": ".tif", "JPEG": ".jpg", "PNG (16-bit)": ".png",
                 "Layers for GIMP / Krita (.ora)": ".ora"}
 RETOUCH = ("spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local")   # this photo's own
@@ -71,6 +74,19 @@ ADJ_SLIDERS = [("Exposure", "exposure", -3, 3, "{:+.2f} EV", 0.01), ("Contrast",
                ("Clarity", "clarity", -100, 100, "{:+.0f}", None), ("Dehaze", "dehaze", -100, 100, "{:+.0f}", None),
                ("Sharpness", "sharpness", 0, 150, "{:.0f}", None)]
 ANALYSIS_SIZE = 900
+TOOLS = [("look", "Look", "L", "Infrared looks and Photoshop actions"),
+         ("adjust", "Adjust", "E", "White balance, channel swap, tone, colour, effects and detail"),
+         ("crop", "Crop", "C", "Crop, straighten and lens correction"),
+         ("retouch", "Retouch", "S", "Remove spots, sensor dust and infrared hotspots"),
+         ("masks", "Masks", "M", "Adjust only part of the photo"),
+         ("export", "Export", "Ctrl+E", "Save the photo, or give its edit to others")]
+TITLES = {"look": "Look", "adjust": "Adjust", "crop": "Crop", "retouch": "Retouch", "masks": "Masks",
+          "export": "Export"}
+TRACKS = {"temp": ("#3f78d8", "#6a6c72", "#dcb838"), "tint": ("#3fa050", "#6a6c72", "#c04cb8"),
+          "shadow_tone": ("#3f78d8", "#6a6c72", "#dcb838"), "highlight_tone": ("#3f78d8", "#6a6c72", "#dcb838")}
+UNDO_STEPS = 100
+LOOK_THUMB = 260                                 # long side of the look thumbnails, pixels
+PREPARED = ("spots", "spots_ref", "angle", "crop", "persp_v", "persp_h") + CAMERA[:-1]   # settings _reprep applies
 
 
 def analysis_of(img):
@@ -81,8 +97,8 @@ def analysis_of(img):
 
 
 def _tip(row, text):
-    for wdg in row.widgets():
-        wdg.setToolTip(text)
+    for wdg in row.widgets()[:2]:
+        wdg.setToolTip(text + "\n\nDouble-click to reset.")
     return row
 RAW_ENGINES = {"Unveil (fast)": "unveil", "Darktable": "darktable"}
 DT_BASE_EV = 1.0          # Darktable's plain render is ~1 stop darker than Unveil's (measured on D90 NEFs)
@@ -187,6 +203,14 @@ class DevelopTab(QtWidgets.QWidget):
         self._saving = None              # file being written by Save as / Send to GIMP
         self._remember_error = None      # a photo whose edit couldn't be remembered
         self.sliders = {}
+        self.tool = "look"               # which panel is shown
+        self._undo, self._redo = [], []  # snapshots of this photo's edit
+        self._committed = None           # the edit as of the last undo step
+        self._trying = None              # (look name, params, steps) while the mouse is on a look
+        self._try_name = ""
+        self._looks_key, self._looks_token = None, 0
+        self._film_wanted = None         # photo asked for while another was loading
+        self._before_cache = (None, None)
         self.bridge = Bridge()
         self.bridge.message.connect(self._on_message)
         self.req = None
@@ -205,6 +229,18 @@ class DevelopTab(QtWidgets.QWidget):
         self.prep_timer.setSingleShot(True)
         self.prep_timer.setInterval(250)
         self.prep_timer.timeout.connect(self._reprep)
+        self.undo_timer = QtCore.QTimer(self)
+        self.undo_timer.setSingleShot(True)
+        self.undo_timer.setInterval(350)
+        self.undo_timer.timeout.connect(self._undo_due)
+        self.looks_timer = QtCore.QTimer(self)
+        self.looks_timer.setSingleShot(True)
+        self.looks_timer.setInterval(400)
+        self.looks_timer.timeout.connect(self._render_looks)
+        self.try_timer = QtCore.QTimer(self)
+        self.try_timer.setSingleShot(True)
+        self.try_timer.setInterval(180)
+        self.try_timer.timeout.connect(self._try_look)
         self.spot_tool = DTL.SpotTool(self)
         self.crop_tool = DTL.CropTool(self)
         self.mask_tool = DTL.MaskTool(self)
@@ -216,52 +252,39 @@ class DevelopTab(QtWidgets.QWidget):
 
     # ================================================================ layout
     def _build(self):
+        """Photo, its info row and the filmstrip on the left; one panel per tool on the
+        right, and the strip of tools at the right edge."""
         lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setContentsMargins(0, 0, 0, 0)
         split = QtWidgets.QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
         self.splitter = split
         lay.addWidget(split, 1)
+
+        # --- for the window's top bar (app.py puts it there)
+        self.undo_btn = tool_button("undo", "Undo (Ctrl+Z)", self.undo)
+        self.redo_btn = tool_button("redo", "Redo (Ctrl+Shift+Z)", self.redo)
+        self.export_btn = accent(button("Export", lambda: self.show_tool("export"), "Save this photo (Ctrl+E)"))
+        self.header = hbox(self.undo_btn, self.redo_btn, self.export_btn)
+        self.header.layout().setContentsMargins(0, 0, 12, 0)
+        for b in (self.undo_btn, self.redo_btn, self.export_btn):
+            b.setFocusPolicy(Qt.TabFocus)           # a click leaves the keys with the photo
 
         # --- left: the photo
         left = QtWidgets.QWidget()
         ll = QtWidgets.QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
-        bar = QtWidgets.QHBoxLayout()
-        bar.addWidget(button("Open photo...", self.open_dialog))
-        self.info_lbl = hint("", wrap=False)
-        # long names mustn't push the controls panel narrower: the text is cut instead (full text as tooltip)
-        self.info_lbl.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
-        self.info_lbl.setMinimumWidth(60)
-        bar.addWidget(self.info_lbl, 1)
-        self.orig_chk = QtWidgets.QCheckBox("Show original")
-        self.orig_chk.setToolTip("Hold to compare: the photo before any colouring (also: hold the \\ key)")
-        self.orig_chk.toggled.connect(lambda _: self.request(True))
-        bar.addWidget(self.orig_chk)
-        self.split_chk = QtWidgets.QCheckBox("Before/after")
-        self.split_chk.setToolTip("Split view: left half before the look, right half with it")
-        self.split_chk.toggled.connect(lambda _: self.request(True))
-        bar.addWidget(self.split_chk)
-        self.clip_chk = QtWidgets.QCheckBox("Clipping")
-        self.clip_chk.setToolTip("Show where the photo's channels are clipped (before colouring): clipped "
-                                 "channels in their own colour, all three white, pure black dark blue")
-        self.clip_chk.toggled.connect(lambda _: self.request(True))
-        bar.addWidget(self.clip_chk)
-        bar.addWidget(button("Fit", lambda: self.canvas.fit()))
-        bar.addWidget(button("100%", lambda: self.canvas.set_zoom(1.0)))
-        self.zoom_lbl = hint("", wrap=False)
-        self.zoom_lbl.setMinimumWidth(150)
-        bar.addWidget(self.zoom_lbl)
-        ll.addLayout(bar)
+        ll.setSpacing(0)
         self.canvas = PhotoCanvas()
+        self.canvas.fit_margin = 16
         self.canvas.viewChanged.connect(lambda quick: self.request(not quick))
         self.canvas.picked.connect(self._picked)
         ll.addWidget(self.canvas, 1)
         # --- videos: which frame is shown (the look is applied to every frame when saving)
-        self.vid_row = QtWidgets.QWidget()
-        vl = QtWidgets.QHBoxLayout(self.vid_row)
-        vl.setContentsMargins(0, 2, 0, 0)
+        self.vid_row = vl = WrapBar((16, 4, 16, 4))
         vl.addWidget(QtWidgets.QLabel("Frame"))
-        self.vid_slider = QtWidgets.QSlider(Qt.Horizontal)
+        self.vid_slider = FillSlider()
+        self.vid_slider.setAccessibleName("Frame")
         self.vid_slider.setToolTip("Which moment of the video to look at while you adjust the look. "
                                    "Saving gives every frame the same look.")
         self.vid_slider.valueChanged.connect(self._vid_slider_moved)
@@ -279,6 +302,36 @@ class DevelopTab(QtWidgets.QWidget):
         self._trims = {}                 # video path -> [first frame, last frame] kept when saving
         self.vid_row.setVisible(False)
         ll.addWidget(self.vid_row)
+
+        bar = WrapBar((16, 4, 16, 10))
+        bar.addWidget(button("Open...", self.open_dialog, "Open a photo or video"))
+        self.info_lbl = ElideLabel()
+        bar.addWidget(self.info_lbl, 1)
+
+        def toggle(text, tip):
+            b = QtWidgets.QPushButton(text)
+            b.setCheckable(True)
+            b.setToolTip(tip)
+            b.toggled.connect(lambda _: self.request(True))
+            bar.addWidget(b)
+            return b
+        self.orig_chk = toggle("Original", "The photo before any colouring (or hold the \\ key)")
+        self.split_chk = toggle("Before / after", "Compare before and after with a divider you can drag (Y). "
+                                "Double-click it to centre it; Shift+Left / Right moves it.")
+        self.clip_chk = toggle("Clipping", "Show where the photo's channels are clipped before colouring (J): clipped "
+                               "channels in their own colour, all three white, pure black dark blue")
+        bar.addWidget(button("Fit", lambda: self.canvas.fit(), "The whole photo (F, or double-click the photo)"))
+        bar.addWidget(button("100%", lambda: self.canvas.set_zoom(1.0),
+                             "Every pixel (1, or double-click the photo). Ctrl+wheel zooms, drag to pan."))
+        self.zoom_lbl = hint("", wrap=False)
+        self.zoom_lbl.setMinimumWidth(44)
+        self.zoom_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        bar.addWidget(self.zoom_lbl)
+        ll.addWidget(bar)
+        self.film = Filmstrip()
+        self.film.picked.connect(self._open_from_film)
+        ll.addWidget(self.film)
+
         self.vid_timer = QtCore.QTimer(self)
         self.vid_timer.setSingleShot(True)
         self.vid_timer.setInterval(250)
@@ -287,88 +340,357 @@ class DevelopTab(QtWidgets.QWidget):
         self._video_stop = None
         split.addWidget(left)
 
-        # --- right: the controls
-        area, self.panel = scroll_panel(380)
-        split.addWidget(area)
+        # --- right: scope, the panel of the tool in use, copy / paste, and the tools
+        right = QtWidgets.QWidget()
+        rl = QtWidgets.QHBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(0)
+        side = QtWidgets.QWidget()
+        side.setObjectName("panel")
+        side.setAttribute(Qt.WA_StyledBackground, True)
+        side.setMinimumWidth(PANEL_MIN)
+        sl = QtWidgets.QVBoxLayout(side)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(0)
+        self.hist = DTL.Histogram(mode=core.load_state().get("scope_mode", "waveform"))
+        self.hist.toggled.connect(lambda _: self.request(True))
+        self.hist.modeChanged.connect(lambda m: core.save_state({"scope_mode": m}))
+        top = QtWidgets.QVBoxLayout()
+        top.setContentsMargins(16, 12, 16, 4)
+        top.addWidget(self.hist)
+        sl.addLayout(top)
+        self.tool_title = title("Look")
+        row = QtWidgets.QHBoxLayout()
+        row.setContentsMargins(16, 4, 12, 4)
+        row.addWidget(self.tool_title, 1)
+        row.addWidget(button("Reset photo", self.reset_all, "Sliders back to neutral (Ctrl+Z brings them back). "
+                             "Spots, crop and masks stay; a loaded Photoshop action stays, with its steps off."))
+        sl.addLayout(row)
+        self.stack = QtWidgets.QStackedWidget()
+        self.pages, self.page_areas = {}, {}
+        for key, *_ in TOOLS:
+            area, self.pages[key] = scroll_panel(PANEL_MIN)
+            self.page_areas[key] = area
+            self.stack.addWidget(area)
+        self.panel = self.pages["adjust"]
+        sl.addWidget(self.stack, 1)
+        foot = QtWidgets.QWidget()
+        foot.setObjectName("strip")
+        foot.setAttribute(Qt.WA_StyledBackground, True)
+        fl = QtWidgets.QVBoxLayout(foot)
+        fl.setContentsMargins(16, 8, 16, 10)
+        fl.setSpacing(6)
+        self.remember_lbl = hint("")
+        fl.addWidget(self.remember_lbl)
+        self.paste_btn = button("Paste settings", self.paste_settings,
+                                "Give this photo the copied edit (Ctrl+Shift+V)")
+        self.paste_btn.setEnabled(False)
+        fl.addWidget(even(2, button("Copy settings", self.copy_settings,
+                                    "Copy this photo's whole edit: look, sliders and RAW settings (Ctrl+Shift+C)"),
+                          self.paste_btn))
+        sl.addWidget(foot)
+        rl.addWidget(side, 1)
+        self.strip = ToolStrip(TOOLS)
+        self.strip.picked.connect(self.show_tool)
+        rl.addWidget(self.strip)
+        split.addWidget(right)
         split.setStretchFactor(0, 1)
         split.setStretchFactor(1, 0)
         st = core.load_state()
-        split.setSizes(st.get("develop_split", [900, 400]))
+        split.setSizes(st.get("develop_split", [900, 412]))
         split.splitterMoved.connect(lambda *_: core.save_state({"develop_split": split.sizes()}))
         self._build_controls()
+        for lay_ in self.pages.values():
+            lay_.addStretch(1)
+        # as narrow as it goes without cutting anything off (letters are wider on some computers)
+        need = max(a.widget().minimumSizeHint().width() + a.verticalScrollBar().sizeHint().width()
+                   for a in self.page_areas.values())
+        for w in (side, *self.page_areas.values()):
+            w.setMinimumWidth(max(PANEL_MIN, need))
+        t = st.get("develop_tool", "look")
+        self.show_tool(t if t in TITLES else "look", start=False)
+        self._undo_buttons()
 
-    def _section(self, title, open_=True):
-        s = Section(title, key=f"develop:{title}", open_=open_)
-        self.panel.addWidget(s)
+    def show_tool(self, key, start=True):
+        """Show a tool's panel. start: also get the photo ready for it (the crop box, clicking
+        spots away); whatever the last tool was doing on the photo ends."""
+        if key != self.tool or start:
+            self._stop_tools(keep=key)
+        self.tool = key
+        self.strip.set_current(key)
+        self.tool_title.setText(TITLES[key])
+        self.stack.setCurrentWidget(self.page_areas[key])
+        if start:
+            core.save_state({"develop_tool": key})
+            if key == "crop" and not self.crop_mode:
+                self.toggle_crop(True)
+            elif key == "retouch":
+                self.toggle_spot_tool(True)
+            self.canvas.setFocus()
+        if key == "look":
+            self.looks_timer.start()
+        if start and key in ("crop", "retouch") and self.src is not None and self.is_video():
+            self.status.emit(f"{TITLES[key]} works on photos, not on videos.")
+
+    def _stop_tools(self, keep=""):
+        self._look_hovered("")
+        if self.canvas.picking:
+            self.canvas.stop_pick()
+            self.pick_btn.setText("Pick neutral")
+        if self.crop_mode and keep != "crop":
+            self.toggle_crop(False)
+        if keep != "retouch":
+            self.toggle_spot_tool(False)
+        if keep != "masks" and self.canvas.tool in (self.mask_tool, self.brush_tool):
+            self._brush_btn_off()
+            self.mask_tool.adding = None
+            self.canvas.set_tool(None)
+
+    def _section(self, title, page, open_=True, keys=(), collapsible=True):
+        """keys: the settings in it, for its Changed mark and Reset button."""
+        s = Section(title, key=f"develop:{title}", open_=open_, collapsible=collapsible)
+        self.pages[page].addWidget(s)
         self.sections.append(s)
+        if keys:
+            self.section_keys[s] = keys
+            s.on_reset(lambda *_: self._reset_keys(keys))
         return s
 
     def _slider(self, where, label, key, lo, hi, fmt="{:+.0f}", default=0.0, step=None):
-        row = SliderRow(where, label, lo, hi, _get(self.params, key), fmt, default, step)
+        row = SliderRow(where, label, lo, hi, _get(self.params, key), fmt, default, step, colors=TRACKS.get(key))
         row.moved.connect(lambda v, k=key: self._slider_moved(k, v, quick=True))
         row.done.connect(lambda v, k=key: self._slider_moved(k, v, quick=False))
         self.sliders[key] = row
         return row
 
     def _build_controls(self):
-        self.sections = []
-        self.hist = DTL.Histogram(mode=core.load_state().get("scope_mode", "waveform"))
-        self.hist.toggled.connect(lambda _: self.request(True))
-        self.hist.modeChanged.connect(lambda m: core.save_state({"scope_mode": m}))
-        self.panel.addWidget(self.hist)
-        self.panel.addWidget(hbox(hint("Sections:", wrap=False), button("Open all", lambda: self._all(True)),
-                                  button("Close all", lambda: self._all(False)), None))
+        self.sections, self.section_keys = [], {}
+        for build in (self._build_look, self._build_adjust, self._build_crop, self._build_retouch,
+                      self._build_masks, self._build_export):
+            build()
+        # a long look or lens name must not make the panel wider than its column (the right
+        # edge was cut off): lists size to a few letters and show the full name when opened
+        for page in self.pages.values():
+            for cb in page.parentWidget().findChildren(QtWidgets.QComboBox):
+                cb.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+                cb.setMinimumContentsLength(8)
+                cb.setSizePolicy(QtWidgets.QSizePolicy.Expanding, cb.sizePolicy().verticalPolicy())
+        self.sync_controls()
 
-        # --- look
-        s = self._section("Look")
-        self.preset_box = QtWidgets.QComboBox()
-        self.preset_box.setMaxVisibleItems(25)
-        self.preset_box.activated.connect(lambda i: self.apply_preset(self.preset_box.itemText(i)))
-        s.row(self.preset_box)
-        s.row(button("Save look...", self.save_look), button("Delete look", self.delete_look), None,
-              button("Reset all", self.reset_all, "Sliders back to neutral. Loaded Photoshop actions stay "
-                                                  "but their steps are switched off."))
-        s.row(button("Copy settings", self.copy_settings, "Copy this photo's whole edit (look, sliders, RAW settings)"),
-              button("Paste settings", self.paste_settings, "Give this photo the copied edit"), None)
-        self.remember_lbl = hint("")
-        s.row(self.remember_lbl)
-        self.about_lbl = hint("")
-        s.row(self.about_lbl)
+    # ---- Look
+    def _build_look(self):
+        page = self.pages["look"]
+        s = self._section("Filter and look", "look", collapsible=False)
+        self.filter_box = QtWidgets.QComboBox()
+        for k, v in LB.FILTERS.items():
+            self.filter_box.addItem(v[0], k)
+        self.filter_box.setMaxVisibleItems(20)
+        self.filter_box.setToolTip("The filter this photo was taken with (the same tag as in the Library). "
+                                   "Its looks are listed first.")
+        self.filter_box.activated.connect(self._filter_picked)
+        s.row(self.filter_box, label="Filter")
         self.filter_lbl = hint("")                    # what the photo's filter tag gives
         self.filter_lbl.setVisible(False)
         s.row(self.filter_lbl)
         self.light_lbl = QtWidgets.QLabel("")         # little infrared in the light (LEDs?)
         self.light_lbl.setWordWrap(True)
-        self.light_lbl.setStyleSheet(f"color: {COLORS.get('warn', '#e0923a')};")
+        self.light_lbl.setStyleSheet(f"color: {COLORS['warn']};")
         self.light_lbl.setVisible(False)
         s.row(self.light_lbl)
-        self._fill_presets()
+        self.del_look_btn = button("Delete look", self.delete_look, "Delete the saved look that is in use")
+        s.row(even(2, button("Save as my look...", self.save_look, "Keep these settings as a look of your own"),
+                   button("Photoshop action...", self._show_actions, "Colour the photo with a Photoshop action (.atn)")))
 
-        # --- Photoshop action
-        s = self._section("Photoshop action (.atn)", open_=False)
-        s.row(button("Load action file...", self.load_atn_dialog), button("Remove", self.clear_action), None)
+        # which look is in use (its name, as the edits and the looks refer to it); the browser shows it
+        self.preset_box = QtWidgets.QComboBox(self)
+        self.preset_box.hide()
+        self.looks = LookBrowser()
+        self.looks.picked.connect(self.apply_preset)
+        self.looks.hovered.connect(self._look_hovered)
+        self.preset_box.currentIndexChanged.connect(lambda _: self._show_look())
+        page.addWidget(self.looks)
+
+        s = self._section("About this look", "look", open_=False)
+        self.about_lbl = hint("")
+        s.row(self.about_lbl)
+        s.row(self.del_look_btn, None)
+
+        s = self._section("Photoshop action (.atn)", "look", open_=False)
+        self.sec_action = s
+        s.row(even(2, button("Load action file...", self.load_atn_dialog),
+                   button("Remove", self.clear_action, "Take the action off this photo")))
         self.atn_box = QtWidgets.QComboBox()
         self.atn_box.setEnabled(False)
         self.atn_box.activated.connect(lambda i: self.choose_action(self.atn_box.itemText(i)))
         s.row(self.atn_box)
         self.steps_list = QtWidgets.QListWidget()
-        self.steps_list.setMaximumHeight(110)
+        self.steps_list.setMaximumHeight(130)
         self.steps_list.itemChanged.connect(self._step_toggled)
         s.row(self.steps_list)
-        s.row(hint("Runs after white balance and before the sliders below. Untick a step to turn it off. "
+        s.row(hint("Runs after white balance and before the sliders. Untick a step to turn it off. "
                    "Layer, blur and selection steps are skipped."))
+        self._fill_presets()
 
-        # --- white balance / exposure
-        s = self._section("White balance and exposure")
-        self.pick_btn = button("Pick neutral (click the photo)", self.toggle_pick)
-        s.row(self.pick_btn, button("As shot", self.reset_wb), None)
+    def _show_actions(self):
+        """Open the Photoshop action controls, below the looks."""
+        self.sec_action.set_open(True)
+        area = self.page_areas["look"]
+        QtCore.QTimer.singleShot(0, lambda: area.ensureWidgetVisible(self.sec_action, 0, 0))
+        if not self.atn_actions:
+            self.load_atn_dialog()
+
+    # ---- Adjust
+    def _build_adjust(self):
+        s = self._section("White balance and exposure", "adjust", keys=("wb", "temp", "tint", "exposure"))
+        self.pick_btn = button("Pick neutral", self.toggle_pick,
+                               "Click something neutral on the photo (W). For colour infrared, pick foliage or a "
+                               "grey card before swapping channels.")
+        s.row(even(2, self.pick_btn, button("As shot", self.reset_wb, "No white balance change")))
         self.rawwb_box = QtWidgets.QComboBox()
         self.rawwb_box.addItems(list(core.RAW_WB_CHOICES))
         cur = core.load_settings().get("raw_wb", "As shot (camera)")
         if cur in core.RAW_WB_CHOICES:
             self.rawwb_box.setCurrentText(cur)
         self.rawwb_box.activated.connect(lambda _: self._raw_wb_changed())
+        self.rawwb_box.setToolTip("White balance RAW files are developed with, before anything else")
         s.row(self.rawwb_box, label="RAW files")
+        wide = "Beyond 100 the slider gets stronger quickly, for infrared filters far from daylight."
+        _tip(self._slider(s, "Temperature", "temp", -200, 200), wide)
+        _tip(self._slider(s, "Tint", "tint", -200, 200), wide)
+        self._slider(s, "Exposure", "exposure", -3, 3, "{:+.2f} EV", 0.0)
+
+        s = self._section("Channel swap / mixer", "adjust", keys=("mixer", "const", "swap_amount", "mono", "gray"))
+        self.swap_btns = []
+        for txt, m in SWAPS:
+            b = button(txt.replace("<>", "\u2194").replace(">", "\u203a"),
+                       lambda _=False, m=m, t=txt: self.set_mixer(m, t))
+            b.setCheckable(True)
+            b.setStyleSheet("QPushButton { padding: 6px 2px; font-size: 9pt; }")
+            self.swap_btns.append((b, m))
+        s.row(even(3, *[b for b, _ in self.swap_btns]))
+        self.mix_lbl = hint("")
+        s.row(self.mix_lbl)
+        self._slider(s, "Swap amount", "swap_amount", 0, 100, "{:.0f}%", 100.0)
+        self.adv_chk = QtWidgets.QCheckBox("Show all mixer sliders")
+        s.row(self.adv_chk)
+        self.adv = QtWidgets.QWidget()
+        ag = QtWidgets.QGridLayout(self.adv)
+        ag.setContentsMargins(0, 0, 0, 0)
+        ag.setColumnStretch(1, 1)
+        for oi, out in enumerate(("Red", "Green", "Blue")):
+            lab = QtWidgets.QLabel(f"{out} output")
+            lab.setProperty("strong", True)
+            ag.addWidget(lab, ag.rowCount(), 0, 1, 3)
+            for si, srcn in enumerate(("red", "green", "blue")):
+                self._slider(ag, f"from {srcn}", f"mixer.{oi}.{si}", -200, 200, "{:+.0f}%",
+                             100.0 if oi == si else 0.0)
+        self.mono_chk = QtWidgets.QCheckBox("Monochrome (uses the grey mix below)")
+        self.mono_chk.toggled.connect(self._flags_changed)
+        ag.addWidget(self.mono_chk, ag.rowCount(), 0, 1, 3)
+        for si, srcn in enumerate(("red", "green", "blue")):
+            self._slider(ag, f"grey from {srcn}", f"gray.{si}", -200, 200, "{:+.0f}%", [40, 40, 20][si])
+        s.row(self.adv)
+        self.adv.setVisible(False)
+        self.adv_chk.toggled.connect(self.adv.setVisible)
+
+        s = self._section("Tone", "adjust", keys=("auto_levels", "auto_color", "black", "white", "gamma", "brightness",
+                                                  "contrast"))
+        self.auto_chk = QtWidgets.QCheckBox("Auto levels")
+        self.auto_chk.setToolTip("Stretch each channel between its darkest and brightest values")
+        self.autocolor_chk = QtWidgets.QCheckBox("Neutral midtones")
+        self.autocolor_chk.setToolTip("Also balance the midtones, as Photoshop's Auto Color does - "
+                                      "removes casts left after a channel swap")
+        for c in (self.auto_chk, self.autocolor_chk):
+            c.toggled.connect(self._flags_changed)
+        s.row(self.auto_chk, self.autocolor_chk, None)
+        self._slider(s, "Black point", "black", 0, 120, "{:.0f}", 0.0)
+        self._slider(s, "White point", "white", 135, 255, "{:.0f}", 255.0)
+        self._slider(s, "Midtones", "gamma", 0.3, 3.0, "{:.2f}", 1.0)
+        self._slider(s, "Brightness", "brightness", -100, 100)
+        self._slider(s, "Contrast", "contrast", -100, 100)
+
+        s = self._section("Highlights and tone equalizer", "adjust", open_=False,
+                          keys=("tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth",
+                                "teq_detail"))
+        self.tone_box = QtWidgets.QComboBox()
+        self.tone_box.addItems(list(TONE_CURVES))
+        self.tone_box.setToolTip("How the brightest parts are shown. Clip: as before (pure white past white). "
+                                 "Sigmoid: darktable-style smooth roll-off - mid-grey and its contrast stay, "
+                                 "highlights keep detail and colour. Soft: unchanged up to 80%, then a gentle "
+                                 "shoulder. RAW photos keep 2 stops above white for this.")
+        self.tone_box.activated.connect(self._tone_changed)
+        s.row(self.tone_box, label="Tone curve")
+        _tip(self._slider(s, "Curve contrast", "tm_contrast", 0.5, 2.0, "{:.2f}", 1.0, step=0.01),
+             "Contrast around mid-grey (1 = as the photo is)")
+        _tip(self._slider(s, "Curve white point", "tm_white_ev", -2.0, 1.0, "{:+.1f} EV", 0.0, step=0.1),
+             "0: the brightest value the photo holds becomes white (RAW: 2 stops above the old white, "
+             "JPEG/TIFF: white itself). Lower: brighter, more contrast at the top; higher: softer highlights")
+        _tip(self._slider(s, "Preserve hue", "tm_preserve", 0, 100, "{:.0f}%", 100.0),
+             "100%: colours keep their hue as they brighten. 0%: bright colours drift to white like film")
+        lab = QtWidgets.QLabel("Tone equalizer")
+        lab.setProperty("strong", True)
+        lab.setToolTip("Brighten (+) or darken (-) each brightness zone; an edge-aware mask keeps local contrast "
+                       "(like darktable's)")
+        s.row(lab)
+        import ir_tone as T
+        for zi, (zname, zev) in enumerate(T.TEQ_ZONES):
+            _tip(self._slider(s, zname, f"teq.{zi}", -2, 2, "{:+.2f} EV", 0.0, step=0.05),
+                 f"Areas around {zev:+.1f} EV from white")
+        _tip(self._slider(s, "Mask smoothing", "teq_smooth", 0, 100, "{:.0f}", 50.0),
+             "Larger: whole areas change together; smaller: finer, more local")
+        _tip(self._slider(s, "Edge detail", "teq_detail", 0, 100, "{:.0f}", 50.0),
+             "How strictly the mask follows edges (higher = fewer halos)")
+
+        s = self._section("Color", "adjust", keys=("hue", "saturation", "lightness", "vibrance", "ranges"))
+        self._slider(s, "Hue", "hue", -180, 180, "{:+.0f}°")
+        self._slider(s, "Saturation", "saturation", -100, 100)
+        self._slider(s, "Lightness", "lightness", -100, 100)
+        self._slider(s, "Vibrance", "vibrance", -100, 100)
+        self.range_box = QtWidgets.QComboBox()
+        self.range_box.addItems(C.RANGES)
+        self.range_box.setCurrentText("Yellows")
+        self.range_box.currentTextChanged.connect(self._range_changed)
+        s.row(self.range_box, label="Colour range")
+        self.range_rows = {}
+        for n in C.RANGES:
+            rows = [self._slider(s, f"{n} hue", f"ranges.{n}.hue", -180, 180, "{:+.0f}°"),
+                    self._slider(s, f"{n} saturation", f"ranges.{n}.sat", -100, 100),
+                    self._slider(s, f"{n} lightness", f"ranges.{n}.light", -100, 100)]
+            self.range_rows[n] = rows
+        self.range_hint = hint("")
+        s.row(self.range_hint)
+        self._range_changed("Yellows")
+
+        s = self._section("Effects", "adjust", keys=("shadow_tone", "highlight_tone", "glow", "glow_radius"))
+        self._slider(s, "Shadows blue/yellow", "shadow_tone", -100, 100)
+        self._slider(s, "Highlights blue/yellow", "highlight_tone", -100, 100)
+        self._slider(s, "IR film glow", "glow", 0, 100, "{:.0f}%", 0.0)
+        self._slider(s, "Glow size", "glow_radius", 0.1, 3.0, "{:.1f}%", 0.6, step=0.1)
+
+        s = self._section("Detail", "adjust", open_=False,
+                          keys=("nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture",
+                                "dehaze"))
+        _tip(self._slider(s, "Noise: brightness", "nr_lum", 0, 100, "{:.0f}", 0.0),
+             "Smooths grain in brightness, keeping edges. Judge it at 100% zoom.")
+        _tip(self._slider(s, "Noise: colour", "nr_color", 0, 100, "{:.0f}", 0.0),
+             "Removes coloured speckles (common at high ISO)")
+        _tip(self._slider(s, "Sharpen", "sharpen", 0, 150, "{:.0f}", 0.0),
+             "Crisper fine detail (brightness only, so no colour fringes). Judge it at 100% zoom.")
+        _tip(self._slider(s, "Sharpen radius", "sharpen_radius", 0.5, 3.0, "{:.1f} px", 1.0, step=0.1),
+             "Size of the detail sharpened, in pixels of the full-size photo")
+        _tip(self._slider(s, "Sharpen edges only", "sharpen_mask", 0, 100, "{:.0f}", 0.0),
+             "Keep sharpening to edges, leaving smooth sky and skin alone")
+        _tip(self._slider(s, "Clarity", "clarity", -100, 100),
+             "Mid-size local contrast - foliage and clouds pop (negative: dreamy softness)")
+        _tip(self._slider(s, "Texture", "texture", -100, 100),
+             "Fine detail only, e.g. bark and leaves (negative: smoother)")
+        _tip(self._slider(s, "Dehaze", "dehaze", -100, 100),
+             "Removes haze and adds depth (negative adds haze)")
+        s.row(hint("Judge noise and sharpening at 100% zoom (key 1)."))
+        self.noise_lbl = hint("")
+        s.row(self.noise_lbl)
+
+        s = self._section("RAW development", "adjust", open_=False)
         self.engine_box = QtWidgets.QComboBox()
         self.engine_box.addItems(list(RAW_ENGINES))
         st = core.load_settings()
@@ -376,9 +698,11 @@ class DevelopTab(QtWidgets.QWidget):
         if eng in RAW_ENGINES:
             self.engine_box.setCurrentText(eng)
         self.engine_box.activated.connect(lambda _: self._engine_changed())
-        self.engine_box.setToolTip("Darktable: exposure at the raw stage and highlight recovery (slower; set "
-                                   "Darktable's location in Settings)")
-        s.row(self.engine_box, label="Develop RAW with")
+        self.engine_box.setToolTip("Darktable develops a hot-pixel-cleaned copy of the RAW: exposure at the raw "
+                                   "stage, and clipped highlights rebuilt (slower; set Darktable's location in "
+                                   "Settings). The preview follows the sliders at once; Darktable's own render "
+                                   "follows about a second after you stop.")
+        s.row(self.engine_box, label="Develop with")
         self.hl_box = QtWidgets.QComboBox()
         self.hl_box.addItems(list(DT.HIGHLIGHT_MODES))
         hl = next((k for k in DT.HIGHLIGHT_MODES if k.split(" (")[0] == str(st.get("dt_highlights", "")).split(" (")[0]),
@@ -386,6 +710,8 @@ class DevelopTab(QtWidgets.QWidget):
         if hl:
             self.hl_box.setCurrentText(hl)
         self.hl_box.activated.connect(lambda _: self._engine_changed())
+        self.hl_box.setToolTip("How Darktable rebuilds clipped highlights. Inpaint opposed suits most skies, "
+                               "Segmentation large blown areas.")
         s.row(self.hl_box, label="Highlights")
         self.hl_box.setEnabled(RAW_ENGINES.get(self.engine_box.currentText()) == "darktable")
         self.dt_timer = QtCore.QTimer(self)
@@ -399,46 +725,48 @@ class DevelopTab(QtWidgets.QWidget):
                                   "Off for edits made before Unveil 1.7.5, so they look the same, and for NDVI.")
         self.gamut_chk.clicked.connect(self._gamut_changed)
         s.row(self.gamut_chk)
-        wide = "Beyond 100 the slider gets stronger quickly, for infrared filters far from daylight."
-        _tip(self._slider(s, "Temperature", "temp", -200, 200), wide)
-        _tip(self._slider(s, "Tint", "tint", -200, 200), wide)
-        self._slider(s, "Exposure", "exposure", -3, 3, "{:+.2f} EV", 0.0)
-        s.row(hint("For colour infrared, pick foliage or a grey card before swapping channels."))
 
-        # --- highlights and tone equalizer
-        s = self._section("Highlights and tone equalizer", open_=False)
-        self.tone_box = QtWidgets.QComboBox()
-        self.tone_box.addItems(list(TONE_CURVES))
-        self.tone_box.setToolTip("How the brightest parts are shown. Clip: as before (pure white past white). "
-                                 "Sigmoid: darktable-style smooth roll-off - mid-grey and its contrast stay, "
-                                 "highlights keep detail and colour. Soft: unchanged up to 80%, then a gentle "
-                                 "shoulder. RAW photos keep 2 stops above white for this.")
-        self.tone_box.activated.connect(self._tone_changed)
-        s.row(self.tone_box, None, label="Tone curve")
-        _tip(self._slider(s, "  contrast", "tm_contrast", 0.5, 2.0, "{:.2f}", 1.0, step=0.01),
-             "Contrast around mid-grey (1 = as the photo is)")
-        _tip(self._slider(s, "  white point", "tm_white_ev", -2.0, 1.0, "{:+.1f} EV", 0.0, step=0.1),
-             "0: the brightest value the photo holds becomes white (RAW: 2 stops above the old white, "
-             "JPEG/TIFF: white itself). Lower: brighter, more contrast at the top; higher: softer highlights")
-        _tip(self._slider(s, "  preserve hue", "tm_preserve", 0, 100, "{:.0f}%", 100.0),
-             "100%: colours keep their hue as they brighten. 0%: bright colours drift to white like film")
-        s.row(hint("Tone equalizer - brighten (+) or darken (-) each brightness zone; an edge-aware mask "
-                   "keeps local contrast (like darktable's)."))
-        import ir_tone as T
-        for zi, (zname, zev) in enumerate(T.TEQ_ZONES):
-            _tip(self._slider(s, f"  {zname}", f"teq.{zi}", -2, 2, "{:+.2f} EV", 0.0, step=0.05),
-                 f"Areas around {zev:+.1f} EV from white")
-        _tip(self._slider(s, "  mask smoothing", "teq_smooth", 0, 100, "{:.0f}", 50.0),
-             "Larger: whole areas change together; smaller: finer, more local")
-        _tip(self._slider(s, "  edge detail", "teq_detail", 0, 100, "{:.0f}", 50.0),
-             "How strictly the mask follows edges (higher = fewer halos)")
+        w = hbox(flat(button("Open all", lambda: self._all(True))),
+                 flat(button("Close all", lambda: self._all(False))), None)
+        w.layout().setContentsMargins(0, 8, 0, 0)
+        self.pages["adjust"].addWidget(w)
 
-        # --- lens
-        s = self._section("Lens correction", open_=False)
+    # ---- Crop
+    def _build_crop(self):
+        s = self._section("Crop and straighten", "crop", collapsible=False)
+        self.sec_crop = s
+        self.crop_btn = button("Crop on the photo", self.toggle_crop,
+                               "Shows the whole photo with a crop box: drag its corners or edges, or drag "
+                               "inside it to move it. Done (or Esc) shows the result.")
+        self.crop_btn.setCheckable(True)
+        s.row(even(2, self.crop_btn, button("Done", lambda: self.toggle_crop(False), "Show the result (Esc)")))
+        self.aspect_box = QtWidgets.QComboBox()
+        self.aspect_box.addItems(list(ASPECTS))
+        self.aspect_box.setToolTip("Shape of the crop. Original: the photo's own shape. Free: any shape.")
+        self.aspect_box.activated.connect(self._aspect_changed)
+        s.row(self.aspect_box, label="Shape")
+        _tip(self._slider(s, "Straighten", "angle", -45, 45, "{:+.2f}°", 0.0, step=0.05),
+             "Turn the photo (+ = clockwise). The crop shrinks so no empty corners show.")
+        _tip(self._slider(s, "Vertical tilt", "persp_v", -30, 30, "{:+.1f}°", 0.0, step=0.1),
+             "Keystone: make converging verticals (buildings, trees shot upwards) parallel")
+        _tip(self._slider(s, "Horizontal tilt", "persp_h", -30, 30, "{:+.1f}°", 0.0, step=0.1),
+             "Correct a wall photographed from the side")
+        s.row(even(2, button("Auto straighten", self.auto_straighten,
+                             "Level the horizon or make buildings upright, from the photo's long straight lines"),
+                   button("Auto upright", lambda: self.auto_upright("vertical"),
+                          "Make upright lines upright (tilt + turn), from the photo's long straight lines"),
+                   button("Upright + level", lambda: self.auto_upright("full"),
+                          "Also make level lines level (both tilts + turn)"),
+                   button("Reset crop", self.reset_crop, "No crop, no turning, no tilt")))
+        self.crop_lbl = hint("")
+        s.row(self.crop_lbl)
+
+        s = self._section("Lens correction", "crop", open_=False, keys=("lens_on", "lens_name", "lens_dist", "lens_tca",
+                                                                        "lens_vig"))
         self.sec_lens = s
-        self.lens_chk = QtWidgets.QCheckBox("Correct the lens (lensfun profile)")
-        self.lens_chk.setToolTip("Distortion, colour fringing and vignetting from the lens database darktable "
-                                 "uses (found automatically when darktable is installed)")
+        self.lens_chk = QtWidgets.QCheckBox("Correct the lens")
+        self.lens_chk.setToolTip("Distortion, colour fringing and vignetting from lensfun, the lens database "
+                                 "darktable uses (found automatically when darktable is installed)")
         self.lens_chk.toggled.connect(self._lens_changed)
         s.row(self.lens_chk)
         self.lens_box = QtWidgets.QComboBox()
@@ -448,29 +776,19 @@ class DevelopTab(QtWidgets.QWidget):
         self.lens_box.activated.connect(self._lens_changed)
         s.row(self.lens_box, label="Lens")
         self.lens_dist_chk = QtWidgets.QCheckBox("Distortion")
+        self.lens_vig_chk = QtWidgets.QCheckBox("Vignetting")
         self.lens_tca_chk = QtWidgets.QCheckBox("Colour fringing")
         self.lens_tca_chk.setToolTip("Measured in visible light - in infrared it is usually different, so off "
                                      "by default")
-        self.lens_vig_chk = QtWidgets.QCheckBox("Vignetting")
-        for c in (self.lens_dist_chk, self.lens_tca_chk, self.lens_vig_chk):
+        for c in (self.lens_dist_chk, self.lens_vig_chk, self.lens_tca_chk):
             c.toggled.connect(self._lens_changed)
-        s.row(self.lens_dist_chk, self.lens_tca_chk, self.lens_vig_chk, None)
-        self.flat_box = QtWidgets.QComboBox()
-        self.flat_box.setToolTip("A flat field from your own shots of an evenly lit target (same lens, filter, "
-                                 "focal length and aperture) removes IR hotspots and vignetting together; it "
-                                 "replaces the profile's vignetting")
-        self.flat_box.activated.connect(self._flat_changed)
-        s.row(self.flat_box, label="Flat field")
-        _tip(self._slider(s, "  strength", "flat_strength", 0, 100, "{:.0f}%", 100.0), "How much of the flat field to apply")
-        s.row(button("Make flat field...", self.make_flat,
-                     "Pick photos of an evenly lit plain target (white wall, overcast sky through a white cloth) "
-                     "shot with the same lens, filter, focal length and aperture"),
-              button("Delete", self.delete_flat, "Forget the chosen flat field"), None)
+        s.row(even(2, self.lens_dist_chk, self.lens_vig_chk, self.lens_tca_chk))
         self.lens_lbl = hint("")
         s.row(self.lens_lbl)
 
-        # --- spots and dust
-        s = self._section("Spots and dust", open_=False)
+    # ---- Retouch
+    def _build_retouch(self):
+        s = self._section("Spots", "retouch", collapsible=False)
         self.sec_spots = s
         self.spot_btn = button("Remove spots (click on the photo)", self.toggle_spot_tool)
         self.spot_btn.setCheckable(True)
@@ -484,21 +802,25 @@ class DevelopTab(QtWidgets.QWidget):
                                  "(most spots). Clone: copies exactly. Dust shadow: only lifts the "
                                  "darkening, keeping the detail underneath (sensor dust in sky or water).")
         self.kind_box.activated.connect(self._spot_kind_changed)
-        s.row(self.kind_box, None, label="Type")
-        self.size_row = _tip(SliderRow(s, "Size", 2, 300, core.load_state().get("spot_size", 20), "{:.0f} px", 20.0),
+        s.row(self.kind_box, label="Type")
+        self.size_row = _tip(SliderRow(s, "Size", 2, 300, core.load_state().get("spot_size", 20), "{:.0f} px"),
                              "Radius of new spots, in pixels of the full-size photo ([ and ] while removing)")
+        self.size_row.default = 20.0
         self.size_row.moved.connect(lambda v: self.canvas.update())
         self.size_row.done.connect(self._size_done)
-        s.row(button("Undo last", self.undo_spot, "Remove the last spot (Ctrl+Z)"),
-              button("Clear spots", self.clear_spots, "Remove all of this photo's spots"), None)
+        s.row(even(2, button("Undo last spot", self.undo_spot, "Take back the last change to the spots"),
+                   button("Clear spots", self.clear_spots, "Remove all of this photo's spots")))
         self.spots_lbl = hint("")
         s.row(self.spots_lbl)
         self.vis_chk = QtWidgets.QCheckBox("Find spots (show dust and specks)")
         self.vis_chk.setToolTip("Shows the photo as strong black-and-white local contrast, so faint dust "
-                                "and specks stand out - like Lightroom's Visualize Spots")
+                                "and specks stand out")
         self.vis_chk.toggled.connect(lambda _: self.request(True))
         s.row(self.vis_chk)
-        self.dust_chk = QtWidgets.QCheckBox("Remove sensor dust automatically (dust map)")
+
+        s = self._section("Sensor dust", "retouch", keys=("auto_dust",))
+        self.sec_dust = s
+        self.dust_chk = QtWidgets.QCheckBox("Remove sensor dust automatically")
         self.dust_chk.setToolTip("Lift the shadows of the dust spots the dust map lists for this camera, "
                                  "in this photo and (Batch Develop) every photo you develop with these settings")
         self.dust_chk.toggled.connect(self._auto_dust_toggled)
@@ -509,135 +831,82 @@ class DevelopTab(QtWidgets.QWidget):
         s.row(self.dustshow_chk)
         self.dustmap_lbl = hint("")
         s.row(self.dustmap_lbl)
-        s.row(button("Make dust map...", self.make_dust_map,
-                     "Pick photos from this camera with plain sky or a white wall, shot at f/11 or smaller "
-                     "(more and more different photos = better). Unveil finds the dust that is in the same "
-                     "place in all of them."),
-              button("Delete map", self.delete_dust_map, "Forget the dust map for this camera and size"), None)
+        s.row(even(2, button("Make dust map...", self.make_dust_map,
+                             "Pick photos from this camera with plain sky or a white wall, shot at f/11 or smaller "
+                             "(more and more different photos = better). Unveil finds the dust that is in the same "
+                             "place in all of them."),
+                   button("Delete map", self.delete_dust_map, "Forget the dust map for this camera and size")))
 
-        # --- crop and straighten
-        s = self._section("Crop and straighten", open_=False)
-        self.sec_crop = s
-        self.crop_btn = button("Crop (drag the box on the photo)", self.toggle_crop)
-        self.crop_btn.setCheckable(True)
-        self.crop_btn.setToolTip("Shows the whole photo with a crop box: drag its corners or edges, or drag "
-                                 "inside it to move it. Click again (or Done) to see the result.")
-        s.row(self.crop_btn)
-        self.aspect_box = QtWidgets.QComboBox()
-        self.aspect_box.addItems(list(ASPECTS))
-        self.aspect_box.setToolTip("Shape of the crop. Original: the photo's own shape. Free: any shape.")
-        self.aspect_box.activated.connect(self._aspect_changed)
-        s.row(self.aspect_box, None, label="Shape")
-        _tip(self._slider(s, "Straighten", "angle", -45, 45, "{:+.2f}°", 0.0, step=0.05),
-             "Turn the photo (+ = clockwise). The crop shrinks so no empty corners show.")
-        _tip(self._slider(s, "Vertical tilt", "persp_v", -30, 30, "{:+.1f}°", 0.0, step=0.1),
-             "Keystone: make converging verticals (buildings, trees shot upwards) parallel")
-        _tip(self._slider(s, "Horizontal tilt", "persp_h", -30, 30, "{:+.1f}°", 0.0, step=0.1),
-             "Correct a wall photographed from the side")
-        s.row(button("Auto upright", lambda: self.auto_upright("vertical"),
-                     "Make upright lines upright (tilt + turn), from the photo's long straight lines"),
-              button("Auto upright + level", lambda: self.auto_upright("full"),
-                     "Also make level lines level (both tilts + turn)"), None)
-        s.row(button("Auto straighten", self.auto_straighten, "Level the horizon or make buildings upright, "
-                                                              "from the photo's long straight lines"),
-              button("Reset crop", self.reset_crop, "No crop, no turning, no tilt"),
-              button("Done", lambda: self.toggle_crop(False)), None)
-        self.crop_lbl = hint("")
-        s.row(self.crop_lbl)
+        s = self._section("Infrared hotspot (flat field)", "retouch", keys=("flat", "flat_strength"))
+        self.sec_flat = s
+        self.flat_box = QtWidgets.QComboBox()
+        self.flat_box.setToolTip("A flat field from your own shots of an evenly lit target (same lens, filter, "
+                                 "focal length and aperture) removes IR hotspots and vignetting together; it "
+                                 "replaces the profile's vignetting")
+        self.flat_box.activated.connect(self._flat_changed)
+        s.row(self.flat_box, label="Flat field")
+        _tip(self._slider(s, "Strength", "flat_strength", 0, 100, "{:.0f}%", 100.0), "How much of the flat field to apply")
+        s.row(even(2, button("Make flat field...", self.make_flat,
+                             "Pick photos of an evenly lit plain target (white wall, overcast sky through a white "
+                             "cloth) shot with the same lens, filter, focal length and aperture"),
+                   button("Delete", self.delete_flat, "Forget the chosen flat field")))
 
-        # --- channel mixer
-        s = self._section("Channel swap / mixer")
-        grid = QtWidgets.QWidget()
-        g = QtWidgets.QGridLayout(grid)
-        g.setContentsMargins(0, 0, 0, 0)
-        for i, (txt, m) in enumerate(SWAPS):
-            g.addWidget(button(txt, lambda _=False, m=m, t=txt: self.set_mixer(m, t)), i // 3, i % 3)
-        s.row(grid)
-        self.mix_lbl = hint("")
-        s.row(self.mix_lbl)
-        self._slider(s, "Swap amount", "swap_amount", 0, 100, "{:.0f}%", 100.0)
-        self.adv_chk = QtWidgets.QCheckBox("Show all mixer sliders")
-        s.row(self.adv_chk)
-        self.adv = QtWidgets.QWidget()
-        ag = QtWidgets.QGridLayout(self.adv)
-        ag.setContentsMargins(0, 0, 0, 0)
-        ag.setColumnStretch(1, 1)
-        for oi, out in enumerate(("Red", "Green", "Blue")):
-            ag.addWidget(hint(f"{out} output", wrap=False), ag.rowCount(), 0, 1, 3)
-            for si, srcn in enumerate(("red", "green", "blue")):
-                self._slider(ag, f"  from {srcn}", f"mixer.{oi}.{si}", -200, 200, "{:+.0f}%",
-                             100.0 if oi == si else 0.0)
-        self.mono_chk = QtWidgets.QCheckBox("Monochrome (uses the grey mix below)")
-        self.mono_chk.toggled.connect(self._flags_changed)
-        ag.addWidget(self.mono_chk, ag.rowCount(), 0, 1, 3)
-        for si, srcn in enumerate(("red", "green", "blue")):
-            self._slider(ag, f"  grey from {srcn}", f"gray.{si}", -200, 200, "{:+.0f}%", [40, 40, 20][si])
-        s.row(self.adv)
-        self.adv.setVisible(False)
-        self.adv_chk.toggled.connect(self.adv.setVisible)
-
-        # --- tone
-        s = self._section("Tone")
-        self.auto_chk = QtWidgets.QCheckBox("Auto levels")
-        self.auto_chk.setToolTip("Stretch each channel between its darkest and brightest values")
-        self.autocolor_chk = QtWidgets.QCheckBox("Neutral midtones (Auto Color)")
-        self.autocolor_chk.setToolTip("Also balance the midtones, as Photoshop's Auto Color does - "
-                                      "removes casts left after a channel swap")
-        for c in (self.auto_chk, self.autocolor_chk):
-            c.toggled.connect(self._flags_changed)
-        s.row(self.auto_chk, self.autocolor_chk, None)
-        self._slider(s, "Black point", "black", 0, 120, "{:.0f}", 0.0)
-        self._slider(s, "White point", "white", 135, 255, "{:.0f}", 255.0)
-        self._slider(s, "Midtones", "gamma", 0.3, 3.0, "{:.2f}", 1.0)
-        self._slider(s, "Brightness", "brightness", -100, 100)
-        self._slider(s, "Contrast", "contrast", -100, 100)
-
-        # --- colour
-        s = self._section("Color")
-        self._slider(s, "Hue", "hue", -180, 180, "{:+.0f}°")
-        self._slider(s, "Saturation", "saturation", -100, 100)
-        self._slider(s, "Lightness", "lightness", -100, 100)
-        self._slider(s, "Vibrance", "vibrance", -100, 100)
-        self.range_box = QtWidgets.QComboBox()
-        self.range_box.addItems(C.RANGES)
-        self.range_box.setCurrentText("Yellows")
-        self.range_box.currentTextChanged.connect(self._range_changed)
-        s.row(self.range_box, None, label="Colour range")
-        self.range_rows = {}
-        for n in C.RANGES:
-            rows = [self._slider(s, f"{n} hue", f"ranges.{n}.hue", -180, 180, "{:+.0f}°"),
-                    self._slider(s, f"{n} saturation", f"ranges.{n}.sat", -100, 100),
-                    self._slider(s, f"{n} lightness", f"ranges.{n}.light", -100, 100)]
-            self.range_rows[n] = rows
-        self.range_hint = hint("")
-        s.row(self.range_hint)
-        self._range_changed("Yellows")
-
-        # --- effects
-        s = self._section("Effects")
-        self._slider(s, "Shadows blue/yellow", "shadow_tone", -100, 100)
-        self._slider(s, "Highlights blue/yellow", "highlight_tone", -100, 100)
-        self._slider(s, "IR film glow", "glow", 0, 100, "{:.0f}%", 0.0)
-        self._slider(s, "Glow size", "glow_radius", 0.1, 3.0, "{:.1f}%", 0.6, step=0.1)
-
-        # --- local adjustments
-        s = self._section("Local adjustments (masks)", open_=False)
+    # ---- Masks
+    def _build_masks(self):
+        s = self._section("Local adjustments", "masks", collapsible=False)
         self.sec_local = s
+        s.row(even(4, *[button(t, lambda _=False, k=k: self.add_adjustment(k), tip) for t, k, tip in (
+            ("Gradient", "gradient", "New adjustment: drag on the photo from where it's full strength to where it ends"),
+            ("Ellipse", "ellipse", "New adjustment: drag out from the centre"),
+            ("Brush", "brush", "New adjustment: paint where it applies"),
+            ("Range", None, "New adjustment chosen only by colour or brightness (e.g. the sky's blue channel)"))]))
+        s.form.itemAtPosition(s.form.rowCount() - 1, 0).widget().setStyleSheet("QPushButton { padding: 6px 2px; }")
         self.adj_list = QtWidgets.QListWidget()
-        self.adj_list.setMaximumHeight(96)
+        self.adj_list.setFixedHeight(96)
+        self.adj_list.setAccessibleName("Adjustments")
         self.adj_list.currentRowChanged.connect(self._adj_selected)
         self.adj_list.itemChanged.connect(self._adj_item_changed)
         s.row(self.adj_list)
-        s.row(button("+ Gradient", lambda: self.add_adjustment("gradient"),
-                     "New adjustment: drag on the photo from where it's full strength to where it ends"),
-              button("+ Ellipse", lambda: self.add_adjustment("ellipse"), "New adjustment: drag out from the centre"),
-              button("+ Brush", lambda: self.add_adjustment("brush"), "New adjustment: paint where it applies"),
-              None)
-        s.row(button("+ Range only", lambda: self.add_adjustment(None),
-                     "New adjustment chosen only by colour or brightness (e.g. the sky's blue channel)"),
-              button("Add shape", self.add_shape_menu, "Add a gradient, ellipse or brush strokes to this adjustment"),
-              button("Edit shapes", self.toggle_mask_tool, "Drag the shapes' handles on the photo"),
-              button("Delete", self.delete_adjustment, "Remove this adjustment"), None)
+        self.adj_lbl = hint("")
+        s.row(self.adj_lbl)
+        s.row(even(3, button("Add shape", self.add_shape_menu,
+                             "Add a gradient, ellipse or brush strokes to this adjustment"),
+                   button("Edit shapes", self.toggle_mask_tool, "Drag the shapes' handles on the photo"),
+                   button("Delete", self.delete_adjustment, "Remove this adjustment")))
+        s.form.itemAtPosition(s.form.rowCount() - 1, 0).widget().setStyleSheet("QPushButton { padding: 6px 2px; }")
+        self.show_mask_chk = QtWidgets.QCheckBox("Show mask (red)")
+        self.show_mask_chk.toggled.connect(lambda _: self.request(True))
+        self.inv_chk = QtWidgets.QCheckBox("Invert")
+        self.inv_chk.toggled.connect(lambda on: self._adj_set("invert", bool(on)))
+        s.row(self.show_mask_chk, self.inv_chk, None)
+
+        self.adj_rows = {}
+
+        def adj_row(sec, lbl, key, lo, hi, fmt, default=None, step=None):
+            row = SliderRow(sec, lbl, lo, hi, 0, fmt, default, step, colors=TRACKS.get(key))
+            row.moved.connect(lambda v, k=key: self._adj_slider(k, v, True))
+            row.done.connect(lambda v, k=key: self._adj_slider(k, v, False))
+            self.adj_rows[key] = row
+
+        s = self._section("Change inside the mask", "masks")
+        adj_row(s, "Strength", "opacity", 0, 100, "{:.0f}%")
+        self.adj_rows["opacity"].default = 100.0
+        for lbl, key, lo, hi, fmt, step in ADJ_SLIDERS:
+            adj_row(s, lbl, key, lo, hi, fmt, 0.0, step)
+
+        s = self._section("Mask", "masks", open_=False)
+        self.range_ch_box = QtWidgets.QComboBox()
+        self.range_ch_box.addItems(list(RANGE_CHANNELS))
+        self.range_ch_box.setToolTip("Limit the adjustment to a range of brightness, one channel (e.g. blue for an "
+                                     "IR sky), hue or saturation - combined with the shapes")
+        self.range_ch_box.activated.connect(self._range_ch_changed)
+        s.row(self.range_ch_box, label="Range")
+        for lbl, key, lo, hi, fmt in (("From", "range.lo", 0, 100, "{:.0f}%"), ("To", "range.hi", 0, 100, "{:.0f}%"),
+                                      ("Range softness", "range.feather", 0, 50, "{:.0f}%"),
+                                      ("Mask blur", "mask_blur", 0, 50, "{:.0f} px")):
+            adj_row(s, lbl, key, lo, hi, fmt)
+
+        s = self._section("Brush", "masks")
         st = core.load_state()
         self.paint_btn = button("Paint", self.toggle_brush_tool,
                                 "Paint this adjustment's mask: left-drag paints, right-drag erases, [ ] size, "
@@ -645,91 +914,49 @@ class DevelopTab(QtWidgets.QWidget):
         self.paint_btn.setCheckable(True)
         self.erase_chk = QtWidgets.QCheckBox("Erase")
         self.erase_chk.setToolTip("Paint away the mask instead (or hold the right mouse button; X switches)")
-        s.row(self.paint_btn, self.erase_chk,
-              button("Undo stroke", self.brush_undo, "Take back the last brush stroke (Ctrl+Z)"),
-              button("Clear brush", self.brush_clear, "Remove all brush strokes of this adjustment"), None)
-        self.brush_size_row = _tip(SliderRow(s, "Brush size", 0.2, 25, float(st.get("brush_size", 3.0)), "{:.1f}%", 3.0,
-                                             0.1), "Brush radius, in % of the photo's width ([ and ] while painting)")
+        s.row(even(2, self.paint_btn, self.erase_chk,
+                   button("Undo stroke", self.brush_undo, "Take back the last brush stroke"),
+                   button("Clear brush", self.brush_clear, "Remove all brush strokes of this adjustment")))
+        self.brush_size_row = _tip(SliderRow(s, "Brush size", 0.2, 25, float(st.get("brush_size", 3.0)), "{:.1f}%",
+                                             step=0.1), "Brush radius, in % of the photo's width ([ and ] while painting)")
+        self.brush_size_row.default = 3.0
         self.brush_size_row.moved.connect(lambda v: self.canvas.update())
         self.brush_size_row.done.connect(lambda v: core.save_state({"brush_size": float(v)}))
-        self.brush_soft_row = _tip(SliderRow(s, "  softness", 0, 100, float(st.get("brush_soft", 50)), "{:.0f}%", 50.0),
+        self.brush_soft_row = _tip(SliderRow(s, "Brush softness", 0, 100, float(st.get("brush_soft", 50)), "{:.0f}%"),
                                    "How soft the brush's edge is")
+        self.brush_soft_row.default = 50.0
         self.brush_soft_row.moved.connect(lambda v: self.canvas.update())
         self.brush_soft_row.done.connect(lambda v: core.save_state({"brush_soft": float(v)}))
-        self.brush_flow_row = _tip(SliderRow(s, "  strength", 5, 100, float(st.get("brush_flow", 100)), "{:.0f}%", 100.0),
+        self.brush_flow_row = _tip(SliderRow(s, "Brush strength", 5, 100, float(st.get("brush_flow", 100)), "{:.0f}%"),
                                    "How strongly each stroke applies the adjustment (low: build it up)")
+        self.brush_flow_row.default = 100.0
         self.brush_flow_row.done.connect(lambda v: core.save_state({"brush_flow": float(v)}))
-        self.show_mask_chk = QtWidgets.QCheckBox("Show mask (red)")
-        self.show_mask_chk.toggled.connect(lambda _: self.request(True))
-        self.inv_chk = QtWidgets.QCheckBox("Invert")
-        self.inv_chk.toggled.connect(lambda on: self._adj_set("invert", bool(on)))
-        s.row(self.show_mask_chk, self.inv_chk, None)
-        self.range_ch_box = QtWidgets.QComboBox()
-        self.range_ch_box.addItems(list(RANGE_CHANNELS))
-        self.range_ch_box.setToolTip("Limit the adjustment to a range of brightness, one channel (e.g. blue for an "
-                                     "IR sky), hue or saturation - combined with the shapes")
-        self.range_ch_box.activated.connect(self._range_ch_changed)
-        s.row(self.range_ch_box, label="Range")
-        self.adj_rows = {}
-        for lbl, key, lo, hi, fmt in (("  from", "range.lo", 0, 100, "{:.0f}%"), ("  to", "range.hi", 0, 100, "{:.0f}%"),
-                                      ("  softness", "range.feather", 0, 50, "{:.0f}%"),
-                                      ("Strength", "opacity", 0, 100, "{:.0f}%"), ("Mask blur", "mask_blur", 0, 50, "{:.0f} px")):
-            row = SliderRow(s, lbl, lo, hi, 0, fmt, None)
-            row.moved.connect(lambda v, k=key: self._adj_slider(k, v, True))
-            row.done.connect(lambda v, k=key: self._adj_slider(k, v, False))
-            self.adj_rows[key] = row
-        for lbl, key, lo, hi, fmt, step in ADJ_SLIDERS:
-            row = SliderRow(s, lbl, lo, hi, 0, fmt, 0.0, step)
-            row.moved.connect(lambda v, k=key: self._adj_slider(k, v, True))
-            row.done.connect(lambda v, k=key: self._adj_slider(k, v, False))
-            self.adj_rows[key] = row
-        self.adj_lbl = hint("")
-        s.row(self.adj_lbl)
 
-        # --- detail
-        s = self._section("Detail", open_=False)
-        _tip(self._slider(s, "Noise: brightness", "nr_lum", 0, 100, "{:.0f}", 0.0),
-             "Smooths grain in brightness, keeping edges. Judge it at 100% zoom.")
-        _tip(self._slider(s, "Noise: colour", "nr_color", 0, 100, "{:.0f}", 0.0),
-             "Removes coloured speckles (common at high ISO)")
-        _tip(self._slider(s, "Sharpen", "sharpen", 0, 150, "{:.0f}", 0.0),
-             "Crisper fine detail (brightness only, so no colour fringes). Judge it at 100% zoom.")
-        _tip(self._slider(s, "  radius", "sharpen_radius", 0.5, 3.0, "{:.1f} px", 1.0, step=0.1),
-             "Size of the detail sharpened, in pixels of the full-size photo")
-        _tip(self._slider(s, "  edges only", "sharpen_mask", 0, 100, "{:.0f}", 0.0),
-             "Keep sharpening to edges, leaving smooth sky and skin alone")
-        _tip(self._slider(s, "Clarity", "clarity", -100, 100),
-             "Mid-size local contrast - foliage and clouds pop (negative: dreamy softness)")
-        _tip(self._slider(s, "Texture", "texture", -100, 100),
-             "Fine detail only, e.g. bark and leaves (negative: smoother)")
-        _tip(self._slider(s, "Dehaze", "dehaze", -100, 100),
-             "Removes haze and adds depth (negative adds haze)")
-        s.row(hint("Noise and sharpening show their full effect at 100% zoom (key 1); zoomed out you see "
-                   "what's left at that size."))
-        self.noise_lbl = hint("")
-        s.row(self.noise_lbl)
-
-        # --- more (Darktable raw development - coming)
-        s = self._section("More (raw development)", open_=False)
-        s.row(hint("With 'Develop RAW with: Darktable' (White balance section), Darktable develops a "
-                   "hot-pixel-cleaned copy of the RAW: exposure is applied at the raw stage and clipped "
-                   "highlights are rebuilt with the method chosen there (Inpaint opposed suits most skies; "
-                   "Segmentation large blown areas). The preview follows the sliders at once; the exact "
-                   "Darktable render follows about a second after you stop. Lens correction, denoise and "
-                   "crop come later."))
-
-        # --- save
-        s = self._section("Save")
+    # ---- Export
+    def _build_export(self):
+        s = self._section("Save", "export", collapsible=False)
         self.fmt_box = QtWidgets.QComboBox()
         self.fmt_box.addItems(list(SAVE_FORMATS))
-        s.row(self.fmt_box, None, label="Format")
+        self.fmt_box.setToolTip("TIFF and PNG keep 16 bits for GIMP, Photoshop, Krita, Affinity and others; "
+                                ".ora keeps layers (GIMP, Krita)")
+        self.fmt_box.currentTextChanged.connect(lambda _: self._size_allowed())
+        s.row(self.fmt_box, label="Format")
+        self.export_size_box = QtWidgets.QComboBox()
+        self.export_size_box.addItems(list(BT.SIZES))
+        self.export_size_box.setToolTip("Shrink the saved photo so its long edge has this many pixels "
+                                        "(never enlarged)")
+        s.row(self.export_size_box, label="Size")
         self.save_btn = accent(button("Save as...", self.save_dialog))
+        self.save_btn.setMinimumHeight(38)
+        s.row(self.save_btn)
+        s.row(hint("Saved with this look, spots and crop. Your original is never changed."))
+        s = self._section("Use this edit elsewhere", "export")
         self.gimp_btn = button("Send to GIMP", self.send_to_gimp,
-                               "Save a 16-bit TIFF with this look in <output>/GIMP and open it in GIMP")
-        s.row(self.save_btn, self.gimp_btn, None)
-        s.row(button("Apply to more photos...", self.batch_more,
-                     "Give photos selected in the Library tab these settings and save them (Develop selected); "
-                     "with none selected, the Library opens on this photo's folder so you can pick them"), None)
+                               "Save a full-size 16-bit TIFF with this look in <output>/GIMP and open it in GIMP")
+        s.row(even(1, button("Apply to more photos...", self.batch_more,
+                             "Give photos selected in the Library tab these settings and save them (Develop "
+                             "selected); with none selected, the Library opens on this photo's folder so you "
+                             "can pick them"), self.gimp_btn))
         self.layers_chk = QtWidgets.QCheckBox("Send to GIMP with layers")
         self.layers_chk.setChecked(bool(core.load_state().get("gimp_layers", False)))
         self.layers_chk.toggled.connect(lambda on: core.save_state({"gimp_layers": bool(on)}))
@@ -737,21 +964,15 @@ class DevelopTab(QtWidgets.QWidget):
                                    "the photo before the look, without spot removal, and the removed spots "
                                    "as a selection layer - for more work in GIMP or Krita")
         s.row(self.layers_chk)
-        s.row(hint("Saves the full-resolution photo with this look, spots and crop. The original is never "
-                   "changed. TIFF and PNG keep 16 bits for GIMP, Photoshop, Krita, Affinity and others; "
-                   ".ora keeps layers (GIMP, Krita)."))
-        self.panel.addWidget(hint("Double-click a slider's number to reset it. Preview: drag to pan, wheel or "
-                                  "two fingers to scroll, Ctrl+wheel to zoom, double-click for 100% / fit, "
-                                  "F = fit, 1 = 100%."))
-        self.panel.addStretch(1)
-        # a long look or lens name must not make the panel wider than its column (the right
-        # edge, with the scope's white-clip triangle, was cut off): lists size to a few letters
-        # and show the full name when opened
-        for cb in self.panel.parentWidget().findChildren(QtWidgets.QComboBox):
-            cb.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            cb.setMinimumContentsLength(8)
-            cb.setSizePolicy(QtWidgets.QSizePolicy.Expanding, cb.sizePolicy().verticalPolicy())
-        self.sync_controls()
+
+    def _size_allowed(self):
+        """Layered files and videos are saved at full size only."""
+        layers = SAVE_FORMATS.get(self.fmt_box.currentText()) == ".ora"
+        ok = not self.is_video() and not layers
+        self.export_size_box.setEnabled(ok)
+        self.export_size_box.setToolTip("Shrink the saved photo so its long edge has this many pixels (never "
+                                        "enlarged)" if ok else ("Layered files are" if layers else "Videos are") +
+                                        " saved at full size")
 
     def _update_light_label(self, info):
         """Warn when the RAW's own channel balance says the light had little infrared."""
@@ -789,6 +1010,7 @@ class DevelopTab(QtWidgets.QWidget):
             self._update_mix_label()
         if key.startswith("ranges."):
             self._update_range_hint()
+        self._mark_sections()
         self.request(not quick)
 
     def _flags_changed(self, *_):
@@ -796,6 +1018,23 @@ class DevelopTab(QtWidgets.QWidget):
         self.params["auto_levels"] = self.auto_chk.isChecked()
         self.params["auto_color"] = self.autocolor_chk.isChecked()
         self._update_mix_label()
+        self.request(True)
+
+    def _mark_sections(self):
+        """Show which groups of settings aren't neutral."""
+        d = C.default_params()
+        for sec, keys in self.section_keys.items():
+            sec.set_changed(any(self.params.get(k) != d.get(k) for k in keys))
+
+    def _reset_keys(self, keys):
+        d = C.default_params()
+        self.params.update({k: copy.deepcopy(d[k]) for k in keys})
+        self.sync_controls()
+        if any(k in PREPARED for k in keys):
+            self._update_dust_label()
+            self._reprep()
+        if "exposure" in keys and self._dt_active():
+            self.dt_timer.start()
         self.request(True)
 
     def _range_changed(self, name):
@@ -820,6 +1059,8 @@ class DevelopTab(QtWidgets.QWidget):
             rows = "  ".join(f"{o}=" + "/".join(f"{x:.0f}" for x in r) for o, r in zip("RGB", m))
             txt = f"Current mix (custom): {rows}"
         self.mix_lbl.setText(txt)
+        for b, mm in self.swap_btns:
+            b.setChecked(not self.params.get("mono") and [[float(x) for x in r] for r in mm] == m)
 
     def sync_controls(self):
         """Move every control to the current parameters (after a look or reset)."""
@@ -852,6 +1093,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.gamut_chk.blockSignals(False)
         self._update_range_hint()
         self._update_mix_label()
+        self._mark_sections()
 
     def _show_changed_range(self):
         used = [n for n in C.RANGES if any(self.params["ranges"][n].values())]
@@ -900,29 +1142,156 @@ class DevelopTab(QtWidgets.QWidget):
         if cur:
             self.preset_box.setCurrentText(cur)
         self.preset_box.blockSignals(False)
+        shown, known = [], self._all_looks()
+        for i in range(self.preset_box.count()):
+            name = self.preset_box.itemText(i)
+            look, path = known[name]
+            built_in = next((p for p in ordered if p["name"] == name), {})
+            group = "mine" if path is not None else "filter" if fam and (
+                fam in (built_in.get("filters") or []) or name.startswith("Original")) else "more"
+            shown.append({"name": name, "label": name.replace("My look: ", ""), "about": look.get("about", ""),
+                          "group": group})
+        self.looks.set_looks(shown)
+        self._show_look()
+        self._looks_key = None
+        self.looks_timer.start()
+
+    def _all_looks(self):
+        """{name: (look, its file or None)}: the built-in looks and the user's own."""
+        out = {p["name"]: ({"name": p["name"], "about": p.get("about", ""), "params": p.get("params", {}),
+                            "steps": p.get("steps", [])}, None) for p in C.BUILTIN_PRESETS}
+        for lk, path in self._user_looks():
+            out.setdefault(f"My look: {lk['name']}", (lk, path))
+        return out
 
     def _find_preset(self, name):
-        for p in C.BUILTIN_PRESETS:
+        for p in C.BUILTIN_PRESETS:                 # (no need to read the user's files for these)
             if p["name"] == name:
-                return {"name": p["name"], "about": p.get("about", ""), "params": p.get("params", {}),
+                return {"name": name, "about": p.get("about", ""), "params": p.get("params", {}),
                         "steps": p.get("steps", [])}, None
-        for lk, path in self._user_looks():
-            if f"My look: {lk['name']}" == name:
-                return lk, path
-        return None, None
+        return self._all_looks().get(name, (None, None))
+
+    def _show_look(self):
+        name = self.preset_box.currentText()
+        self.looks.set_current(name)
+        self.del_look_btn.setEnabled(name.startswith("My look: "))
+
+    def _look_params(self, look, params):
+        """(params, steps) of a photo with the settings `params` after this look is applied to it."""
+        own = look.get("params") or {}
+        keep = {k: copy.deepcopy(params[k]) for k in PER_PHOTO + CAMERA}
+        keep.update({k: copy.deepcopy(params[k]) for k in LOOK_DETAIL if k not in own})
+        steps = copy.deepcopy(look.get("steps") or [])
+        steps = [dict(s, supported=s.get("supported", True), enabled=s.get("enabled", True)) for s in steps]
+        out, steps, _lifted = C.lift_to_params(steps, look.get("params"))
+        out.update(keep)
+        return out, steps
+
+    # ---- trying looks: the thumbnails, and the photo itself while the mouse is on one
+    def _look_hovered(self, name):
+        self._try_name = name
+        if name:
+            self.try_timer.start()
+        else:
+            self.try_timer.stop()
+            self._try_look()
+
+    def _try_look(self):
+        """Show the photo with the look under the mouse (nothing is changed until it's clicked)."""
+        name = self._try_name
+        look = self._find_preset(name)[0] if name and name != self.preset_box.currentText() else None
+        if look is None or self.src is None or self.loading or self.crop_mode:
+            if self._trying is not None:
+                self._trying, self.canvas.badge = None, ""
+                self.request(True)
+            return
+        self._trying = (name, *self._look_params(look, self.params))
+        self.canvas.badge = f"Preview: {name.replace('My look: ', '')}"
+        self.request(True)
+
+    def _render_looks(self):
+        """A small picture of the photo in every look, made in the background."""
+        if self.src is None or self.analysis is None or self.loading or self.provisional or self.tool != "look" \
+                or not self.looks.isVisible():
+            return
+        base = C.default_params()
+        base.update({k: copy.deepcopy(self.params[k]) for k in ("wb", "temp", "tint", "exposure", "gamut", "tone_curve",
+                                                                "tm_contrast", "tm_white_ev", "tm_preserve")})
+        key = json.dumps([self.src_ver, base, self.dt_ev, [k["name"] for k in self.looks.looks]], default=str)
+        if key == self._looks_key:
+            return
+        self._looks_key = key
+        self._looks_token += 1
+        token, an, hr, width = self._looks_token, self.analysis, self.headroom, self.src.shape[1]
+        jobs, known = [], self._all_looks()
+        for k in sorted(self.looks.looks, key=lambda k: ("filter", "mine", "more").index(k["group"])):
+            if k["name"] in known:
+                p, steps = self._look_params(known[k["name"]][0], base)
+                jobs.append((k["name"], self._eff_params(p), steps))
+
+        def work():
+            h, w = an.shape[:2]
+            f = min(1.0, LOOK_THUMB / max(w, h))
+            small = cv2.resize(an, (max(1, round(w * f)), max(1, round(h * f))), interpolation=cv2.INTER_AREA)
+            for name, p, steps in jobs:
+                if token != self._looks_token or self.closing:
+                    return
+                try:
+                    st = C.build_steps(p, steps, hr)
+                    ctx = C.measure(st, small, width)
+                    out = C.run_steps(small.copy(), st, dict(ctx, scale=small.shape[1] / max(width, 1),
+                                                             full_width=width, origin=(0, 0))) if st else small
+                    self.bridge.message.emit("look_thumb", (token, name, np_to_qimage(
+                        (np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8))))
+                except Exception as e:
+                    core.alog(f"Develop: no thumbnail for the look '{name}': {e}", "warning")
+        threading.Thread(target=work, daemon=True, name="look-thumbs").start()
+
+    def _filter_picked(self, _i=0):
+        """Tag the photo with another filter: its looks come first, and a RAW photo that hasn't
+        been edited yet is developed with that filter's white balance."""
+        path = self._cur_path()
+        tag = self.filter_box.currentData() or ""
+        if not path or tag == getattr(self, "_tag", ""):
+            return
+        self._commit_edit()
+        fresh = not self._undo and not DS.exists(path)
+        LB.tags().set([path], tag)
+        self._show_tag(tag)
+        lib = getattr(self.main, "library", None)
+        if lib is not None:
+            lib.tag_changed(path, tag)
+        core.alog(f"Develop: {Path(path).name} tagged {tag or 'untagged'}")
+        wb = LB.FILTERS[tag][1]
+        self._update_light_label(self.src_info)
+        if wb and wb != self.rawwb_box.currentText() and wb in core.RAW_WB_CHOICES and H.is_raw(Path(path)):
+            if fresh:
+                self.rawwb_box.setCurrentText(wb)
+                self._raw_wb_changed()
+            else:
+                self.status.emit(f"Tagged. Its usual RAW white balance is '{wb}' (Adjust > White balance).")
+
+    def _show_tag(self, tag):
+        """The filter card and the order of the looks for a filter tag."""
+        self._tag = tag
+        self.filter_box.setCurrentIndex(max(0, self.filter_box.findData(tag or "")))
+        card = LB.filter_card(tag)
+        self.filter_lbl.setText(card)
+        self.filter_lbl.setVisible(bool(card))
+        fam = LB.FILTERS.get(tag, (None, None, None))[2]
+        if fam != self.family:
+            self.family = fam
+            self._fill_presets()
 
     def apply_preset(self, name):
         look, _ = self._find_preset(name)
         if look is None:
             return
         core.alog(f"Develop: look '{name}'")
-        own = look.get("params") or {}
-        keep = {k: copy.deepcopy(self.params[k]) for k in PER_PHOTO + CAMERA}
-        keep.update({k: copy.deepcopy(self.params[k]) for k in LOOK_DETAIL if k not in own})
-        steps = copy.deepcopy(look.get("steps") or [])
-        steps = [dict(s, supported=s.get("supported", True), enabled=s.get("enabled", True)) for s in steps]
-        self.params, steps, _lifted = C.lift_to_params(steps, look.get("params"))
-        self.params.update(keep)
+        self.try_timer.stop()
+        self._trying, self._try_name, self.canvas.badge = None, "", ""
+        self.preset_box.setCurrentText(name)
+        self.params, steps = self._look_params(look, self.params)
         self.action_steps = steps
         self.action_label = look.get("name", "") if steps else ""
         if not steps:
@@ -1114,7 +1483,7 @@ class DevelopTab(QtWidgets.QWidget):
                 "raw_wb": self.rawwb_box.currentText(), "engine": self.engine_box.currentText(),
                 "highlights": self.hl_box.currentText(), "trim": copy.deepcopy(self.trim())}
 
-    def _apply_snapshot(self, d, path=None):
+    def _apply_snapshot(self, d, path=None, reprep=True):
         """Put a saved edit back into the controls (no reload, no preview). path: the
         photo or video the edit belongs to (its own saved video cut comes back too)."""
         self.params = C.merge_params(copy.deepcopy(d.get("params") or {}))
@@ -1130,6 +1499,9 @@ class DevelopTab(QtWidgets.QWidget):
             self.preset_box.setCurrentText(look)
             found, _ = self._find_preset(look)
             self.about_lbl.setText((found or {}).get("about", ""))
+        elif look == "":                        # a Photoshop action instead of a look
+            self.preset_box.setCurrentIndex(-1)
+            self.about_lbl.setText("")
         for box, key in ((self.rawwb_box, "raw_wb"), (self.engine_box, "engine"), (self.hl_box, "highlights")):
             v = d.get(key)
             if v and box.findText(v) >= 0:
@@ -1139,8 +1511,73 @@ class DevelopTab(QtWidgets.QWidget):
         self._show_steps()
         self._show_changed_range()
         self.selected_spot = None
-        if self.base is not None and not self.loading:
+        self._spot_history = []
+        if reprep and self.base is not None and not self.loading:
             self._reprep()                      # pasted spots / crop
+
+    # ---- undo: every finished change to the photo's edit is one step
+    def _undo_due(self):
+        if QtWidgets.QApplication.mouseButtons() & Qt.LeftButton:
+            self.undo_timer.start()             # still dragging: one step when it's let go
+        else:
+            self._commit_edit()
+
+    def _commit_edit(self):
+        self.undo_timer.stop()
+        if self._suspend_autosave or self.loading or self.provisional or self.src is None or self._committed is None:
+            return
+        snap = self._snapshot()
+        if not DS.same(snap, self._committed):
+            self._undo.append(self._committed)
+            del self._undo[:-UNDO_STEPS]
+            self._redo.clear()
+            self._committed = snap
+            self._undo_buttons()
+
+    def _undo_buttons(self):
+        self.undo_btn.setEnabled(bool(self._undo))
+        self.redo_btn.setEnabled(bool(self._redo))
+
+    def undo(self):
+        self._commit_edit()
+        self._go_to(self._undo, self._redo)
+
+    def redo(self):
+        self._commit_edit()
+        self._go_to(self._redo, self._undo)
+
+    def _raw_settings(self):
+        return (self.rawwb_box.currentText(), self.engine_box.currentText(), self.hl_box.currentText(),
+                self._soft_gamut())
+
+    def _go_to(self, take, give):
+        if not take or self.loading or self.src is None:
+            return
+        self._look_hovered("")
+        give.append(self._committed)
+        before, was, adj = self._raw_settings(), self.params, self.selected_adj
+        self._apply_snapshot(take.pop(), self._cur_path(), reprep=False)
+        self._committed = self._snapshot()
+        self.selected_adj = adj
+        self._fill_adj_list()
+        if self._cur_adj() is None and self.canvas.tool in (self.mask_tool, self.brush_tool):
+            self._brush_btn_off()
+            self.canvas.set_tool(None)
+        if self.crop_mode:
+            self._crop_edit = list(self.params.get("crop") or [0, 0, 1, 1])
+        if self.is_video():
+            self._show_trim()
+        self._undo_buttons()
+        p = self.src_info.get("path")
+        if H.is_raw(Path(p)) and before != self._raw_settings():
+            self.load(p, keep_view=True)
+            return
+        if any(was.get(k) != self.params.get(k) for k in PREPARED):
+            self._update_dust_label()
+            self._reprep()
+        if self._dt_active() and abs(float(self.params.get("exposure", 0)) - self.dt_ev) > 1e-3:
+            self.dt_timer.start()
+        self.request(True)
 
     def _autosave(self):
         if self._suspend_autosave or not self._settings_path or self.provisional or self.src is None:
@@ -1153,6 +1590,7 @@ class DevelopTab(QtWidgets.QWidget):
             self._baseline = snap
             self._remember_error = None
             self.remember_lbl.setText(f"Settings for {Path(self._settings_path).name} remembered.")
+            self.film.set_edited(self.src_info.get("original") or self._settings_path, True)
         except OSError as e:
             self._remember_error = (Path(self._settings_path).name, str(e))
             self.remember_lbl.setText(f"Couldn't remember the settings for {Path(self._settings_path).name}: {e}")
@@ -1178,18 +1616,21 @@ class DevelopTab(QtWidgets.QWidget):
         return out
 
     def copy_settings(self):
+        if self.src is None:
+            self.status.emit("Open a photo first.")
+            return
         self._clip_settings = self._snapshot()
+        self.paste_btn.setEnabled(True)
         self.status.emit("Settings copied - open another photo and click Paste settings.")
 
     def paste_settings(self):
         if not self._clip_settings or self.src is None:
             self.status.emit("Copy settings from a photo first.")
             return
-        before = (self.rawwb_box.currentText(), self.engine_box.currentText(), self.hl_box.currentText(),
-                  self._soft_gamut())
+        self._commit_edit()
+        before = self._raw_settings()
         self._apply_snapshot(self._clip_settings)
-        after = (self.rawwb_box.currentText(), self.engine_box.currentText(), self.hl_box.currentText(),
-                 self._soft_gamut())
+        after = self._raw_settings()
         p = self.src_info.get("path")
         core.alog(f"Develop: pasted settings onto {p}")
         if p and H.is_raw(Path(p)) and before != after:
@@ -1269,11 +1710,16 @@ class DevelopTab(QtWidgets.QWidget):
     def toggle_pick(self):
         if self.src is None:
             return
+        if self.canvas.picking:
+            self.canvas.stop_pick()
+            self.pick_btn.setText("Pick neutral")
+            return
         self.canvas.start_pick()
-        self.pick_btn.setText("Click something neutral...")
+        self.canvas.setFocus()
+        self.pick_btn.setText("Click the photo...")
 
     def _picked(self, ix, iy):
-        self.pick_btn.setText("Pick neutral (click the photo)")
+        self.pick_btn.setText("Pick neutral")
         h, w = self.src.shape[:2]
         if not (0 <= ix < w and 0 <= iy < h):
             return
@@ -1437,7 +1883,11 @@ class DevelopTab(QtWidgets.QWidget):
                                                                "AVI, MOV, MP4).")
             return
         if self.loading:
+            if not keep_view:
+                self._film_wanted = (str(path), fresh)       # opened when the one being read is done
             return
+        self._film_wanted = None
+        self._look_hovered("")
         is_vid = V.is_video(path)
         swapped = None
         if is_vid and not keep_view:
@@ -1462,18 +1912,11 @@ class DevelopTab(QtWidgets.QWidget):
                 self._reset_look_params()
         if not keep_view:
             tag = LB.tags().get(path)
-            fam = LB.FILTERS.get(tag, (None, None, None))[2]
             wb_name = LB.FILTERS.get(tag, (None, None, None))[1]
             if wb_name and wb_name in core.RAW_WB_CHOICES and H.is_raw(path) and not restored:
                 self.rawwb_box.setCurrentText(wb_name)
-            if fam != self.family:
-                self.family = fam
-                self._fill_presets()
-            card = LB.filter_card(tag)
-            self.filter_lbl.setText(card)
-            self.filter_lbl.setVisible(bool(card))
+            self._show_tag(tag)
             self.light_lbl.setVisible(False)
-            self._tag = tag
             if not restored:
                 self.params["gamut"] = LB.gamut_for(tag)
                 self.sync_controls()
@@ -1493,6 +1936,7 @@ class DevelopTab(QtWidgets.QWidget):
         prep_params = copy.deepcopy(self.params)
         if not keep_view:
             self.canvas.set_message(f"Loading {path.name}...")
+            self.film.show_photo(swapped or path)
         self.load_token += 1
         token = self.load_token
         if H.is_raw(path) and not keep_view:
@@ -1622,12 +2066,16 @@ class DevelopTab(QtWidgets.QWidget):
         self._fill_adj_list()
         self._update_lens_label()
         self.dt_ev = float(info.get("dt_ev", 0.0)) if info.get("darktable") else 0.0
-        if str(info.get("path")) != str(self._settings_path):        # a different photo: start remembering it
+        new_photo = str(info.get("path")) != str(self._settings_path)
+        if new_photo:                                                # a different photo: start remembering it
             self._settings_path = str(info.get("path"))
             rs = getattr(self, "_restored", None)
             self._baseline = self._snapshot() if not rs else {k: rs.get(k) for k in self._snapshot()}
             self.remember_lbl.setText(f"Opened with your saved settings ({DS.describe(rs)})." if rs else
                                       "Changes to this photo are remembered.")
+            self._undo, self._redo = [], []                          # undo is for the photo on screen
+            self._committed = self._snapshot()
+            self._undo_buttons()
         self._suspend_autosave = False
         self.src_ver += 1
         self.levels = {}
@@ -1674,9 +2122,19 @@ class DevelopTab(QtWidgets.QWidget):
             self.dt_timer.start()                 # exposure moved while Darktable was rendering
         if "soft_gamut" in info and bool(info["soft_gamut"]) != self._soft_gamut():
             self._gamut_reload()                  # changed while the file was being decoded
+        wanted, self._film_wanted = self._film_wanted, None
+        if wanted is not None:
+            QtCore.QTimer.singleShot(0, lambda: self.load(wanted[0], fresh=wanted[1]))
+        elif new_photo and self.tool == "crop" and not self.crop_mode and not self.is_video():
+            self.toggle_crop(True)
+        if self.isVisible() and not isinstance(QtWidgets.QApplication.focusWidget(), QtWidgets.QLineEdit):
+            self.canvas.setFocus()
+
+    def _open_from_film(self, path):
+        self.film.show_photo(path)                # marked at once, also while another is being read
+        self.load(path)
 
     def batch_more(self):
-        from . import batch as BT
         lib = getattr(self.main, "library", None)
         if lib is None:
             return
@@ -1721,8 +2179,10 @@ class DevelopTab(QtWidgets.QWidget):
             out_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
             out_dir = src.parent
+        edge = BT.SIZES.get(self.export_size_box.currentText(), 0) if ext != ".ora" else 0
+        size = f"_{edge}px" if edge else ""
         f, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save photo with this look",
-                                                     str(out_dir / f"{stem}_{look}{ext}"),
+                                                     str(out_dir / f"{stem}_{look}{size}{ext}"),
                                                      f"{fmt} (*{ext});;All files (*)")
         if not f:
             return
@@ -1732,6 +2192,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.save_btn.setEnabled(False)
         self._saving = f
         job = self._save_job()
+        job["long_edge"] = edge
 
         def work():
             t0 = time.time()
@@ -1741,12 +2202,21 @@ class DevelopTab(QtWidgets.QWidget):
             except Exception as e:
                 core.alog(f"Develop: save failed: {e}", "error", exc=True)
                 self.bridge.message.emit("save_error", e)
-        self.status.emit("Saving at full resolution...")
+        self.status.emit(f"Saving, long edge {edge} pixels..." if edge else "Saving at full resolution...")
         threading.Thread(target=work, daemon=True).start()
 
     def _set_info(self, text):
-        self.info_lbl.setText(text)
-        self.info_lbl.setToolTip(text)
+        m, bits = self.meta if not self.loading else {}, []
+        if m.get("iso"):
+            bits.append(f"ISO {int(m['iso'])}")
+        if m.get("focal"):
+            bits.append(f"{m['focal']:g} mm")
+        if m.get("fnumber"):
+            bits.append(f"f/{m['fnumber']:g}")
+        if m.get("exposure"):
+            t = float(m["exposure"])
+            bits.append(f"1/{round(1 / t)} s" if t < 0.3 else f"{t:g} s")
+        self.info_lbl.setText("   ".join([text, *bits]))
 
     def _look_slug(self):
         """The look's name for file names; 'edited' when the look is Original but
@@ -1762,7 +2232,8 @@ class DevelopTab(QtWidgets.QWidget):
     # ================================================================ videos
     def _video_mode(self, on):
         self.vid_row.setVisible(on)
-        for sec in (self.sec_spots, self.sec_crop, self.sec_lens):
+        self._size_allowed()
+        for sec in (self.sec_spots, self.sec_dust, self.sec_flat, self.sec_crop, self.sec_lens):
             sec.setEnabled(not on)
             sec.setToolTip("Spots, crop and lens correction are for photos (Detail, masks and the look work on "
                            "videos)" if on else "")
@@ -1803,6 +2274,7 @@ class DevelopTab(QtWidgets.QWidget):
             self._trims[key] = t
         self._show_trim()
         self.autosave_timer.start()
+        self.undo_timer.start()
 
     def _show_trim(self):
         t = self.trim()
@@ -1964,7 +2436,6 @@ class DevelopTab(QtWidgets.QWidget):
     def _write(job, f, src, progress=None):
         """Spots, dust, crop, then the look at full size; saved as f (.ora: layers)."""
         f = Path(f)
-        from . import batch as BT
         p = job["params"]
         extras = LN.prepare_extras(p, job.get("meta") or {})
         info = {}
@@ -1972,7 +2443,7 @@ class DevelopTab(QtWidgets.QWidget):
                         job.get("headroom", 1.0), meta=job.get("meta") or {}, dust=job["dust"],
                         progress=progress, extras=extras, info=info)
         if f.suffix.lower() != ".ora":
-            C.save_result(f, out, src)
+            C.save_result(f, BT.resize_long(out, job.get("long_edge", 0)), src)
             if job.get("legend", True):
                 BT.save_legends(f, info)
             return
@@ -2214,6 +2685,7 @@ class DevelopTab(QtWidgets.QWidget):
         self._update_spot_label()
         self.canvas.update()
         self._reprep()
+        self._commit_edit()
 
     def _update_spot_label(self):
         spots = self.params.get("spots") or []
@@ -2411,6 +2883,7 @@ class DevelopTab(QtWidgets.QWidget):
             self.params["crop"] = None if full else [round(float(v), 6) for v in rect]
             self._update_crop_label()
             self.autosave_timer.start()
+            self._commit_edit()
         self.canvas.update()
 
     def _aspect_changed(self, *_):
@@ -2431,6 +2904,7 @@ class DevelopTab(QtWidgets.QWidget):
             self.canvas.update()
             self._update_crop_label()
             self.autosave_timer.start()
+            self._commit_edit()
         else:
             self._reprep()
 
@@ -3143,20 +3617,24 @@ class DevelopTab(QtWidgets.QWidget):
         if self.src is None:
             return
         z, ox, oy, cw, ch = self.canvas.view()
+        _, params, steps = self._trying or (None, self.params, self.action_steps)
         with self.req_lock:
-            self.req = {"params": self._eff_params(copy.deepcopy(self.params)), "steps": copy.deepcopy(self.action_steps),
+            self.req = {"params": self._eff_params(copy.deepcopy(params)), "steps": copy.deepcopy(steps),
                         "clip": self.clip_chk.isChecked(),
                         "zoom": z, "ox": ox, "oy": oy, "cw": cw, "ch": ch, "quick": not full,
                         "original": self.orig_chk.isChecked(), "src": self.src, "ver": self.src_ver,
-                        "split": self.split_chk.isChecked(), "outclip": self.hist.show_clip,
+                        "split": self.split_chk.isChecked() and not self.crop_mode, "outclip": self.hist.show_clip,
                         "visualize": self.vis_chk.isChecked(), "an": self.analysis,
                         "headroom": self.headroom, "nlf": self.nlf, "maskctx": self._mask_ctx(),
                         "mask_show": self._mask_shown(), "mask_index": self.selected_adj or 0}
         self.req_event.set()
         if not full:
             self.full_timer.start()
-        if not self._suspend_autosave:
+        if not self._suspend_autosave and self._trying is None:
             self.autosave_timer.start()
+            self.undo_timer.start()
+            if full and self.tool == "look":
+                self.looks_timer.start()
 
     def _level(self, src, z):
         """The photo scaled to zoom z (< 1), cached via a power-of-two pyramid."""
@@ -3247,19 +3725,20 @@ class DevelopTab(QtWidgets.QWidget):
             if m.shape[1] != dw or m.shape[0] != dh:
                 m = cv2.resize(m, (dw, dh), interpolation=cv2.INTER_LINEAR)
             out = out * (1 - 0.55 * m[..., None]) + np.array([1.0, 0.1, 0.1], np.float32) * (0.55 * m[..., None])
-        if r.get("split") and steps and not r.get("visualize"):
-            before = C.run_steps(C.to_float(lv[sy0:sy1, sx0:sx1]), before_steps, dict(ctx, origin=(sx0, sy0)))
-            if before.shape[1] != dw or before.shape[0] != dh:
-                before = cv2.resize(before, (dw, dh), interpolation=interp)
-            mid = int(round((cw / 2 - max(0, (cw - dw) // 2))))
-            mid = min(max(mid, 0), dw)
-            out = out.copy()
-            out[:, :mid] = before[:, :mid]
-            if 0 < mid < dw:
-                out[:, mid] = 1.0
-        rgb = (np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8)
-        if r.get("clip"):
-            rgb = self._clip_overlay(rgb, lv[sy0:sy1, sx0:sx1], dw, dh, hr)
+        part = lv[sy0:sy1, sx0:sx1]
+
+        def finish(img):
+            v = (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)
+            return self._clip_overlay(v, part, dw, dh, hr) if r.get("clip") else v
+        rgb = finish(out)
+        if r.get("split") and not r.get("visualize"):        # the canvas shows it left of its divider
+            key = (r["ver"], round(scale, 6), sx0, sy0, sx1, sy1, dw, dh, hr, bool(r.get("clip")))
+            if self._before_cache[0] != key:
+                before = C.run_steps(C.to_float(part), before_steps, dict(ctx, origin=(sx0, sy0)))
+                if before.shape[1] != dw or before.shape[0] != dh:
+                    before = cv2.resize(before, (dw, dh), interpolation=interp)
+                self._before_cache = (key, finish(before))
+            r["before"] = self._before_cache[1]
         dx, dy = max(0, (cw - dw) // 2), max(0, (ch - dh) // 2)
         return rgb, dx, dy
 
@@ -3345,7 +3824,8 @@ class DevelopTab(QtWidgets.QWidget):
                 secs = time.time() - t0
                 if r["quick"]:
                     self._adapt_quick(secs)
-                self.bridge.message.emit("frame", (np_to_qimage(rgb), dx, dy, r["quick"], secs))
+                before = np_to_qimage(r["before"]) if r.get("before") is not None else None
+                self.bridge.message.emit("frame", (np_to_qimage(rgb), dx, dy, r["quick"], secs, before))
                 if not r["quick"]:
                     self._histogram(r)
             except Exception as e:
@@ -3354,10 +3834,15 @@ class DevelopTab(QtWidgets.QWidget):
 
     def _on_message(self, kind, payload):
         if kind == "frame":
-            img, dx, dy, quick, secs = payload
-            self.canvas.show_frame(img, dx, dy)
+            img, dx, dy, quick, secs, before = payload
+            self.canvas.show_frame(img, dx, dy, before)
             if not quick:
-                self.zoom_lbl.setText(f"{self.canvas.zoom * 100:.0f}%   preview {secs * 1000:.0f} ms")
+                self.zoom_lbl.setText(f"{self.canvas.zoom * 100:.0f}%")
+                self.zoom_lbl.setToolTip(f"Zoom. The preview took {secs * 1000:.0f} ms.")
+        elif kind == "look_thumb":
+            token, name, img = payload
+            if token == self._looks_token:
+                self.looks.set_thumb(name, img)
         elif kind == "loaded":
             self._loaded(*payload)
         elif kind == "prepared":
@@ -3392,6 +3877,9 @@ class DevelopTab(QtWidgets.QWidget):
                 for b in (self.save_btn, self.pick_btn):
                     b.setEnabled(True)
             self.canvas.set_message(f"Couldn't open {Path(path).name}")
+            wanted, self._film_wanted = self._film_wanted, None
+            if wanted is not None:
+                QtCore.QTimer.singleShot(0, lambda: self.load(wanted[0], fresh=wanted[1]))
             self.status.emit(f"Couldn't open {Path(path).name}: {e}")
         elif kind == "video_frame":
             self._show_video_frame(*payload)
@@ -3404,7 +3892,7 @@ class DevelopTab(QtWidgets.QWidget):
         elif kind == "video_saved":
             self._video_saved(*payload)
         elif kind == "save_progress":
-            self.status.emit(f"Saving at full resolution... {payload * 100:.0f}%")
+            self.status.emit(f"Saving... {payload * 100:.0f}%")
         elif kind == "saved":
             f, secs = payload
             self._saving = None
@@ -3424,6 +3912,9 @@ class DevelopTab(QtWidgets.QWidget):
             self.status.emit(f"Preview problem: {payload} - details in the log.")
 
     def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape and self.canvas.picking:
+            self.toggle_pick()
+            return
         if e.key() == Qt.Key_Escape and (self.crop_mode or self.canvas.tool is not None):
             if self.crop_mode:
                 self.toggle_crop(False)
@@ -3435,10 +3926,31 @@ class DevelopTab(QtWidgets.QWidget):
             else:
                 self.toggle_spot_tool(False)
             return
-        if e.key() == Qt.Key_Backslash and not e.isAutoRepeat():
-            self.orig_chk.setChecked(True)
+        k, ctrl = e.key(), bool(e.modifiers() & (Qt.ControlModifier | Qt.MetaModifier))
+        shift, alt = bool(e.modifiers() & Qt.ShiftModifier), bool(e.modifiers() & Qt.AltModifier)
+        if ctrl and not alt:
+            act = {(Qt.Key_Z, False): self.undo, (Qt.Key_Z, True): self.redo, (Qt.Key_Y, False): self.redo,
+                   (Qt.Key_E, False): lambda: self.show_tool("export"), (Qt.Key_C, True): self.copy_settings,
+                   (Qt.Key_V, True): self.paste_settings}.get((k, shift))
+        elif alt:
+            act = None
+        elif shift and k in (Qt.Key_Left, Qt.Key_Right) and self.canvas.before is not None:
+            act = lambda: self.canvas.set_divider(self.canvas.divider + (0.02 if k == Qt.Key_Right else -0.02))
+        elif shift:
+            act = None
         else:
+            act = {Qt.Key_L: lambda: self.show_tool("look"), Qt.Key_E: lambda: self.show_tool("adjust"),
+                   Qt.Key_C: lambda: self.show_tool("crop"), Qt.Key_S: lambda: self.show_tool("retouch"),
+                   Qt.Key_M: lambda: self.show_tool("masks"), Qt.Key_Y: self.split_chk.toggle,
+                   Qt.Key_J: self.clip_chk.toggle, Qt.Key_W: self.toggle_pick, Qt.Key_F: self.canvas.fit,
+                   Qt.Key_1: lambda: self.canvas.set_zoom(1.0), Qt.Key_Left: lambda: self.film.step(-1),
+                   Qt.Key_Right: lambda: self.film.step(1)}.get(k)
+            if k == Qt.Key_Backslash:
+                act = (lambda: None) if e.isAutoRepeat() else lambda: self.orig_chk.setChecked(True)
+        if act is None or (e.isAutoRepeat() and k not in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Z, Qt.Key_Backslash)):
             super().keyPressEvent(e)
+        else:
+            act()
 
     def keyReleaseEvent(self, e):
         if e.key() == Qt.Key_Backslash and not e.isAutoRepeat():
@@ -3451,4 +3963,5 @@ class DevelopTab(QtWidgets.QWidget):
             self._dust_stop.set()
         self.flush_settings()
         self.closing = True
+        self.film.close_strip()
         self.req_event.set()

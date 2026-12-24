@@ -1,6 +1,8 @@
 """Photo loading and labels for Unveil's Review tab (from the old Review tab)."""
 from __future__ import annotations
 
+import hashlib
+import os
 from pathlib import Path
 
 import cv2
@@ -96,4 +98,37 @@ def fit(rgb, w, h):
     if abs(s - 1) > 0.01:
         rgb = cv2.resize(rgb, (max(1, int(iw * s)), max(1, int(ih * s))),
                          interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+    return rgb
+
+
+def thumb_path(src, thumb_dir):
+    """Where a photo's thumbnail is kept (None: nowhere). The Library, Review and Develop
+    tabs use the same files, so each thumbnail is made once."""
+    if thumb_dir is None:
+        return None
+    try:
+        st = os.stat(src)
+    except OSError:
+        return None
+    # CR3 thumbnails were grey before 1.7.2
+    key = (f"{os.path.normcase(os.path.abspath(src))}|{st.st_size}|{int(st.st_mtime)}|{TW}x{TH}|upright"
+           + ("|colour" if str(src).lower().endswith(".cr3") else ""))
+    return Path(thumb_dir) / (hashlib.md5(key.encode("utf-8")).hexdigest() + ".jpg")
+
+
+def thumbnail(src, thumb_dir):
+    """A photo's or video's thumbnail (uint8 RGB), from the disk cache when it's there."""
+    cp = thumb_path(src, thumb_dir)
+    if cp is not None and cp.exists():
+        bgr = cv2.imdecode(np.fromfile(str(cp), np.uint8), cv2.IMREAD_COLOR)
+        if bgr is not None:
+            return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    rgb = fit(load_rgb(src, max(TW, TH) * 2), TW, TH)
+    if cp is not None:
+        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if ok:
+            try:
+                buf.tofile(str(cp))
+            except Exception:
+                pass
     return rgb

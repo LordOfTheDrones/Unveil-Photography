@@ -20,7 +20,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
 from .core import F
-from .widgets import ThumbCache, scrolled, splitter, COLORS, Bridge, PhotoCanvas, Section, accent, button, hbox, hint, np_to_qimage
+from .widgets import (Bridge, COLORS, ElideLabel, FillSlider, PhotoCanvas, Section, ThumbCache, accent, bar, button, even,
+                      hbox, hint, np_to_qimage, photo_grid, scrolled, splitter)
 
 from . import review_util as RU  # photo loading and status texts
 
@@ -85,10 +86,11 @@ class ReviewTab(QtWidgets.QWidget):
     # ================================================================ layout
     def _build(self):
         outer = QtWidgets.QVBoxLayout(self)
-        outer.setContentsMargins(6, 6, 6, 6)
+        outer.setContentsMargins(0, 0, 0, 0)
         main = QtWidgets.QWidget()                # everything above the Camera models pane
         lay = QtWidgets.QVBoxLayout(main)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
 
         top = Section("Check photos for blur", key="review:check")
         self.folder_edit = QtWidgets.QLineEdit()
@@ -105,42 +107,31 @@ class ReviewTab(QtWidgets.QWidget):
         self.stop_btn = button("Stop", lambda: self.stop.set())
         self.stop_btn.setEnabled(False)
         top.row(self.sub_chk, None, self.scan_btn, self.stop_btn)
-        lay.addWidget(top)
+        lay.addWidget(bar(top))
 
-        filt = QtWidgets.QHBoxLayout()
         self.show_box = QtWidgets.QComboBox()
         self.show_box.addItems(list(RU.SHOW))
         self.cam_box = QtWidgets.QComboBox()
         self.cam_box.addItem("All cameras")
         self.sort_box = QtWidgets.QComboBox()
         self.sort_box.addItems(list(RU.SORTS))
-        for w, lab in ((self.show_box, "Show"), (self.cam_box, "Camera"), (self.sort_box, "Sort")):
-            filt.addWidget(QtWidgets.QLabel(lab))
-            filt.addWidget(w)
+        for w in (self.show_box, self.cam_box, self.sort_box):
             w.activated.connect(lambda _=0: self.refresh())
         self.spot_btn = button("New sample", self.new_spot_sample,
                                "Pick a new random sample of photos the check judged sharp or slightly soft")
         self.burst_btn = button("Mark softer burst frames...", self.mark_burst_soft,
                                 "Mark every undecided 'softer than burst' frame shown for deletion")
-        filt.addWidget(self.spot_btn)
-        filt.addWidget(self.burst_btn)
-        filt.addStretch(1)
-        lay.addLayout(filt)
-        self.count_lbl = hint("")                 # wraps, so it never forces the window wider
-        lay.addWidget(self.count_lbl)
+        self.show_box.setMinimumWidth(260)
+        self.count_lbl = ElideLabel()             # cut short, so it never forces the window wider
+        self.count_lbl.setProperty("hint", True)
         self.mode_hint = hint("")
-        lay.addWidget(self.mode_hint)
+        lay.addWidget(bar([hint("Show", wrap=False), self.show_box, 6, hint("Camera", wrap=False), self.cam_box, 6,
+                           hint("Sort", wrap=False), self.sort_box, 6, self.spot_btn, self.burst_btn, None],
+                          [self.count_lbl],
+                          self.mode_hint, name="bar"))
 
         split = QtWidgets.QSplitter(Qt.Horizontal)
-        self.grid = QtWidgets.QListWidget()
-        self.grid.setViewMode(QtWidgets.QListView.IconMode)
-        self.grid.setIconSize(QtCore.QSize(TW, TH))
-        self.grid.setGridSize(QtCore.QSize(TW + 16, TH + 44))
-        self.grid.setResizeMode(QtWidgets.QListView.Adjust)
-        self.grid.setMovement(QtWidgets.QListView.Static)
-        self.grid.setUniformItemSizes(True)
-        self.grid.setWordWrap(True)
-        self.grid.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        self.grid = photo_grid(QtCore.QSize(TW, TH))
         self.grid.currentRowChanged.connect(lambda _: self._show_selected())
         self.grid.itemDoubleClicked.connect(lambda it: self.openInDevelop.emit(self._best_file(it.data(Qt.UserRole))))
         self.want_timer = QtCore.QTimer(self)
@@ -153,7 +144,7 @@ class ReviewTab(QtWidgets.QWidget):
 
         right_top = QtWidgets.QWidget()           # preview; details below it in their own scroll pane
         rl = QtWidgets.QVBoxLayout(right_top)
-        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setContentsMargins(16, 10, 16, 10)
         mode = QtWidgets.QHBoxLayout()
         self.mode_whole = QtWidgets.QRadioButton("Whole photo")
         self.mode_crop = QtWidgets.QRadioButton("Sharpest area at 100%")
@@ -167,9 +158,10 @@ class ReviewTab(QtWidgets.QWidget):
         self.preview.message = "Select a photo"
         self.preview.viewChanged.connect(lambda quick: self._draw_cached())
         rl.addWidget(self.preview, 1)
+        self.preview.fit_margin = 0
         details = QtWidgets.QWidget()
         rl = QtWidgets.QVBoxLayout(details)
-        rl.setContentsMargins(0, 2, 4, 0)
+        rl.setContentsMargins(16, 10, 16, 10)
         self.info = QtWidgets.QLabel()
         self.info.setWordWrap(True)
         self.info.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -177,7 +169,7 @@ class ReviewTab(QtWidgets.QWidget):
         self.keep_btn = button("Keep  (K)", lambda: self.decide("keep"))
         self.del_btn = button("Mark for deletion  (D)", lambda: self.decide("delete"))
         self.undo_btn = button("Undecided  (U)", lambda: self.decide(None))
-        rl.addWidget(hbox(self.keep_btn, self.del_btn, self.undo_btn, None))
+        rl.addWidget(even(3, self.keep_btn, self.del_btn, self.undo_btn))
         self.skip_chk = QtWidgets.QCheckBox("Skip this photo when cleaning into its output folder")
         self.skip_chk.toggled.connect(self._toggle_skip)
         rl.addWidget(self.skip_chk)
@@ -190,6 +182,9 @@ class ReviewTab(QtWidgets.QWidget):
         rl.addWidget(hint("Deleting sends only the cleaned copies to the Recycle Bin. Original photos are "
                           "never touched. Double-click a photo to open it in Develop."))
         rl.addStretch(1)
+        for w in (right_top, details):
+            w.setObjectName("panel")
+            w.setAttribute(Qt.WA_StyledBackground, True)
         right = splitter(Qt.Vertical, "review_right_split", [420, 260], right_top, scrolled(details))
         split.addWidget(right)
         split.setSizes(core.load_state().get("review_split", [700, 600]))
@@ -203,7 +198,7 @@ class ReviewTab(QtWidgets.QWidget):
         self.models_tree.setMinimumHeight(70)
         self.models_tree.itemSelectionChanged.connect(self._model_selected)
         self.models.row(self.models_tree)
-        self.sens = QtWidgets.QSlider(Qt.Horizontal)
+        self.sens = FillSlider()
         self.sens.setRange(0, 100)
         self.sens.setValue(int(F.DEFAULT_SENSITIVITY))
         self.sens_lbl = hint(self._sens_text(F.DEFAULT_SENSITIVITY), wrap=False)
@@ -217,8 +212,10 @@ class ReviewTab(QtWidgets.QWidget):
                              "Others use the general settings."))
         self.models.toggled.connect(lambda on: on and self._refresh_models())
         models_pane = QtWidgets.QWidget()
+        models_pane.setObjectName("strip")
+        models_pane.setAttribute(Qt.WA_StyledBackground, True)
         ml = QtWidgets.QVBoxLayout(models_pane)
-        ml.setContentsMargins(0, 0, 0, 0)
+        ml.setContentsMargins(16, 4, 16, 4)
         ml.addWidget(self.models)
         ml.addStretch(1)
         self.models_area = scrolled(models_pane)
@@ -245,7 +242,7 @@ class ReviewTab(QtWidgets.QWidget):
     # --- the Camera models pane: drag its handle to make it taller; hidden = just its header
     def _fit_models_pane(self):
         total = sum(self.vsplit.sizes()) or self.height()
-        head = self.models.head.sizeHint().height() + 6
+        head = self.models.head_row.sizeHint().height() + 10
         if self.models.is_open():
             want = int(core.load_state().get("review_models_h", 300))
             want = max(head + 120, min(want, total - 200))

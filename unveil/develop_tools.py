@@ -97,7 +97,7 @@ class SpotTool:
             self.owner.change_spot_size(1.2)
             return True
         if k == Qt.Key_Z and e.modifiers() & Qt.ControlModifier:
-            self.owner.undo_spot()
+            self.owner.redo() if e.modifiers() & Qt.ShiftModifier else self.owner.undo()
             return True
         return False
 
@@ -303,8 +303,7 @@ class Histogram(QtWidgets.QWidget):
 
     def __init__(self, parent=None, mode="waveform"):
         super().__init__(parent)
-        self.setMinimumHeight(150)
-        self.setMaximumHeight(190)
+        self.setFixedHeight(124)
         self.hist = None
         self.wave = None
         self._wave_img = None
@@ -390,7 +389,8 @@ class Histogram(QtWidgets.QWidget):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
         full = self.rect().adjusted(1, 1, -1, -1)
-        p.fillRect(full, QtGui.QColor("#15161a"))
+        p.fillRect(QtCore.QRectF(full.left(), full.top(), full.width(), full.height() - p.fontMetrics().height() - 6),
+                   QtGui.QColor(COLORS["bg"]))
         fm = p.fontMetrics()
         lab_h = fm.height() + 2
         r = QtCore.QRectF(full.left() + 2, full.top() + 6, full.width() - 4, full.height() - 8 - lab_h)
@@ -406,7 +406,7 @@ class Histogram(QtWidgets.QWidget):
             txt = SCOPE_LABELS[m]
             wtxt = fm.horizontalAdvance(txt)
             on = m == self.mode
-            p.setPen(QtGui.QColor(COLORS.get("accent", "#4da3ff") if on else "#7d8290"))
+            p.setPen(QtGui.QColor(COLORS.get("accent", "#4da3ff") if on else COLORS["muted"]))
             p.drawText(QtCore.QPointF(x, y), txt)
             self._label_rects[m] = QtCore.QRectF(x - 3, y - fm.ascent() - 2, wtxt + 6, fm.height() + 4)
             x += wtxt + 14
@@ -664,7 +664,7 @@ class BrushTool:
             self.owner.brush_toggle_erase()
             return True
         if k == Qt.Key_Z and e.modifiers() & Qt.ControlModifier:
-            self.owner.brush_undo()
+            self.owner.redo() if e.modifiers() & Qt.ShiftModifier else self.owner.undo()
             return True
         return False
 
