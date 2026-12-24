@@ -20,10 +20,11 @@ PLACES = {
     "paint": "Develop, while painting or removing spots",
     "photo": "Zoom (Develop, Review and Combine)",
     "viewer": "Compare and full screen",
+    "slideshow": "Slideshow",
 }
 # places whose keys work at the same moment, so one key can't mean two things there
 TOGETHER = {
-    "library": {"library"}, "viewer": {"viewer"}, "review": {"review", "photo"},
+    "library": {"library"}, "viewer": {"viewer"}, "slideshow": {"slideshow"}, "review": {"review", "photo"},
     "develop": {"develop", "paint", "photo"}, "paint": {"develop", "paint", "photo"},
     "photo": {"photo", "review", "develop", "paint"},
 }
@@ -37,6 +38,7 @@ def _stars(place):
 ACTIONS = [
     Action("library.compare", "library", "Compare the selected photos", ("C",)),
     Action("library.full_screen", "library", "Full screen", ("F11",)),
+    Action("library.slideshow", "library", "Slideshow", ("Ctrl+L",)),
     Action("library.copy", "library", "Copy edit", ("Ctrl+Shift+C",)),
     Action("library.paste", "library", "Paste edit", ("Ctrl+Shift+V",)),
     Action("library.search", "library", "Search", ("Ctrl+F",)),
@@ -92,6 +94,12 @@ ACTIONS = [
     Action("viewer.drop", "viewer", "Take the photo out of the comparison", ("Del",)),
     Action("viewer.full_screen", "viewer", "Full screen on or off", ("F11",)),
     *_stars("viewer"),
+
+    Action("slideshow.play", "slideshow", "Pause or go on", ("Space",)),
+    Action("slideshow.previous", "slideshow", "Previous photo", ("Left",)),
+    Action("slideshow.next", "slideshow", "Next photo", ("Right",)),
+    Action("slideshow.names", "slideshow", "Show file names", ("N",)),
+    Action("slideshow.full_screen", "slideshow", "Full screen on or off", ("F11",)),
 ]
 BY_ID = {a.id: a for a in ACTIONS}
 
@@ -160,7 +168,7 @@ def refused(id_, key):
     if key in _NEVER:
         return _NEVER[key]
     place, last = BY_ID[id_].place, key.split("+")[-1]
-    if last in ("Return", "Space") and place != "viewer":
+    if last in ("Return", "Space") and place not in ("viewer", "slideshow"):
         return "it presses the button in use"
     if place in ("library", "review") and last in _GRID and (last != "A" or key == "Ctrl+A"):
         return "it selects photos in the grid"

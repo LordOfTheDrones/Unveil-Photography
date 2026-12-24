@@ -27,6 +27,7 @@ from . import keywords as KW
 from . import library as LB
 from . import review_util as RU
 from . import shortcuts as SC
+from . import slideshow as SS
 from .core import F, H
 from ir_files import plain_reason
 from .keyword_panel import KeywordPanel
@@ -182,7 +183,10 @@ class LibraryTab(QtWidgets.QWidget):
         s.row(accent(button("Open in Develop", self.open_develop)))
         s.row(even(2, button("Compare", self.compare, "Look at the selected photos side by side with linked zoom ({library.compare})"),
                    button("Full screen", lambda: self.view_large(True),
-                          "The selected photo on the whole screen; Left / Right for the others ({library.full_screen})")))
+                          "The selected photo on the whole screen; Left / Right for the others ({library.full_screen})"),
+                   (button("Slideshow", self.slideshow,
+                           "Show the selected photos one after the other on the whole screen. With one or none "
+                           "selected: every photo shown here, except rejected ones ({library.slideshow})"), 2)))
         self.paste_btn = button("Paste edit...", self.paste_edit,
                                 "Give the selected photos the copied edit, or parts of it. Nothing is exported "
                                 "({library.paste})")
@@ -301,6 +305,7 @@ class LibraryTab(QtWidgets.QWidget):
         keys = [(f"rate{n}", lambda n=n: self.rate(n)) for n in range(6)] + [("reject", lambda: self.rate(-1))]
         keys += [(lab, lambda lab=lab: self.toggle_label(lab)) for lab in LB.LABELS]
         keys += [("compare", self.compare), ("full_screen", lambda: self.view_large(True)),
+                 ("slideshow", self.slideshow),
                  ("copy", self.copy_edit), ("paste", self.paste_edit), ("refresh", self._refresh_now),
                  ("search", self.focus_search), ("keywords", self.focus_keywords)]
         for key, fn in keys:
@@ -1109,6 +1114,32 @@ class LibraryTab(QtWidgets.QWidget):
         order = {id(e): i for i, e in enumerate(self.view)}
         sel.sort(key=lambda e: order.get(id(e), 0))
         self.viewer = CP.open_viewer(self, sel, self.view, self.rate_entries, self.openInDevelop.emit, full_screen)
+
+    def slideshow(self):
+        """The selected photos one after the other; with one or none selected, all that are shown,
+        from the selected one on."""
+        sel = self._selected()
+        ids = {id(e) for e in sel}
+        if len(sel) > 1:
+            photos = [e for e in self.view if id(e) in ids]
+        elif all(e["rating"] < 0 for e in self.view):       # looking through the rejected ones
+            photos = list(self.view)
+        else:
+            photos = [e for e in self.view if e["rating"] >= 0 or id(e) in ids]
+        start = next((i for i, e in enumerate(photos) if id(e) in ids), 0)
+        if not photos:
+            self.status.emit("There are no photos to show here.")
+            return
+        self.show_window = SS.open_slideshow(self, photos, start)
+        if len(sel) < 2:
+            self.show_window.ended.connect(self._after_slideshow)
+
+    def _after_slideshow(self, entry):
+        """Select the photo the slideshow stopped at."""
+        it = self.items.get(str(entry["path"]))
+        if it is not None:
+            self.grid.setCurrentItem(it)
+            self.grid.scrollToItem(it)
 
     def open_develop(self):
         sel = self._selected()
