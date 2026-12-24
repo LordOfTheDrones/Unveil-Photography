@@ -13,7 +13,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
 from .core import H, L
-from .widgets import Section, accent, button, even, hbox, hint, scroll_panel, wrap
+from .widgets import Section, accent, button, choose_wb, even, hbox, hint, scroll_panel, wrap
 
 Qt = QtCore.Qt
 
@@ -98,7 +98,7 @@ class CleanTab(QtWidgets.QWidget):
         self.format_box.addItems(list(core.RAW_FORMATS))
         s.row(self.format_box, label="RAW files to")
         self.rawwb_box = QtWidgets.QComboBox()
-        self.rawwb_box.addItems(list(core.RAW_WB_CHOICES))
+        choose_wb(self.rawwb_box, self.s.get("raw_wb", ""))
         s.row(self.rawwb_box, label="RAW white balance")
         self.layout_box = QtWidgets.QComboBox()
         self.layout_box.addItems(list(core.LAYOUT_CHOICES))
@@ -200,8 +200,8 @@ class CleanTab(QtWidgets.QWidget):
         self.output_edit.setText(s.get("output", ""))
         self.map_edit.setText(s.get("map", ""))
         self.recursive_chk.setChecked(bool(s.get("recursive")))
-        for box, key in ((self.format_box, "raw_format"), (self.rawwb_box, "raw_wb"),
-                         (self.layout_box, "layout"), (self.noise_box, "noise")):
+        choose_wb(self.rawwb_box, s.get("raw_wb") or "")
+        for box, key in ((self.format_box, "raw_format"), (self.layout_box, "layout"), (self.noise_box, "noise")):
             if s.get(key):
                 box.setCurrentText(s[key])
         self.bright.setValue(float(s.get("bright_stops") or 0))

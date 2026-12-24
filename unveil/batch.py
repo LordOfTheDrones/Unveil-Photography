@@ -76,7 +76,7 @@ def settings_for(src, own, current, mode, tag=None, copy_wb=False, tag_wb=True):
             params[k] = copy.deepcopy(d[k])
         s["params"] = params
     if tag_wb and tag and H.is_raw(Path(src)):
-        wb = LB.FILTERS.get(tag, (None, None))[1]
+        wb = LB.wb_for(src, tag)
         if wb and wb in core.RAW_WB_CHOICES:
             s["raw_wb"] = wb
     return s
@@ -127,6 +127,7 @@ def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quali
             raise RuntimeError("stopped")
         return out
     params = C.merge_params(copy.deepcopy(settings.get("params") or {}))
+    LB.filter_wb()                                     # your own white balances have names too
     raw_wb = core.RAW_WB_CHOICES.get(settings.get("raw_wb"), "as-shot")
     use_dt = (RAW_ENGINES.get(settings.get("engine"), "unveil") == "darktable" and H.is_raw(src) and dt is not None)
     headroom = C.RAW_HEADROOM if H.is_raw(src) else 1.0
