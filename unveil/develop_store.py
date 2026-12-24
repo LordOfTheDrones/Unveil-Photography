@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 
 from . import core
+import ir_files
+from ir_files import read_json, write_json
 
 
 def folder():
@@ -33,10 +35,10 @@ def exists(path):
 
 def get(path):
     try:
-        d = json.loads(_file(path).read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) and "params" in d else None
-    except Exception:
+        d = read_json(_file(path), log=core.alog)
+    except OSError:
         return None
+    return d if isinstance(d.get("params"), dict) else None
 
 
 def put(path, settings):
@@ -45,10 +47,12 @@ def put(path, settings):
 
 def restore(path, d):
     """Write settings read with get() back as they were, with the time they were saved."""
-    f = _file(path)
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
-    tmp.replace(f)
+    write_json(_file(path), d)
+
+
+def set_aside(path):
+    """Keep settings that can't be used out of the way (they aren't deleted)."""
+    ir_files.set_aside(_file(path), core.alog)
 
 
 def forget(path):
@@ -81,7 +85,7 @@ def describe(settings):
     if not settings:
         return ""
     bits = [settings.get("look") or settings.get("action_label") or "custom"]
-    if settings.get("engine", "").startswith("Darktable"):
+    if str(settings.get("engine")).startswith("Darktable"):
         bits.append("RAW: Darktable")
     return ", ".join(bits) + (f" (saved {settings['when'][:16]})" if settings.get("when") else "")
 

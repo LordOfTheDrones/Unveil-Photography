@@ -1,5 +1,5 @@
-Unveil 1.5.4 - clean, review, develop and colour infrared photos and videos
-=========================================================================
+Unveil - clean, review, develop and colour infrared photos and videos
+===================================================================
 Made for a full-spectrum Nikon D90 (also handles other cameras' RAW, JPEG,
 TIFF and video files).
 
@@ -17,6 +17,21 @@ Setting up on a computer (Windows 10/11)
 
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
+
+New in 1.18.1
+  A clean-up version: no new tools, but many problems fixed.
+  - Broken files: an empty, cut-off or wrongly named photo or video is refused with the
+    reason, in every tab, and the rest are still done. A JPEG that stops halfway still
+    opens in Develop, which says that part of it is missing.
+  - A damaged settings, tag or edit file no longer stops Unveil or a photo from opening.
+    The damaged file is kept beside the new one with .bad at the end of its name.
+  - A damaged hot-pixel map no longer stops RAW photos from opening in Develop.
+  - Photos with the same name from two cards or folders no longer replace or skip each
+    other when importing, cleaning or using Develop selected.
+  - Folders with accents or other alphabets in their name work in every tab on Windows.
+  - Develop: a photo opened for the first time no longer takes over the last photo's spots,
+    crop and masks. Automatic straightening no longer holds up the window.
+  - Clean: problems are counted and named instead of ending with "Finished".
 
 New in 1.18
   - Keywords (Library, Ctrl+K): type keywords for one or many selected photos. Click a

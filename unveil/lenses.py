@@ -11,6 +11,7 @@ are, which lens a photo was taken with, its flat field, and its noise model.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import numpy as np
 
 from . import core
 from .core import C
+from ir_files import cant_open
 
 _DB = None
 _DB_KEY = None
@@ -165,27 +167,40 @@ def flat_dir():
     return d
 
 
-def _slug(name):
-    return re.sub(r"[^A-Za-z0-9 _.-]+", "_", name).strip() or "flat"
+def _flat_file(name):
+    """The file of a flat field. Names with other letters than A-Z get a code after them, so that
+    two of them never share a file; one saved without the code (before 1.18.1) is still found."""
+    plain = re.sub(r"[^A-Za-z0-9 _.-]+", "_", name).strip() or "flat"
+    if plain == name.strip():
+        return flat_dir() / f"{plain}.npz"
+    old = flat_dir() / f"{plain}.npz"
+    if (_flat_info(old) or {}).get("name") == name:
+        return old
+    return flat_dir() / f"{plain}-{hashlib.md5(name.encode('utf-8')).hexdigest()[:8]}.npz"
+
+
+def _flat_info(f):
+    try:
+        with np.load(f, allow_pickle=False) as z:
+            return json.loads(str(z["info"]))
+    except Exception:
+        return None
 
 
 def flats():
     """[(name, info)] of the saved flat fields."""
     out = []
     for f in sorted(flat_dir().glob("*.npz")):
-        try:
-            with np.load(f, allow_pickle=False) as z:
-                info = json.loads(str(z["info"]))
+        info = _flat_info(f)
+        if info is not None:
             out.append((info.get("name", f.stem), info))
-        except Exception:
-            continue
     return out
 
 
 def load_flat(name):
     if not name:
         return None
-    f = flat_dir() / (_slug(name) + ".npz")
+    f = _flat_file(name)
     try:
         with np.load(f, allow_pickle=False) as z:
             return np.array(z["map"], np.float32)
@@ -201,7 +216,10 @@ def make_flat(name, paths, hotpixel_map=None, progress=None):
     for i, p in enumerate(paths):
         if progress:
             progress(i, len(paths), Path(p).name)
-        img, _ = C.load_photo(p, hotpixel_map)
+        try:
+            img, _ = C.load_photo(p, hotpixel_map)
+        except Exception as e:
+            raise cant_open(e, p) from e
         imgs.append(img)
         metas.append(meta_for(p))
     fmap = L.flat_from(imgs)
@@ -212,7 +230,7 @@ def make_flat(name, paths, hotpixel_map=None, progress=None):
     info = {"name": name, "camera": m.get("camera"), "lens": m.get("lens") or "", "focal": m.get("focal"),
             "fnumber": m.get("fnumber"), "photos": len(imgs), "made": time.strftime("%Y-%m-%d %H:%M"),
             "corner": round(corner, 3), "size": [int(imgs[0].shape[1]), int(imgs[0].shape[0])]}
-    f = flat_dir() / (_slug(name) + ".npz")
+    f = _flat_file(name)
     tmp = f.with_suffix(".tmp.npz")
     np.savez_compressed(tmp, map=fmap, info=json.dumps(info))
     os.replace(tmp, f)
@@ -222,7 +240,7 @@ def make_flat(name, paths, hotpixel_map=None, progress=None):
 
 def delete_flat(name):
     try:
-        (flat_dir() / (_slug(name) + ".npz")).unlink()
+        _flat_file(name).unlink()
     except OSError:
         pass
 

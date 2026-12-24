@@ -149,7 +149,7 @@ class Card(QtWidgets.QFrame):
                 b.setText("★")
                 b.setFocusPolicy(Qt.NoFocus)
                 b.setAccessibleName(f"{n} star{'s' if n > 1 else ''}")
-                b.setToolTip(f"{n} star{'s' if n > 1 else ''} (key {n}; 0 clears, R rejects)")
+                set_tip(b, f"{n} star{'s' if n > 1 else ''} ({{viewer.rate{n}}})")
                 b.clicked.connect(lambda _=False, n=n: rate(self, n))
                 foot.addWidget(b)
                 self.stars.append(b)

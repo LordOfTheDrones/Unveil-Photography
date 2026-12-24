@@ -13,9 +13,10 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
 from .core import H, L
-from .widgets import Section, accent, button, choose_wb, even, hbox, hint, scroll_panel, wrap
+from .widgets import Section, accent, button, choose_wb, even, hint, scroll_panel, wrap
 
 Qt = QtCore.Qt
+STOPPING = "Stopping after the files in progress..."
 
 
 class FileList(QtWidgets.QListWidget):
@@ -340,7 +341,7 @@ class CleanTab(QtWidgets.QWidget):
 
     def stop(self):
         self.runner.stop.set()
-        self.run_lbl.setText("Stopping after the files in progress...")
+        self.run_lbl.setText(STOPPING)
 
     # ================================================================ queue
     def add_to_queue(self):
@@ -436,6 +437,8 @@ class CleanTab(QtWidgets.QWidget):
                     self.refresh_queue()
                 elif kind == "done":
                     self._set_running(False)
+                    if self.run_lbl.text() == STOPPING:         # a watch or an estimate has nothing else to say
+                        self.run_lbl.setText("Stopped.")
                     self._notify_done(payload)
                     if payload == "queue":
                         self.set_prefix = ""
@@ -453,13 +456,15 @@ class CleanTab(QtWidgets.QWidget):
             return                                       # estimates and watching don't notify
         msg = run["summary"] or "Done."
         stopped = msg.startswith(("Stopped", "Queue stopped"))
-        failed = "failed" in msg or "Error" in msg
+        failed = "failed" in msg
+        problem = failed or "couldn't be cleaned" in msg
         if run["flagged"]:
             msg += f"\nBlur check: {run['flagged']} photo{'s' if run['flagged'] != 1 else ''} flagged - see the Review tab."
         elif run["flagged"] == 0:
             msg += "\nBlur check: no blurry photos."
-        title = ("Cleaning stopped" if stopped else "Clean queue finished" if mode == "queue" else "Cleaning finished")
-        self.notice.emit(title, msg, time.time() - run["t0"], stopped or failed)
+        title = ("Cleaning stopped" if stopped else "Clean queue finished" if mode == "queue" else
+                 "Cleaning failed" if failed else "Cleaning finished")
+        self.notice.emit(title, msg, time.time() - run["t0"], stopped or problem)
 
     def busy(self):
         return self.runner.busy

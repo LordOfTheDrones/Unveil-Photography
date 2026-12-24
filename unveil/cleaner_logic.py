@@ -9,7 +9,6 @@ import sys
 import threading
 import time
 import re
-import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent   # the program folder
@@ -17,6 +16,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import ir_hotpixel_fix as H  # noqa: E402  (needs the path above)
+from ir_files import plain_reason, read_json, write_json  # noqa: E402
 
 APP_NAME = "IR Hotpixel Cleaner"   # also the data folder name (shared settings)
 FRAME_COUNTER = re.compile(r"^\s*\d+/\d+ frames\s*$")
@@ -51,12 +51,19 @@ def settings_path():
     return H.app_data_dir() / "settings.json"
 
 
-def load_settings():
+def _checked(saved):
+    """Saved settings on top of the defaults, leaving out values of the wrong kind."""
     s = dict(DEFAULTS)
-    try:
-        s.update(json.loads(settings_path().read_text(encoding="utf-8")))
-    except Exception:
-        pass
+    for k, v in saved.items():
+        usual = DEFAULTS.get(k)
+        number = isinstance(usual, (int, float)) and isinstance(v, (int, float))
+        if usual is None or number or isinstance(v, type(usual)):
+            s[k] = v
+    return s
+
+
+def load_settings():
+    s = _checked(read_json(settings_path(), log=alog))
     # the program folder moved (or settings came from another computer): use the map
     # file of the same name next to the program
     mp = s.get("map")
@@ -67,11 +74,7 @@ def load_settings():
 
 def save_settings(s):
     try:
-        p = settings_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_name(p.name + ".tmp")          # never a half-written settings file
-        tmp.write_text(json.dumps(s, indent=2), encoding="utf-8")
-        os.replace(tmp, p)
+        write_json(settings_path(), s, indent=2)
     except Exception as e:
         alog(f"Couldn't save settings: {e}", "warning")
 
@@ -87,21 +90,15 @@ def queue_path():
 
 
 def load_queue():
-    try:
-        jobs = json.loads(queue_path().read_text(encoding="utf-8"))
-        return [j for j in jobs if isinstance(j, dict) and "settings" in j]
-    except Exception:
-        return []
+    jobs = read_json(queue_path(), list, log=alog)
+    return [dict(j, settings=_checked(j["settings"])) for j in jobs
+            if isinstance(j, dict) and isinstance(j.get("settings"), dict)]
 
 
 def save_queue(jobs):
     try:
-        p = queue_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
         keep = [{k: j[k] for k in ("id", "settings", "files", "added") if k in j} for j in jobs]
-        tmp = p.with_name(p.name + ".tmp")
-        tmp.write_text(json.dumps(keep, indent=2), encoding="utf-8")
-        os.replace(tmp, p)
+        write_json(queue_path(), keep, indent=2)
     except Exception as e:
         alog(f"Couldn't save the cleaning queue: {e}", "warning")
 
@@ -184,6 +181,8 @@ def check_settings(s, files=None):
     if files:
         if not s["output"]:
             return "Choose an output folder."
+        if all(H.is_inside(f, s["output"]) for f in files):
+            return "The chosen files are in the output folder already. Choose another output folder to clean them again."
         return None
     if not s["input"] or not Path(s["input"]).is_dir():
         return "Choose an input folder that exists, or add files to clean."
@@ -192,6 +191,9 @@ def check_settings(s, files=None):
     try:
         if Path(s["output"]).resolve() == Path(s["input"]).resolve():
             return "Choose an output folder different from the input folder."
+        if H.is_inside(Path(s["input"]).resolve(), Path(s["output"]).resolve()):
+            return ("The input folder is inside the output folder, where nothing is cleaned again. "
+                    "Choose another output folder.")
     except OSError:
         pass
     return None
@@ -1065,7 +1067,7 @@ class Runner:
                                        f"~{H.human_size(out_bytes)} of cleaned files."))
                 return
             clock = H.ProgressClock(items, model, n, sizes)
-            cleaned = []
+            cleaned, failed = [], []
             dlog = H.DiagLog(out_dir, args, maps, s.get("diag_note", "")) if s.get("diagnostics") else None
 
             def on_event(kind, payload):
@@ -1077,6 +1079,8 @@ class Runner:
                     if ok:
                         history.record(f, dst)
                         cleaned.append(f)
+                    else:
+                        failed.append(f)
                     if dlog:
                         dlog.file(f, args, ok, secs, dst, dg, history.fp(f))
                     for line in text.replace("\r", "\n").splitlines():
@@ -1086,7 +1090,9 @@ class Runner:
                 elif kind == "end":
                     done, total, cancelled = payload
                     msg = (f"Stopped after {done} of {total} files." if cancelled
-                           else f"Finished {done} files in {H.human_time(time.time() - t0)}.")
+                           else f"Finished {len(cleaned)} file{'s' if len(cleaned) != 1 else ''} in {H.human_time(time.time() - t0)}.")
+                    if failed:
+                        msg += f" {len(failed)} couldn't be cleaned: see the log."
                     log(msg)
                     self.q.put(("summary", msg))
 
@@ -1104,10 +1110,12 @@ class Runner:
             ok = True
         except SystemExit as e:
             log(f"Stopped: {e}")
+            self.q.put(("summary", f"Cleaning failed: {e}" if mode == "fix" else f"Stopped: {e}"))
         except Exception as e:
-            log(f"Error: {e}")
-            alog(f"Run failed: {e}", "error", exc=True)
-            self.q.put(("log", traceback.format_exc()))
+            why = plain_reason(e)
+            log(f"Error: {why}")
+            self.q.put(("summary", f"Cleaning failed: {why}" if mode == "fix" else f"Stopped by a problem: {why}"))
+            alog(f"Run failed: {e}", "error", exc=True)              # (with where in the code, for a bug report)
         finally:
             if final:
                 self.q.put(("done", mode))

@@ -110,6 +110,7 @@ def edit(path, add=(), remove=()):
     with LB.SIDECAR_LOCK:
         if not Path(path).is_file():
             raise FileNotFoundError("the photo isn't there any more")
+        LB.drop_empty_sidecar(path)
         old = sc.read_bytes().decode("utf-8") if sc.exists() else ""       # (bytes: line endings stay)
         if not old and not add:
             return

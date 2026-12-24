@@ -7,13 +7,12 @@ folder (%APPDATA%\\IR Hotpixel Cleaner). Nothing here imports a GUI toolkit.
 """
 from __future__ import annotations
 
-import json
 import sys
 import threading
 from pathlib import Path
 
 APP_NAME = "Unveil"
-VERSION = "1.18.0"
+VERSION = "1.18.1"
 HERE = Path(__file__).resolve().parent.parent          # the program folder
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -22,6 +21,7 @@ import ir_hotpixel_fix as H  # noqa: E402
 import ir_color as C  # noqa: E402
 import ir_focus as F  # noqa: E402,F401
 import ir_retouch as R  # noqa: E402,F401
+from ir_files import read_json, set_aside, write_json  # noqa: E402
 
 
 from . import cleaner_logic as L  # noqa: E402
@@ -61,6 +61,24 @@ def setup_logging():
     return path
 
 
+def start_afresh():
+    """Move the files the window is built from out of the way, after it couldn't be built.
+    Returns [(file, where it is now)], for put_back."""
+    files = (state_path(), L.settings_path(), L.queue_path())
+    moved = [(f, set_aside(f, L.alog)) for f in files if f.exists()]
+    with _STATE_LOCK:
+        _STATE["data"] = None
+    return [(f, bad) for f, bad in moved if bad]
+
+
+def put_back(moved):
+    for f, bad in moved:
+        try:
+            bad.replace(f)
+        except OSError:
+            pass
+
+
 # ------------------------------------------------------------------ app state
 def state_path():
     return data_dir() / "unveil_state.json"
@@ -76,10 +94,7 @@ def load_state():
     through save_state."""
     with _STATE_LOCK:
         if _STATE["data"] is None:
-            try:
-                _STATE["data"] = json.loads(state_path().read_text(encoding="utf-8"))
-            except Exception:
-                _STATE["data"] = {}
+            _STATE["data"] = read_json(state_path(), log=L.alog)
         return _STATE["data"]
 
 
@@ -105,10 +120,6 @@ def flush_state():
     if not data:
         return
     try:
-        p = state_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        tmp.replace(p)
+        write_json(state_path(), data, indent=2)
     except Exception:
         pass

@@ -1478,7 +1478,7 @@ def _():
         raise _Skip("PySide6 not installed here")
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     from unveil.app import MainWindow
-    from unveil import develop_tab as DTB
+    from unveil import develop_common as DC
 
     def wait(cond, secs=30):
         t = time.time()
@@ -1504,7 +1504,7 @@ def _():
         assert dv.params["nr_lum"] == 40 and dv.params["clarity"] == 25 and dv.params["lens_on"]
         # 2. a saved look brings its own (and leaves camera / lens settings alone)
         dv.params.update(tone_curve="sigmoid", clarity=60, nr_lum=10)
-        look = {k: v for k, v in dv.params.items() if k not in DTB.RETOUCH + DTB.CAMERA}
+        look = {k: v for k, v in dv.params.items() if k not in DC.RETOUCH + DC.CAMERA}
         lp = dv._user_dir() / "TestLook.json"
         C.save_look(lp, "TestLook", look, [], about="test")
         dv._fill_presets()
@@ -5774,6 +5774,606 @@ def _():
         w.develop.flush_settings()
         w.server.close()
         w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+# ================================================================ 1.18.1: problems found in the big check
+@check("card import: two cards with the same folder and file names never overwrite each other")
+def _():
+    from unveil import library as LB
+    d = TMP / "two_cards"
+    cards = [d / c / "100CANON" for c in "AB"]
+    for i, c in enumerate(cards):
+        c.mkdir(parents=True)
+        (c / "IMG_0001.CR3").write_bytes(bytes([65 + i]) * 90000)          # same name and size, other photo
+        (c / "IMG_0002.CR3").write_bytes(b"the same photo on both" * 4000)
+    todo, dup = LB.plan_import(cards, d / "lib")
+    assert len(todo) == 3 and len({str(t).lower() for _, t in todo}) == 3, [t.name for _, t in todo]
+    assert [s.name for s, _ in dup] == ["IMG_0002.CR3"]
+    done = LB.copy_files(todo)
+    assert sorted(p.read_bytes()[:1] for p in done if "0001" in p.name) == [b"A", b"B"]
+    assert not LB.plan_import(cards, d / "lib")[0], "a second import would copy them again"
+    # the counter has started again: same name, same size, another photo
+    (cards[0] / "IMG_0001.CR3").write_bytes(b"C" * 90000)
+    todo, _dup = LB.plan_import([cards[0]], d / "lib")
+    assert [t.name for _, t in todo] == ["IMG_0001_2.CR3"], todo
+    # the card is pulled out half-way: no half photo stays behind
+    real = LB.shutil.copy2
+
+    def half(src, dst):
+        Path(dst).write_bytes(b"C" * 10)
+        raise OSError("device not ready")
+    LB.shutil.copy2 = half
+    try:
+        LB.copy_files(todo)
+        raise AssertionError("the problem wasn't reported")
+    except OSError:
+        pass
+    finally:
+        LB.shutil.copy2 = real
+    assert not list((d / "lib").rglob("*.part"))
+
+
+@check("develop selected: same names in different folders all get saved, a RAW and its JPEG once")
+def _():
+    from unveil import batch as BT
+    cur = {"params": C.default_params(), "steps": [], "look": "Demo"}
+    d = TMP / "same_names"
+    e = lambda *p: {"path": d.joinpath(*p), "twin": None, "outputs": [], "tag": ""}
+    es = [e("a", "1", "IMG_1.JPG"), e("a", "2", "IMG_1.JPG"), e("b", "2", "IMG_1.JPG"), e("a", "1", "IMG_1.CR3")]
+    todo, left = BT.plan(es, cur, BT.CURRENT_ALL, out_dir=d / "out")
+    names = [o.name for _, _, o in todo]
+    assert names == ["IMG_1_Demo.tif", "IMG_1_Demo_2.tif", "IMG_1_Demo_2_2.tif"], names
+    assert left["same"] == 1 and left["exists"] == 0, left
+    assert [o.name for _, _, o in BT.plan(es, cur, BT.CURRENT_ALL, out_dir=d / "out")[0]] == names
+
+
+@check("cleaning: a RAW saved as JPEG and the camera's own JPEG get a file each")
+def _():
+    from unveil import cleaner_logic as CL
+    d = TMP / "clash" / "in"
+    files = [d / "DSC_1.JPG", d / "DSC_1.NEF", TMP / "clash" / "other" / "in" / "DSC_1.NEF"]
+    s = dict(CL.DEFAULTS, input=str(d), output=str(TMP / "clash" / "out"), raw_format="JPEG")
+    args = CL.build_args(s, set_global=False)
+    args.raw_output = "tif+jpg"
+    H.give_own_names(files, args, s["output"])
+    outs = [[p.name for p in H.expected_outputs(f, args, s["output"])] for f in files]
+    flat = [str(p).lower() for f in files for p in H.expected_outputs(f, args, s["output"])]
+    assert len(set(flat)) == len(flat) == 5, outs
+    assert outs[0] == ["DSC_1_clean.JPG"] and outs[1] == ["DSC_1_clean.tif", "DSC_1_clean_2.jpg"], outs
+    again = CL.build_args(s, set_global=False)
+    again.raw_output = "tif+jpg"
+    H.give_own_names(files[::-1], again, s["output"])                 # any order: the same names
+    assert outs == [[p.name for p in H.expected_outputs(f, again, s["output"])] for f in files]
+
+
+@check("cleaning: a problem is reported as one, not as 'finished'; folders inside each other are explained")
+def _():
+    from unveil import cleaner_logic as CL
+    d = TMP / "clean_problem"
+    (d / "in").mkdir(parents=True)
+    cv2.imwrite(str(d / "in" / "good.png"), scene(120, 90))
+    (d / "in" / "broken.png").write_bytes(b"not a picture")
+
+    def run(**kw):
+        r = CL.Runner()
+        r._run(dict(CL.DEFAULTS, input=str(d / "in"), output=str(d / "out"), map="", skip_existing=False, **kw), "fix")
+        got = []
+        while not r.q.empty():
+            got.append(r.q.get())
+        return [v for k, v in got if k == "summary"][-1]
+    cores, H.plan_cores = H.plan_cores, lambda *a, **k: (1, 1)          # in this process, as in the other tests
+    text = run()
+    assert "Finished 1 file " in text and "1 couldn't be cleaned" in text, text
+    real = H.process_files
+
+    def full(*a, **k):
+        raise OSError("No space left on device")
+    H.process_files = full
+    try:
+        text = run()
+    finally:
+        H.process_files, H.plan_cores = real, cores
+    assert text.startswith("Cleaning failed") and "No space left" in text, text
+    s = dict(CL.DEFAULTS, input=str(d / "out" / "sub"), output=str(d / "out"))
+    (d / "out" / "sub").mkdir(parents=True, exist_ok=True)
+    assert "inside the output folder" in (CL.check_settings(s) or "")
+    assert "in the output folder already" in (CL.check_settings(s, [str(d / "out" / "sub" / "x.jpg")]) or "")
+    assert CL.check_settings(dict(s, input=str(d / "in"))) is None
+
+
+@check("folders with accents or other alphabets: photos are read and saved at full quality (as on Windows)")
+def _():
+    from unveil import batch as BT
+    import ir_files as IO
+    d = TMP / "Fotos Zürich Ωμέγα"
+    d.mkdir()
+    img = np.random.default_rng(3).integers(0, 65535, (40, 60, 3), np.uint16)
+    read, write = cv2.imread, cv2.imwrite                        # OpenCV on Windows can't open such names
+    cv2.imread = lambda p, *a: read(p, *a) if str(p).isascii() else None
+    cv2.imwrite = lambda p, *a: write(p, *a) if str(p).isascii() else False
+    try:
+        for ext in (".tif", ".png", ".jpg"):
+            f = C.save_result(d / f"é{ext}", img, quality=100)
+            back, _info = C.load_photo(f)
+            assert back.dtype == (np.uint8 if ext == ".jpg" else np.uint16), (ext, back.dtype)
+            assert ext == ".jpg" or np.array_equal(back, img), ext
+        H.save_rgb(d / "ü.png", img, None, 95)
+        assert np.array_equal(C.load_photo(d / "ü.png")[0], img)
+        assert not IO.write_picture(d / "no folder" / "x.png", img) and IO.read_picture(d / "none.png") is None
+        s = {"params": C.default_params(), "steps": [], "look": "Demo"}
+        done, failed = BT.develop_many([(d / "é.tif", s, d / "out.png")])
+        assert done and not failed, failed
+    finally:
+        cv2.imread, cv2.imwrite = read, write
+    real, ran = (H._exiftool, H.subprocess.run), []
+    H._exiftool, H.subprocess.run = lambda: "exiftool", lambda cmd, **k: ran.append((cmd, k.get("input")))
+    try:
+        H.copy_metadata(d / "a.nef", d / "b.tif")
+        H.copy_metadata("/x/a.nef", "/x/b.tif")
+    finally:
+        H._exiftool, H.subprocess.run = real
+    assert ran[0][0][-2:] == ["-@", "-"] and str(d / "b.tif") in ran[0][1].decode("utf-8").splitlines()
+    assert ran[1][0][-1] == "/x/b.tif" and ran[1][1] is None
+
+
+@check("flat fields: names in other alphabets don't replace each other; older files are still found")
+def _():
+    from unveil import lenses as LN
+    fs = [LN._flat_file(n) for n in ("Нижний", "Верхний", "wide 24mm")]
+    assert len(set(fs)) == 3 and fs[2].name == "wide 24mm.npz", fs
+    old = LN.flat_dir() / "Z_rich.npz"
+    np.savez_compressed(old, map=np.ones((2, 2), np.float32), info=json.dumps({"name": "Zürich"}))
+    try:
+        assert LN.load_flat("Zürich") is not None and LN._flat_file("Zorich é") != old
+        assert "Zürich" in [n for n, _ in LN.flats()]
+    finally:
+        LN.delete_flat("Zürich")
+    assert not old.exists()
+
+
+@check("Library: new exports show at once; a locked folder, a removed folder and a late search are handled (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import library as LB
+    from unveil.app import MainWindow
+    d = TMP / "lib_check"
+    for sub in ("one", "two", "out/Color"):
+        (d / sub).mkdir(parents=True)
+    for sub, n in (("one", "P_1.jpg"), ("one", "P_2.jpg"), ("two", "P_3.jpg")):
+        cv2.imwrite(str(d / sub / n), scene(120, 90))
+
+    def wait(ok, secs=20):
+        t = time.time()
+        while not ok() and time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "took too long"
+    keep = core.load_settings().get("output")
+    core.save_settings(dict(core.load_settings(), output=str(d / "out")))
+    w = MainWindow()
+    lib, real = w.library, LB.write_sidecar
+    names = lambda: [Path(e["path"]).name for e in getattr(lib, "entries", [])]
+    try:
+        lib.open_folder(d / "one")
+        wait(lambda: names() == ["P_1.jpg", "P_2.jpg"])
+        assert not any(e["edited"] for e in lib.entries)
+        cv2.imwrite(str(d / "out" / "Color" / "P_1_Demo.jpg"), scene(60, 40))
+        lib.load_folder()
+        wait(lambda: any(e["edited"] for e in lib.entries))
+        # a card that can't be written to: said so, nothing pretends to be saved, the rest goes on
+        said = []
+        lib.status.connect(said.append)
+
+        def locked(p, **kw):
+            if Path(p).name == "P_1.jpg":
+                raise PermissionError(13, "Permission denied")
+            real(p, **kw)
+        LB.write_sidecar = locked
+        lib.grid.selectAll()
+        lib.set_label("red", True)
+        lib.rate(4)
+        LB.write_sidecar = real
+        assert [(e["labels"], e["rating"]) for e in lib.entries] == [([], 0), (["red"], 4)], lib.entries
+        assert LB.read_sidecar(d / "one" / "P_2.jpg") == (4, ["red"])
+        assert sum("Couldn't save that for 1 photo" in t for t in said) == 2, said
+        # a similar-photo search that ends after another folder was opened
+        old = lib.folder
+        lib.open_folder(d / "two")
+        wait(lambda: names() == ["P_3.jpg"])
+        lib._similar_done(old, [[{"path": d / "one" / "P_1.jpg", "best": True}]], 2, 1.0, "")
+        assert not lib.sim and len(lib.view) == 1, "the new folder went empty"
+        # a folder taken out of the library while it is being read
+        lib.set_roots([str(d / "one"), str(d / "two")])
+        lib.load_folder()
+        lib.remove_root(str(d / "two"))
+        end = time.time() + 0.6
+        while time.time() < end:
+            app.processEvents()
+        assert lib.folder is None and not lib.entries and not lib.view and not lib.grid.count()
+    finally:
+        LB.write_sidecar = real
+        core.save_settings(dict(core.load_settings(), output=keep or ""))
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@check("Review: the details follow Keep and Delete at once (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil.app import MainWindow
+    w = MainWindow()
+    try:
+        rv = w.review
+        rv.view = [{"src": str(TMP / f"r{i}.jpg"), "status": "motion", "reason": "x", "camera": "c"} for i in (1, 2)]
+        rv._fill_grid()
+        rv.grid.setCurrentRow(1)
+        rv.view[1]["rejected"] = True
+        assert rv._current() is rv.view[1] and rv._current()["rejected"]
+    finally:
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@check("Develop: Reset photo also takes the hotspot, lens and flat-field correction off the picture (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil.app import MainWindow
+    f = TMP / "reset_grey.png"
+    cv2.imwrite(str(f), np.full((400, 600, 3), 120, np.uint8))
+    w = MainWindow()
+    dv = w.develop
+
+    def wait(ok, secs=20):
+        t = time.time()
+        while not ok() and time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "took too long"
+    try:
+        dv.load(str(f))
+        wait(lambda: not dv.loading and dv.src is not None)
+        middle = lambda: float(np.mean(dv.src[200, 300]))
+        plain = middle()
+        dv.params["hot_bright"] = 80
+        dv._reprep()
+        wait(lambda: middle() < plain - 5)
+        dv.reset_all()
+        assert dv.params["hot_bright"] == 0
+        wait(lambda: abs(middle() - plain) < 0.5)
+        dv.undo()
+        wait(lambda: middle() < plain - 5)
+    finally:
+        dv.flush_settings()
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@check("Develop: straightening runs in the background, a late answer is dropped, tool hints go with the tool (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import develop_tab as DT
+    from unveil.app import MainWindow
+    a, b = TMP / "late_a.png", TMP / "late_b.png"
+    for f, seed in ((a, 71), (b, 72)):
+        cv2.imwrite(str(f), scene(600, 400, seed))
+    w = MainWindow()
+    dv, real = w.develop, DT.R.auto_straighten
+
+    def wait(ok, secs=20):
+        t = time.time()
+        while not ok() and time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "took too long"
+
+    def load(f):
+        dv.load(str(f))
+        wait(lambda: not dv.loading and dv.src is not None and dv.src_info.get("name") == f.name)
+
+    def slow(_img):
+        time.sleep(0.6)
+        return 1.5
+    DT.R.auto_straighten = slow
+    try:
+        w.tabs.setCurrentWidget(dv)
+        load(a)
+        t = time.time()
+        dv.auto_straighten()
+        assert time.time() - t < 0.3, "the window waited"
+        wait(lambda: dv.params["angle"] == 1.5)
+        dv.auto_straighten()
+        load(b)                                                   # another photo before the answer
+        wait(lambda: not any(th.name == "develop-measure" for th in DT.threading.enumerate()))
+        app.processEvents()
+        assert dv.params["angle"] == 0, "the late answer turned the wrong photo"
+        dv._flat_done({"name": "x", "photos": 3, "corner": 0.8}, None, object())
+        assert not dv.params["flat"], "a flat field was switched on for another photo"
+        # the hint is there while the tool is, comes back with the tab and goes with the tool
+        dv.show_tool("retouch")
+        text = w.status_text()
+        assert text.startswith("Click each spot"), text
+        w.tabs.setCurrentWidget(w.clean)
+        assert w.status_text() == ""
+        w.tabs.setCurrentWidget(dv)
+        assert w.status_text() == text
+        dv.show_tool("adjust")
+        assert w.status_text() == ""
+    finally:
+        DT.R.auto_straighten = real
+        dv.flush_settings()
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@check("Develop: a photo opened for the first time doesn't take over the last photo's spots, crop and masks (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil.app import MainWindow
+    fs = [TMP / f"carry_{i}.png" for i in (1, 2)]
+    for i, f in enumerate(fs):
+        cv2.imwrite(str(f), scene(600, 400, 80 + i))
+    w = MainWindow()
+    dv = w.develop
+
+    def load(f):
+        dv.load(str(f))
+        t = time.time()
+        while (dv.loading or dv.src is None or dv.src_info.get("name") != f.name) and time.time() - t < 20:
+            app.processEvents()
+            time.sleep(0.01)
+    try:
+        load(fs[0])
+        dv.add_spot(300, 200)
+        dv.params.update(angle=2.0, crop=[0.1, 0.1, 0.6, 0.6], saturation=20)
+        dv._reprep()
+        load(fs[1])
+        neutral = C.default_params()
+        assert all(dv.params[k] == neutral[k] for k in ("spots", "angle", "crop", "local")), dv.params
+        assert dv.src.shape[:2] == (400, 600) and dv.params["saturation"] == 20            # the look goes along
+        load(fs[0])
+        assert len(dv.params["spots"]) == 1 and dv.params["angle"] == 2.0 and dv.params["crop"]
+    finally:
+        dv.flush_settings()
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+def broken_files(folder):
+    """Files as a failed copy, a dying card or a wrong name leaves them."""
+    folder.mkdir()
+    ok, jpg = cv2.imencode(".jpg", scene(600, 400, 90))
+    ok2, png = cv2.imencode(".png", scene(600, 400, 91))
+    assert ok and ok2
+    noise = np.random.default_rng(5).integers(0, 256, 60000, np.uint8).tobytes()
+    for ext in (".jpg", ".png", ".tif", ".nef", ".cr3", ".dng", ".mp4"):
+        (folder / f"empty{ext}").write_bytes(b"")
+        (folder / f"noise{ext}").write_bytes(noise)
+    (folder / "half.png").write_bytes(png.tobytes()[:len(png) // 2])
+    (folder / "half.jpg").write_bytes(jpg.tobytes()[:len(jpg) // 2])
+    (folder / "photo.nef").write_bytes(jpg.tobytes())                      # a JPEG called .nef
+    (folder / "folder.jpg").mkdir()
+    return folder
+
+
+@check("broken files: empty, cut-off and mislabelled files are refused in plain words, one by one")
+def _():
+    import errno
+    from ir_files import jpeg_cut_off, plain_reason
+    from unveil import batch as BT, combine as CB
+    d = broken_files(TMP / "broken")
+    for f in sorted(d.iterdir()):
+        if f.suffix == ".mp4":
+            continue
+        try:
+            _img, info = C.load_photo(f)
+        except Exception as e:
+            why = plain_reason(e, f)
+            assert why in ("the file is empty", "it is a folder, not a photo",
+                           "the file is damaged, or isn't a kind Unveil can read"), (f.name, why)
+        else:
+            assert f.name == "half.jpg" and info["cut_off"], f.name      # the half that is there can be used
+    good = d / "good.jpg"
+    cv2.imwrite(str(good), scene(600, 400, 92))
+    assert "cut_off" not in C.load_photo(good)[1] and not jpeg_cut_off(good)
+    assert plain_reason(OSError(errno.ENOSPC, "x")) == "the disk is full"
+    assert plain_reason(ValueError("choose two photos")) == "choose two photos"
+    # one of several photos: the others are still done, and the message names the broken one
+    edit = {"params": C.default_params(), "steps": [], "look": "x"}
+    done, bad = BT.develop_many([(d / "noise.nef", edit, d / "1.tif"), (good, edit, d / "2.tif"),
+                                 (d / "empty.mp4", edit, d / "3.mp4")])
+    assert len(done) == 1 and (d / "2.tif").is_file() and [Path(b[0]).name for b in bad] == ["noise.nef", "empty.mp4"]
+    assert "empty" in bad[1][1], bad
+    try:
+        CB.stack_run([str(good), str(d / "noise.dng")])
+        raise AssertionError("stacked a broken file")
+    except ValueError as e:
+        assert "noise.dng" in str(e), e
+    left = [f.name for f in d.iterdir() if ".part" in f.name]
+    assert not left, left
+
+
+@check("broken files: a damaged settings, tag, queue or edit file is kept aside and never stops Unveil")
+def _():
+    from ir_files import read_json, write_json
+    from unveil import cleaner_logic as CL, core, library as LB
+    f = TMP / "small.json"
+    write_json(f, {"a": 1})
+    assert read_json(f) == {"a": 1} and read_json(TMP / "none.json") == {}
+    for junk in (b"", b"\0" * 200, b'{"a": ', b"[1]", b"null", b"\xff\xfe\x00"):
+        f.write_bytes(junk)
+        assert read_json(f) == {} and not f.exists() and (TMP / "small.json.bad").read_bytes() == junk, junk
+    # filter tags: tagging one more photo after the damage doesn't destroy what can be rescued
+    tags = TMP / "tags.json"
+    tags.write_text('{"tags": {"x|one": "r72", "x|two": "r7')
+    store = LB.TagStore(tags)
+    assert store.tags == {}
+    store.set(["/x/three.jpg"], "r72")
+    assert "x|one" in (TMP / "tags.json.bad").read_text() and LB.TagStore(tags).tags
+    for odd in ("[1]", '{"tags": null}', '{"tags": 5}', '{"tags": {"a": null}}'):
+        tags.write_text(odd)
+        assert LB.TagStore(tags).tags == {}, odd
+    s = CL._checked({"input": 5, "workers": "many", "noise": None, "output": "/out", "bright_stops": 1})
+    assert s["input"] == "" and s["workers"] == 0 and s["noise"] == "Normal", s
+    assert s["output"] == "/out" and s["bright_stops"] == 1
+    q, before = CL.queue_path(), None
+    if q.exists():
+        before = q.read_bytes()
+    try:
+        q.write_text('[{"id": "a", "settings": {"noise": null}}, {"id": "b", "settings": 3}, 7]')
+        jobs = CL.load_queue()
+        assert [j["id"] for j in jobs] == ["a"] and CL.job_summary(jobs[0])
+    finally:
+        q.unlink(missing_ok=True)
+        if before is not None:
+            q.write_bytes(before)
+    # start_afresh and put_back, for a window that couldn't be built
+    state, old = core.state_path(), dict(core.load_state())
+    try:
+        write_json(state, {"tab": "zz"})
+        moved = core.start_afresh()
+        assert state in [a for a, _b in moved] and not state.exists() and core.load_state() == {}
+        core.put_back(moved)
+        assert read_json(state) == {"tab": "zz"}
+    finally:
+        core._STATE["data"] = old
+        write_json(state, old)
+
+
+@check("broken files: ratings and keywords are saved although the photo's .xmp file is empty; a damaged one is named")
+def _():
+    from unveil import keywords as KW, library as LB
+    p = TMP / "xmp_broken.jpg"
+    cv2.imwrite(str(p), scene(60, 40, 93))
+    sc = LB.sidecar(p)
+    for junk in (b"", b"\0" * 50):
+        sc.write_bytes(junk)
+        LB.write_sidecar(p, rating=4)
+        assert LB.read_sidecar(p)[0] == 4, junk
+        sc.write_bytes(junk)
+        KW.edit(p, ["tree"])
+        assert KW.of_photo([p]) == ["tree"], junk
+    sc.write_bytes(b"<x:xmpmeta")                             # something is in it: left alone, and said
+    for new in ({"rating": 4}, {"labels": ["red"]}):
+        try:
+            LB.write_sidecar(p, **new)
+            raise AssertionError("nothing was saved, and nothing said so")
+        except ValueError as e:
+            assert "xmp_broken.jpg.xmp" in str(e) and sc.read_bytes() == b"<x:xmpmeta"
+
+
+@check("broken files: a damaged hot-pixel map is named, and a failed save leaves nothing behind")
+def _():
+    import ir_retouch
+    m = TMP / "broken_map.npz"
+    for junk in (b"", b"junk" * 50):
+        m.write_bytes(junk)
+        try:
+            H.load_map(m)
+            raise AssertionError("read a damaged map")
+        except H.MapDamaged as e:
+            assert "broken_map.npz" in str(e)
+    real = ir_retouch.os.replace
+
+    def full(*_a):
+        raise OSError(28, "No space left on device")
+    out = TMP / "full.ora"
+    ir_retouch.os.replace = full
+    try:
+        ir_retouch.save_ora(out, [("a", np.zeros((8, 8, 3), np.float32), True)])
+        raise AssertionError("saved")
+    except OSError:
+        pass
+    finally:
+        ir_retouch.os.replace = real
+    assert not list(TMP.glob("full.ora*"))
+
+
+@check("Develop: a photo that can't be opened says why, and never changes the last photo's edit (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import develop_store as DS
+    from unveil.app import MainWindow
+    d = broken_files(TMP / "broken_open")
+    good = d / "good.png"
+    cv2.imwrite(str(good), scene(600, 400, 94))
+    w = MainWindow()
+    dv, said = w.develop, []
+    dv.status.connect(said.append)
+
+    def load(f, meanwhile=lambda: None):
+        dv.load(str(f))
+        meanwhile()
+        t = time.time()
+        while dv.loading and time.time() - t < 20:
+            app.processEvents()
+            time.sleep(0.01)
+        t = time.time()
+        while time.time() - t < 0.15:                                      # frames drawn late
+            app.processEvents()
+            time.sleep(0.01)
+    try:
+        for bad in ("empty.nef", "noise.jpg", "half.png", "noise.mp4"):
+            load(good)
+            assert dv.src is not None
+            dv.params["contrast"] = 25
+            dv.flush_settings()
+            load(d / bad)
+            assert dv.src is None and dv.canvas.message.startswith(f"Couldn't open {bad}: the file is"), \
+                (bad, dv.canvas.message)
+            assert said[-1] == dv.canvas.message and dv.canvas.img is None
+            dv.params["contrast"] = -60                                    # a slider moved with nothing open
+            dv.request(True)
+            dv.flush_settings()
+            assert DS.get(good)["params"]["contrast"] == 25, bad
+        load(d / "half.jpg")
+        assert dv.src is not None and "half.jpg is cut off" in said[-1], said[-1]
+        # a slider moved while a photo is opening: the picture follows once it's open
+        load(good, lambda: dv.params.update(hot_bright=80.0))
+        t = time.time()
+        while abs(int(dv.src.mean()) - int(dv.base.mean())) < 3 and time.time() - t < 10:
+            app.processEvents()
+            time.sleep(0.01)
+        assert dv.params["hot_bright"] == 80 and abs(int(dv.src.mean()) - int(dv.base.mean())) >= 3, "not shown"
+        # the edit saved for a photo is damaged: the photo opens all the same
+        DS.put(good, {"params": {"mixer": None, "local": [None]}, "steps": 5})
+        load(good)
+        assert dv.src is not None and dv.src_info["name"] == "good.png"
+        load(d / "gone.png")
+        assert "isn't there any more" in said[-1]
+    finally:
+        dv.flush_settings()
+        w.server.close()
         w.deleteLater()
         app.processEvents()
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6 import QtCore, QtWidgets
 
 from . import core
+from ir_files import plain_reason
 from .widgets import Bridge, Section, button, hint
 
 Qt = QtCore.Qt
@@ -201,7 +202,7 @@ class MapLearnSection(Section):
                 self._check(st)
             except Exception as e:
                 core.alog(f"Map training failed: {e}", "error", exc=True)
-                self.bridge.message.emit("failed", str(e))
+                self.bridge.message.emit("failed", plain_reason(e))
         threading.Thread(target=work, daemon=True).start()
 
     def start_darks(self, *_, folder=None):
@@ -230,7 +231,7 @@ class MapLearnSection(Section):
                 self.bridge.message.emit("proposal", pr)
             except Exception as e:
                 core.alog(f"Dark-frame map failed: {e}", "error", exc=True)
-                self.bridge.message.emit("failed", str(e))
+                self.bridge.message.emit("failed", plain_reason(e))
         threading.Thread(target=work, daemon=True).start()
 
     def start_check(self, *_):
@@ -242,7 +243,7 @@ class MapLearnSection(Section):
                 self._check(self._store())
             except Exception as e:
                 core.alog(f"Map check failed: {e}", "error", exc=True)
-                self.bridge.message.emit("failed", str(e))
+                self.bridge.message.emit("failed", plain_reason(e))
         threading.Thread(target=work, daemon=True).start()
 
     def _check(self, store):

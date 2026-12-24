@@ -38,6 +38,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from ir_files import read_json
+
 VERSION = 4
 WORK_SIZE = 1000          # long side of the analysed copy, px
 GRID = (8, 6)             # tiles across, down (landscape; swapped for portrait)
@@ -1178,7 +1180,11 @@ def face_detector():
             continue
         try:
             if f.suffix.lower() == ".onnx" and hasattr(cv2, "FaceDetectorYN"):
-                det = cv2.FaceDetectorYN.create(str(f), "", (320, 320), 0.8, 0.3, 50)
+                if str(f).isascii():
+                    det = cv2.FaceDetectorYN.create(str(f), "", (320, 320), 0.8, 0.3, 50)
+                else:                       # OpenCV can't open such a path on Windows
+                    det = cv2.FaceDetectorYN.create("onnx", np.fromfile(str(f), np.uint8), np.zeros(0, np.uint8),
+                                                    (320, 320), 0.8, 0.3, 50)
                 _FACE.update(det=det, kind="yunet", path=str(f))
                 break
             if f.suffix.lower() == ".xml" and hasattr(cv2, "CascadeClassifier"):
@@ -1331,10 +1337,7 @@ class FocusStore:
 
     def __init__(self, path):
         self.path = Path(path)
-        try:
-            self.data = json.loads(self.path.read_text(encoding="utf-8"))
-        except Exception:
-            self.data = {}
+        self.data = {k: v for k, v in read_json(self.path).items() if isinstance(v, dict)}
 
     def save(self):
         tmp = self.path.with_suffix(".tmp")

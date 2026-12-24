@@ -36,6 +36,7 @@ import cv2
 import numpy as np
 
 import ir_hotpixel_fix as H
+from ir_files import cant_open
 
 SIZES = {"Same size": 1.0, "1.5 x larger (more detail)": 1.5, "2 x larger (most detail, big files)": 2.0}
 NOISE = {"Off": None, "Light": ("pyr", 0.6, 0.8), "Normal": ("pyr", 1.0, 1.0),
@@ -69,7 +70,10 @@ class Frame:
         self.soft = bool(soft_gamut)
         self.path = str(path)
         self.name = Path(path).name
-        fr = H.RawFrame(Path(path))
+        try:
+            fr = H.RawFrame(Path(path))
+        except Exception as e:
+            raise cant_open(e, path) from e
         try:
             if not fr.bayer:
                 raise ValueError(f"{self.name}: not a Bayer RAW file (burst merge needs RAW photos)")

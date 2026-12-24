@@ -11,7 +11,8 @@ from PySide6 import QtCore, QtWidgets
 
 from . import combine as CB
 from . import core
-from .core import C
+from .core import C, H
+from ir_files import plain_reason
 
 try:
     from ir_astro import METHODS
@@ -391,8 +392,7 @@ class CombineTab(QtWidgets.QWidget):
     def _burst_add(self):
         files = self._burst_files()
         start = files[-1] if files else (core.load_settings().get("input") or "")
-        exts = " ".join(f"*{e}" for e in sorted(core.RAW_EXTS)) if hasattr(core, "RAW_EXTS") else \
-            "*.nef *.NEF *.dng *.DNG *.cr2 *.CR2 *.cr3 *.CR3 *.arw *.ARW *.orf *.ORF *.rw2 *.RW2 *.raf *.RAF"
+        exts = " ".join(f"*{e} *{e.upper()}" for e in sorted(H.RAW_EXTS))
         got, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Night burst: RAW shots of one scene", start,
                                                         f"RAW photos ({exts})")
         for f in got:
@@ -569,8 +569,8 @@ class CombineTab(QtWidgets.QWidget):
             m = self.multi[key]
             m["btn"].setEnabled(True)
             if kind == "multi_error":
-                m["notes"].setText(str(payload[1]))
-                self.status.emit(f"{m['title']}: {payload[1]}")
+                m["notes"].setText(plain_reason(payload[1]))
+                self.status.emit(f"{m['title']}: {plain_reason(payload[1])}")
                 return
             _, img, notes, out, secs = payload
             self._show(img)
@@ -586,7 +586,7 @@ class CombineTab(QtWidgets.QWidget):
             self.burst_btn.setEnabled(True)
             self.burst_stop.setEnabled(False)
             if kind == "burst_error":
-                msg = "Burst merge stopped." if str(payload) == "stopped" else f"Night burst: {payload}"
+                msg = "Burst merge stopped." if str(payload) == "stopped" else f"Night burst: {plain_reason(payload)}"
                 self.status.emit(msg)
                 self.burst_notes.setText(msg)
                 return
@@ -604,7 +604,7 @@ class CombineTab(QtWidgets.QWidget):
             self.stack_btn.setEnabled(True)
             self.stack_stop.setEnabled(False)
             if kind == "stack_error":
-                msg = "Stack stopped." if str(payload) == "stopped" else f"Stack: {payload}"
+                msg = "Stack stopped." if str(payload) == "stopped" else f"Stack: {plain_reason(payload)}"
                 self.status.emit(msg)
                 self.stack_notes.setText(msg)
                 return
@@ -619,8 +619,8 @@ class CombineTab(QtWidgets.QWidget):
         for b in (self.prev_btn, self.save_btn):
             b.setEnabled(True)
         if kind == "error":
-            self.status.emit(f"Combine: {payload}")
-            self.notes.setText(str(payload))
+            self.status.emit(f"Combine: {plain_reason(payload)}")
+            self.notes.setText(plain_reason(payload))
             return
         img, notes, out, secs = payload
         self._show(img)

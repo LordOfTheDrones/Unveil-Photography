@@ -176,6 +176,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _tab_shown(self, *_):
         on = self.tabs.currentWidget() is self.develop
         self.develop.header.setVisible(on)
+        self.develop.show_tool_hint(on)
         if on:
             self.develop.canvas.setFocus()          # its keys work at once
         elif self.tabs.currentWidget() is self.library:
@@ -183,6 +184,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def show_status(self, text):
         self.status_lbl.setText(text)
+
+    def status_text(self):
+        return self.status_lbl.text()
 
     def set_busy(self, on):
         self.busy_lbl.setText("Cleaning..." if on else "")

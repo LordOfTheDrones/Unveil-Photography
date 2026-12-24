@@ -17,6 +17,7 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import batch as BT
+from .batch_dialog import BatchDialog
 from . import compare as CP
 from . import core
 from . import develop_store as DS
@@ -25,11 +26,12 @@ from . import ir_thumbs as IT
 from . import keywords as KW
 from . import library as LB
 from . import review_util as RU
+from . import shortcuts as SC
 from .core import F, H
-from .export_panel import ExportChoices
+from ir_files import plain_reason
 from .keyword_panel import KeywordPanel
 from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, bind_key,
-                      button, even, flat, guard_all, hbox, hint, np_to_qimage, photo_grid, photo_hub, scroll_panel,
+                      button, even, flat, hbox, hint, np_to_qimage, photo_grid, photo_hub, scroll_panel,
                       set_tip)
 
 Qt = QtCore.Qt
@@ -220,13 +222,13 @@ class LibraryTab(QtWidgets.QWidget):
             b.setObjectName("star")
             b.setText("★")
             b.setAccessibleName(f"{n} star{'s' if n > 1 else ''}")
-            b.setToolTip(f"{n} star{'s' if n > 1 else ''} (key {n})")
+            set_tip(b, f"{n} star{'s' if n > 1 else ''} ({{library.rate{n}}})")
             b.clicked.connect(lambda _=False, n=n: self.rate(n))
             stars.addWidget(b)
             self.star_btns.append(b)
         stars.addStretch(1)
-        stars.addWidget(flat(button("Clear", lambda: self.rate(0), "No stars (key 0)")))
-        self.reject_btn = button("Reject", lambda: self.rate(-1), "Darktable's 'rejected' (key R)")
+        stars.addWidget(flat(button("Clear", lambda: self.rate(0), "No stars ({library.rate0})")))
+        self.reject_btn = button("Reject", lambda: self.rate(-1), "Darktable's 'rejected' ({library.reject})")
         self.reject_btn.setCheckable(True)
         stars.addWidget(self.reject_btn)
         stars.setContentsMargins(0, 0, 0, 0)
@@ -235,12 +237,12 @@ class LibraryTab(QtWidgets.QWidget):
         s.row(w)
         self.label_btns = {}
         labs = QtWidgets.QHBoxLayout()
-        for i, lab in enumerate(LB.LABELS):
+        for lab in LB.LABELS:
             b = QtWidgets.QPushButton("●")
             b.setCheckable(True)
             b.setAccessibleName(f"{lab.title()} label")
             b.setFixedSize(36, 32)
-            b.setToolTip(f"{lab.title()} label (F{i + 1})")
+            set_tip(b, f"{lab.title()} label ({{library.{lab}}})")
             b.setStyleSheet(f"QPushButton {{ color: {LB.LABEL_COLORS[lab]}; font-size: 16px; padding: 0; }}")
             b.clicked.connect(lambda on, lab=lab: self.set_label(lab, on))
             labs.addWidget(b)
@@ -276,7 +278,7 @@ class LibraryTab(QtWidgets.QWidget):
         s.row(self.sim_box, self.sim_btn)
         self.sim_keep_btn = button("Reject all but the sharpest", self.reject_similar,
                                    "Rate every photo in each group 'rejected' except the sharpest (or, if you've "
-                                   "selected one in a group, the one you chose). Nothing is deleted; R/0 undoes it.")
+                                   "selected one in a group, the one you chose). Nothing is deleted; Clear under Rating takes it back.")
         self.sim_keep_btn.setEnabled(False)
         s.row(even(1, self.sim_keep_btn))
         self.sim_lbl = hint("Finds bursts and near-duplicates and picks the sharpest of each set. Nothing is "
@@ -371,9 +373,10 @@ class LibraryTab(QtWidgets.QWidget):
         rs = [r for r in self.roots() if os.path.normcase(os.path.abspath(r)) != os.path.normcase(os.path.abspath(root))]
         self.set_roots(rs)
         if self.folder and self._is_under(self.folder, root):
+            self.load_token = getattr(self, "load_token", 0) + 1       # a folder still being read comes too late
             self.folder = None
-            self.grid.clear()
             self.entries = []
+            self.refresh()
         self.status.emit(f"Took {root} out of the library (nothing on disk was changed).")
 
     @staticmethod
@@ -452,7 +455,7 @@ class LibraryTab(QtWidgets.QWidget):
                     self.bridge.message.emit("entries", (token, entries))
             except Exception as e:
                 core.alog(f"Library: couldn't read {folder}: {e}", "error", exc=True)
-                self.bridge.message.emit("status", f"Couldn't read {folder}: {e}")
+                self.bridge.message.emit("unreadable", (token, f"Couldn't read {folder}: {e}"))
         threading.Thread(target=work, daemon=True, name="library-load").start()
 
     def _read_entries(self, folder, subs, pairs, out_root, token):
@@ -495,10 +498,8 @@ class LibraryTab(QtWidgets.QWidget):
         return entries
 
     def _edited_stems(self, out_root):
-        """{stem: [developed / GIMP files]} from the output folder's Color and GIMP folders."""
-        cache = getattr(self, "_edited_cache", None)
-        if cache and cache[0] == out_root:
-            return cache[1]
+        """{stem: [developed / GIMP files]} from the output folder's Color and GIMP folders
+        (read every time: photos are saved there while Unveil runs)."""
         out = {}
         if out_root:
             for sub in ("Color", "GIMP"):
@@ -511,7 +512,6 @@ class LibraryTab(QtWidgets.QWidget):
                                 out.setdefault("_".join(parts[:i]), []).append(f)
                 except OSError:
                     continue
-        self._edited_cache = (out_root, out)
         return out
 
     # ================================================================ view
@@ -557,7 +557,7 @@ class LibraryTab(QtWidgets.QWidget):
         n = len(getattr(self, "entries", []))
         cleaned = sum(1 for e in self.entries if e["outputs"]) if n else 0
         tagged = sum(1 for e in self.entries if e["tag"]) if n else 0
-        text = f"{len(self.view)} shown  |  {n} photos: {cleaned} cleaned, {tagged} tagged"
+        text = f"{len(self.view)} shown  |  {n} photo{'s' if n != 1 else ''}: {cleaned} cleaned, {tagged} tagged"
         if wanted and n and not self.view:
             text = f"Nothing found among {n} photos." + (
                 "" if self.sub_chk.isChecked() else " Tick 'Include subfolders' to search further.")
@@ -635,8 +635,9 @@ class LibraryTab(QtWidgets.QWidget):
         sel = self._selected()
         self.keywords.show_for(sel)
         if not sel:
-            self.info.setText("Select photos. Keys: 0-5 stars, R reject, F1-F5 colour labels, Ctrl+K keywords, "
-                              "double-click opens in Develop.")
+            self.info.setText(SC.fill("Select photos to rate, label and tag them; double-click opens one in Develop. "
+                                      "Reject: {library.reject}. Keywords: {library.keywords}. "
+                                      "Settings > Keyboard shortcuts lists all keys."))
             self.big.clear()
             return
         e = sel[-1]
@@ -760,6 +761,11 @@ class LibraryTab(QtWidgets.QWidget):
                 self.big.set_image(pm)
         elif kind == "status":
             self.status.emit(payload)
+        elif kind == "unreadable":
+            token, text = payload
+            if token == self.load_token:
+                self.count_lbl.setText(text)
+                self.status.emit(text)
         elif kind == "entries":
             token, entries = payload
             if token == getattr(self, "load_token", 0):
@@ -803,6 +809,8 @@ class LibraryTab(QtWidgets.QWidget):
         elif kind == "import_failed":
             self.importing = 0
             err, done = payload if isinstance(payload, tuple) else (payload, [])
+            if done and self._import_opts[1]:             # importing again skips these: tag them now
+                LB.tags().set(done, self._import_opts[1])
             self._after_import(sorted({Path(p).parent for p in done}))
             self.status.emit(f"Import stopped: {err}" + (f" ({len(done)} photos were copied first)" if done else ""))
             self.notice.emit("Card import stopped", f"{err}" + (f" ({len(done)} photos were copied first)" if done else ""),
@@ -882,27 +890,33 @@ class LibraryTab(QtWidgets.QWidget):
         self.rate_entries(self._selected(), n)
 
     def rate_entries(self, sel, n):
-        if not sel:
-            return
-        for e in sel:
-            for f in [e["path"]] + ([e["twin"]] if e["twin"] else []):
-                try:
-                    LB.write_sidecar(f, rating=n)
-                except OSError as ex:
-                    self.status.emit(f"Can't write the sidecar for {f.name}: {ex}")
-                    return
-            e["rating"] = n
-        self._update_items(sel)
+        self._save_in_sidecars(sel, lambda e: {"rating": n})
 
     def set_label(self, lab, on):
-        sel = self._selected()
-        for e in sel:
-            labs = [x for x in e["labels"] if x != lab] + ([lab] if on else [])
-            labs = [x for x in LB.LABELS if x in labs]
-            for f in [e["path"]] + ([e["twin"]] if e["twin"] else []):
-                LB.write_sidecar(f, labels=labs)
-            e["labels"] = labs
-        self._update_items(sel)
+        self._save_in_sidecars(self._selected(), lambda e: {
+            "labels": [x for x in LB.LABELS if (on if x == lab else x in e["labels"])]})
+
+    def _save_in_sidecars(self, entries, values):
+        """Write a rating or labels beside each photo (and its JPEG) and show them. values(entry)
+        gives what to save. Returns the entries saved; a folder that can't be written to (a locked
+        card, for example) is reported and changes nothing here."""
+        saved, problem = [], None
+        for e in entries:
+            new = values(e)
+            try:
+                for f in [e["path"]] + ([e["twin"]] if e["twin"] else []):
+                    LB.write_sidecar(f, **new)
+            except (OSError, ValueError) as ex:
+                problem = problem or f"{Path(e['path']).name}: {plain_reason(ex)}"
+                continue
+            e.update(new)
+            saved.append(e)
+        if entries:
+            self._update_items(entries)
+        if problem:
+            n = len(entries) - len(saved)
+            self.status.emit(f"Couldn't save that for {n} photo{'s' if n != 1 else ''} ({problem}).")
+        return saved
 
     def toggle_label(self, lab):
         sel = self._selected()
@@ -1000,7 +1014,7 @@ class LibraryTab(QtWidgets.QWidget):
         self.sim_btn.setEnabled(False)
         strict = self.sim_box.currentText()
         byname = {str(e["path"]): e for e in entries}
-        sigs = self._sigs
+        sigs, folder = self._sigs, self.folder
 
         def key(p):
             try:
@@ -1019,15 +1033,18 @@ class LibraryTab(QtWidgets.QWidget):
                 for g in groups:
                     for d in g:
                         d["path"] = keyed[d["path"]]
-                self.bridge.message.emit("sim_done", (groups, len(byname), time.time() - t0, ""))
+                self.bridge.message.emit("sim_done", (folder, groups, len(byname), time.time() - t0, ""))
             except Exception as ex:
-                self.bridge.message.emit("sim_done", ([], len(byname), time.time() - t0, str(ex)))
+                self.bridge.message.emit("sim_done", (folder, [], len(byname), time.time() - t0, str(ex)))
 
         threading.Thread(target=work, daemon=True, name="library-similar").start()
 
-    def _similar_done(self, groups, n, secs, err):
+    def _similar_done(self, folder, groups, n, secs, err):
         self.sim_busy = False
         self.sim_btn.setEnabled(True)
+        if folder != self.folder:
+            self.sim_lbl.setText(f"The search was for {Path(folder).name}. Click Find to search this folder.")
+            return
         if err:
             self.sim_lbl.setText(f"Couldn't finish: {err}")
             return
@@ -1064,21 +1081,14 @@ class LibraryTab(QtWidgets.QWidget):
             self, "Reject similar photos",
             f"Rate {len(losers)} photo{'s' if len(losers) != 1 else ''} 'rejected', keeping one per set?\n\n"
             "Nothing is deleted or moved: it's a rating in the .xmp sidecar (Darktable reads it too), and "
-            "the 0 key or the Rejected filter brings them back.")
+            "Clear under Rating takes it back.")
         if ans != QtWidgets.QMessageBox.Yes:
             return
-        failed = 0
-        for e in losers:
-            for f in [e["path"]] + ([e["twin"]] if e["twin"] else []):
-                try:
-                    LB.write_sidecar(f, rating=-1)
-                except OSError:
-                    failed += 1
-            e["rating"] = -1
-        self._update_items(losers)
-        self.sim_lbl.setText(f"Rejected {len(losers)} photos, kept one per set."
-                             + (f" {failed} sidecars couldn't be written." if failed else ""))
-        core.alog(f"Library: rejected {len(losers)} similar photos")
+        saved = self._save_in_sidecars(losers, lambda e: {"rating": -1})
+        failed = len(losers) - len(saved)
+        self.sim_lbl.setText(f"Rejected {len(saved)} photos, kept one per set."
+                             + (f" {failed} couldn't be saved." if failed else ""))
+        core.alog(f"Library: rejected {len(saved)} similar photos")
 
     # ================================================================ hand-offs
     def compare(self):
@@ -1342,6 +1352,8 @@ class LibraryTab(QtWidgets.QWidget):
         msg = [f"{len(todo)} photo{'s' if len(todo) != 1 else ''} will be developed into {o['out_dir']}."]
         if left["exists"]:
             msg.append(f"{left['exists']} already saved with that look - skipped.")
+        if left["same"]:
+            msg.append(f"{left['same']} left out: the RAW or JPEG of a photo that is developed already.")
         if left["no_settings"]:
             msg.append(f"{left['no_settings']} have no saved settings of their own - skipped.")
         if not todo:
@@ -1411,10 +1423,10 @@ class LibraryTab(QtWidgets.QWidget):
         lst = QtWidgets.QListWidget()
         for c in cards:
             try:
-                n = sum(1 for f in c.iterdir() if f.suffix.lower() in LB.PHOTO_EXTS)
+                n = len(LB.list_media(c))
             except OSError:
                 n = 0
-            it = QtWidgets.QListWidgetItem(f"{c}   ({n} photos)")
+            it = QtWidgets.QListWidgetItem(f"{c}   ({n} photo{'s' if n != 1 else ''} and videos)")
             it.setData(Qt.UserRole, str(c))
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if n else Qt.Unchecked)
@@ -1502,7 +1514,7 @@ class LibraryTab(QtWidgets.QWidget):
                 self.bridge.message.emit("import_done", (done, len(dup)))
             except Exception as e:
                 core.alog(f"Library: import failed: {e}", "error", exc=True)
-                self.bridge.message.emit("import_failed", (str(e), list(done)))
+                self.bridge.message.emit("import_failed", (plain_reason(e), list(done)))
         threading.Thread(target=work, daemon=True).start()
 
     def _import_done(self, done, ndup):
@@ -1544,108 +1556,3 @@ class LibraryTab(QtWidgets.QWidget):
             self.open_folder(folders[0])
         elif self.folder:
             self.load_folder()
-
-
-class BatchDialog(QtWidgets.QDialog):
-    """Options for Develop selected."""
-
-    def __init__(self, parent, n, current, dt_used=False, mode=None, photo=None):
-        super().__init__(parent)
-        self.setWindowTitle("Develop selected")
-        st = core.load_state().get("batch_develop") or {}
-        outer = QtWidgets.QVBoxLayout(self)
-        cols = QtWidgets.QHBoxLayout()
-        cols.setSpacing(20)
-        outer.addLayout(cols, 1)
-        lay = QtWidgets.QVBoxLayout()
-        cols.addLayout(lay, 1)
-        lay.addWidget(QtWidgets.QLabel(f"<b>{n} photo{'s' if n != 1 else ''} selected.</b>"))
-        look = current.get("look") or "Original (no changes)"
-        lay.addWidget(hint(f"Current Develop settings: <b>{look}</b>" +
-                           (f" + action '{current.get('action_label')}'" if current.get("steps") else "") +
-                           f", RAW: {current.get('engine')}. Change them in the Develop tab first if needed."))
-        self.mode = {}
-        box = QtWidgets.QGroupBox("Settings for each photo")
-        bl = QtWidgets.QVBoxLayout(box)
-        for key, text in ((BT.OWN_ELSE_CURRENT, "Its own saved settings if it has them, otherwise the current Develop settings"),
-                          (BT.CURRENT_ALL, "The current Develop settings for every photo"),
-                          (BT.OWN_ONLY, "Only photos with their own saved settings (skip the rest)")):
-            r = QtWidgets.QRadioButton(text)
-            bl.addWidget(r)
-            self.mode[key] = r
-        self.mode.get(mode or st.get("mode"), self.mode[BT.OWN_ELSE_CURRENT]).setChecked(True)
-        self.tag_wb = QtWidgets.QCheckBox("RAW files: use the white balance of each photo's filter tag")
-        self.tag_wb.setChecked(st.get("tag_wb", True))
-        self.copy_wb = QtWidgets.QCheckBox("Also copy the current photo's white balance pick and exposure")
-        self.copy_wb.setChecked(st.get("copy_wb", False))
-        self.copy_wb.setToolTip("Off: each photo keeps neutral white balance and exposure; only the look is applied")
-        bl.addWidget(self.tag_wb)
-        bl.addWidget(self.copy_wb)
-        lay.addWidget(box)
-        form = QtWidgets.QFormLayout()
-        self.fmt = QtWidgets.QComboBox()
-        self.fmt.addItems(list(BT.SAVE_FORMATS))
-        self.fmt.setCurrentText(st.get("fmt", "TIFF (16-bit)"))
-        form.addRow("Save as", self.fmt)
-        self.quality = QtWidgets.QSpinBox()
-        self.quality.setRange(50, 100)
-        self.quality.setValue(int(st.get("quality", 95)))
-        self.quality.setSuffix(" %")
-        self.quality.setToolTip("JPEG quality: 95 looks the same as the original; 85 is about half the file size")
-        form.addRow("JPEG quality", self.quality)
-        self.fmt.currentTextChanged.connect(lambda t: self.quality.setEnabled(t == "JPEG"))
-        self.quality.setEnabled(self.fmt.currentText() == "JPEG")
-        self.size = QtWidgets.QComboBox()
-        self.size.addItems(list(BT.SIZES))
-        self.size.setCurrentText(st.get("size", "Full size"))
-        form.addRow("Size", self.size)
-        self.choices = ExportChoices(self, photo=photo)
-        form.addRow("Colour", self.choices.space)
-        form.addRow("Sharpen", self.choices.sharpen_row)
-        self.dt_used = dt_used
-        out = core.load_settings().get("output")
-        self.out = QtWidgets.QLineEdit(str(Path(out) / "Color") if out else "")
-        browse = button("Browse...", self._browse)
-        form.addRow("Save in", hbox(self.out, browse))
-        lay.addLayout(form)
-        self.skip = QtWidgets.QCheckBox("Skip photos already saved with the same look")
-        self.skip.setChecked(st.get("skip", True))
-        lay.addWidget(self.skip)
-        lay.addWidget(hint("Files are named like Develop's Save: DSC_0001_<look>.tif. Originals are never changed."))
-        lay.addStretch(1)
-        area, side = scroll_panel(330)
-        side.addWidget(self.choices.mark_section)
-        side.addWidget(self.choices.meta_section)
-        side.addStretch(1)
-        cols.addWidget(area)
-        guard_all(area)
-        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        bb.accepted.connect(self._ok)
-        bb.rejected.connect(self.reject)
-        outer.addWidget(bb)
-        self.resize(900, 700)
-        self.choices.new_photo()
-
-    def _browse(self):
-        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Save developed photos in", self.out.text())
-        if d:
-            self.out.setText(d)
-
-    def _ok(self):
-        if not self.out.text().strip():
-            QtWidgets.QMessageBox.information(self, "Develop selected", "Choose a folder to save in.")
-            return
-        if EO.problem(self.choices.options()):
-            self.choices.mark_section.set_open(True)
-            QtWidgets.QMessageBox.information(self, "Develop selected", EO.problem(self.choices.options()))
-            return
-        self.accept()
-
-    def options(self):
-        return {"mode": next(k for k, r in self.mode.items() if r.isChecked()), "fmt": self.fmt.currentText(),
-                "out_dir": self.out.text().strip(), "copy_wb": self.copy_wb.isChecked(),
-                "tag_wb": self.tag_wb.isChecked(), "skip": self.skip.isChecked(), "quality": self.quality.value(),
-                "size": self.size.currentText(), "export": self.choices.options(),
-                # Darktable is a separate program: two at once keep the cores busy; Unveil's own
-                # engine already uses every core for one photo
-                "workers": 2 if self.dt_used else 1}

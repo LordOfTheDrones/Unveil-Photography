@@ -916,6 +916,7 @@ class PhotoCanvas(QtWidgets.QWidget):
 
     viewChanged = QtCore.Signal(bool)
     picked = QtCore.Signal(float, float)
+    toolChanged = QtCore.Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1011,6 +1012,7 @@ class PhotoCanvas(QtWidgets.QWidget):
         self.tool = tool
         self.setMouseTracking(tool is not None or self.before is not None)
         self.setCursor(Qt.CrossCursor if tool is not None else Qt.ArrowCursor)
+        self.toolChanged.emit()
         self.update()
 
     # --- drawing

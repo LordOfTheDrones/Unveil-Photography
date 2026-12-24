@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import html
-import json
 import os
 import re
 import shutil
@@ -23,6 +22,7 @@ import numpy as np
 
 from . import core
 from .core import F, H
+from ir_files import read_json, write_json
 
 # filter tag -> (label, RAW white balance choice in Clean/Develop, look family)
 FILTERS = {
@@ -167,11 +167,8 @@ class TagStore:
     def __init__(self, path=None):
         self.path = Path(path or core.data_dir() / "library.json")
         self.lock = threading.Lock()
-        try:
-            d = json.loads(self.path.read_text(encoding="utf-8"))
-        except Exception:
-            d = {}
-        self.tags = dict(d.get("tags", {}))
+        tags = read_json(self.path, log=core.alog).get("tags")
+        self.tags = {k: v for k, v in tags.items() if isinstance(v, str)} if isinstance(tags, dict) else {}
 
     def get(self, path):
         return self.tags.get(_key(path), "")
@@ -186,9 +183,7 @@ class TagStore:
             self._save()
 
     def _save(self):
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"tags": self.tags}, indent=0), encoding="utf-8")
-        tmp.replace(self.path)
+        write_json(self.path, {"tags": self.tags}, indent=0)
 
 
 _TAGS = None
@@ -211,10 +206,7 @@ class FilterWB:
     def __init__(self, path=None):
         self.path = Path(path or core.data_dir() / "filter_wb.json")
         self.lock = threading.Lock()
-        try:
-            d = json.loads(self.path.read_text(encoding="utf-8")).get("saved", [])
-        except Exception:
-            d = []
+        d = read_json(self.path, log=core.alog).get("saved")
         self.saved = []
         for e in d if isinstance(d, list) else []:
             try:
@@ -231,10 +223,7 @@ class FilterWB:
         core.RAW_WB_CHOICES[e["name"]] = ",".join(f"{x:.5f}" for x in e["gains"])
 
     def _save(self, saved):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"saved": saved}, indent=1), encoding="utf-8")
-        tmp.replace(self.path)
+        write_json(self.path, {"saved": saved})
         self.saved = saved
 
     def current(self, camera, tag):
@@ -391,6 +380,14 @@ def new_sidecar(path, rating=0, labels=()):
 """
 
 
+def drop_empty_sidecar(path):
+    """A sidecar with nothing in it (a crash can leave one, also filled with zeros) makes way
+    for a new one. One with anything else in it is never thrown away."""
+    sc = sidecar(path)
+    if sc.exists() and not sidecar_text(path).strip("\0\ufeff \r\n\t"):
+        sc.unlink(missing_ok=True)
+
+
 def write_sidecar(path, rating=None, labels=None):
     """Set the rating and/or colour labels, keeping the rest of an existing sidecar."""
     with SIDECAR_LOCK:
@@ -399,6 +396,7 @@ def write_sidecar(path, rating=None, labels=None):
 
 def _write_sidecar(path, rating, labels):
     sc = sidecar(path)
+    drop_empty_sidecar(path)
     if sc.exists():
         t = sc.read_text(encoding="utf-8", errors="replace")
         if rating is not None:
@@ -422,6 +420,9 @@ def _write_sidecar(path, rating, labels):
                 t = head + "<rdf:Description" + tail
             if 'xmlns:darktable="' not in t:
                 t = t.replace("<rdf:Description ", '<rdf:Description xmlns:darktable="http://darktable.sf.net/" ', 1)
+        now = parse_sidecar(t)
+        if (rating is not None and now[0] != rating) or (labels is not None and set(now[1]) != set(labels)):
+            raise ValueError(f"{sc.name} is damaged or isn't an XMP file, so nothing can be saved in it")
     else:
         r0, l0 = (0, [])
         rating = r0 if rating is None else rating
@@ -562,14 +563,18 @@ def quick_id(f):
 def plan_import(sources, dest_root, index_cache=None, progress=None):
     """What an import would copy: [(src, dst)] plus skipped duplicates. A photo is a
     duplicate when one with the same size and first 64 KB already sits anywhere
-    under dest_root (whatever its name), or the same name and size is in its target."""
+    under dest_root (whatever its name) or is in this import already; the same name and
+    size alone isn't enough, as many cameras' RAW files are all the same size. Two photos never get the same target: two cards can both
+    have a 100CANON/IMG_0001."""
     dest_root = Path(dest_root)
-    have = index_cache if index_cache is not None else {}
+    have = {} if index_cache is None else index_cache
     if not have:
         for p in dest_root.rglob("*"):
             if p.is_file() and p.suffix.lower() in PHOTO_EXTS | H.VIDEO_EXTS:
                 have.setdefault(p.stat().st_size, []).append(p)
     todo, dup = [], []
+    taken = set()                                           # targets of this import, not on disk yet
+    free = lambda p: not p.exists() and str(p).lower() not in taken
     files = []
     for folder in sources:
         files += [(Path(folder), f) for f in sorted(Path(folder).iterdir())
@@ -580,20 +585,19 @@ def plan_import(sources, dest_root, index_cache=None, progress=None):
         dst = dest_root / folder.name / f.name
         size = f.stat().st_size
         same = have.get(size, [])
-        if dst.exists() and dst.stat().st_size == size:
-            dup.append((f, dst))
-            continue
         if same:
             fid = quick_id(f)
             match = next((s for s in same if quick_id(s) == fid), None)
             if match:
                 dup.append((f, match))
                 continue
-        if dst.exists():                                    # same name, different photo: keep both
+        if not free(dst):                                   # same name, different photo: keep both
             k = 1
-            while (dst.with_name(f"{dst.stem}_{k}{dst.suffix}")).exists():
+            while not free(dst.with_name(f"{dst.stem}_{k}{dst.suffix}")):
                 k += 1
             dst = dst.with_name(f"{dst.stem}_{k}{dst.suffix}")
+        taken.add(str(dst).lower())
+        have.setdefault(size, []).append(f)
         todo.append((f, dst))
     return todo, dup
 
@@ -609,11 +613,14 @@ def copy_files(pairs, progress=None, stop=None, done=None):
             progress(i, len(pairs), src.name)
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(dst.name + ".part")
-        shutil.copy2(src, tmp)
-        if tmp.stat().st_size != src.stat().st_size:
-            tmp.unlink()
-            raise IOError(f"copy of {src.name} came out the wrong size")
-        tmp.replace(dst)
+        try:
+            shutil.copy2(src, tmp)
+            if tmp.stat().st_size != src.stat().st_size:
+                raise IOError(f"copy of {src.name} came out the wrong size")
+            tmp.replace(dst)
+        except OSError:                                     # card pulled out, disk full: no half photo left behind
+            tmp.unlink(missing_ok=True)
+            raise
         done.append(dst)
     return done
 

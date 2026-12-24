@@ -5,6 +5,7 @@ before they start loading."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
@@ -55,12 +56,13 @@ def _server_name():
 
 
 def forward_to_running(paths):
-    """If Unveil is already running, give it these paths and return True."""
+    """If Unveil is already running, give it these paths and return True. (Full paths: the running
+    Unveil was started in another folder.)"""
     sock = QtNetwork.QLocalSocket()
     sock.connectToServer(_server_name())
     if not sock.waitForConnected(1000):
         return False
-    sock.write(json.dumps({"paths": [str(p) for p in paths]}).encode("utf-8"))
+    sock.write(json.dumps({"paths": [os.path.abspath(str(p)) for p in paths]}).encode("utf-8"))
     sock.flush()
     sock.waitForBytesWritten(2000)
     sock.disconnectFromServer()
@@ -196,7 +198,16 @@ def main(argv=None):
         from .app import MainWindow
         from .widgets import apply_dark_theme
         apply_dark_theme(app)
-        w = MainWindow(progress=splash.step)
+        try:
+            w = MainWindow(progress=splash.step)
+        except Exception as e:                # perhaps a damaged settings file: try once without them
+            core.alog(f"The window couldn't be built: {e}", "error", exc=True)
+            moved = core.start_afresh()
+            try:
+                w = MainWindow(progress=splash.step)
+            except Exception:
+                core.put_back(moved)          # it wasn't the settings
+                raise
         splash.step("window")
         w.show()
         splash.finish(w)
