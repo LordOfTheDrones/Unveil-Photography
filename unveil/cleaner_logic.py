@@ -35,6 +35,7 @@ DEFAULTS = {
     "noise": "Normal", "detect_each": False, "detect_each_iso": 1600, "workers": 0, "cpu_cores": 0, "new_only": True,
     "skip_existing": True, "diagnostics": False, "diag_note": "", "drag_drop": True,
     "raw_wb": "As shot (camera)", "layout": "Folder per camera folder", "blur_check": False,
+    "soft_gamut": True,
 }
 # How cleaned files are arranged in the output folder (names shown -> script values)
 LAYOUT_CHOICES = {"Folder per camera folder": "folders", "Folder name in file name": "prefix",
@@ -77,7 +78,8 @@ def save_settings(s):
 
 # ------------------------------------------------------------------ queue
 QUEUE_KEYS = ("input", "output", "map", "recursive", "layout", "raw_format", "raw_wb", "bright_stops", "noise",
-              "detect_each", "detect_each_iso", "workers", "cpu_cores", "skip_existing", "diagnostics", "diag_note", "blur_check")
+              "detect_each", "detect_each_iso", "workers", "cpu_cores", "skip_existing", "diagnostics", "diag_note", "blur_check",
+              "soft_gamut")
 
 
 def queue_path():
@@ -157,6 +159,8 @@ def build_args(s, mode="fix", set_global=True):
             "--workers", "0", "--cpu-cores", "0"]           # automatic: cores and free memory decide
     if NOISE_METHOD.get(s["noise"]):
         argv += ["--nr-method", NOISE_METHOD[s["noise"]]]
+    if s.get("soft_gamut"):              # sets queued before 1.9 don't have it: cleaned as they were set up
+        argv.append("--soft-gamut")
     if s["recursive"]:
         argv.append("--recursive")
     if s["detect_each"]:

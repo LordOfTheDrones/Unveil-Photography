@@ -17,6 +17,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from . import library as LB
 from .core import C
 
 MODES = {
@@ -28,8 +29,14 @@ MODES = {
 ROLE_NAMES = {"vis": "Visible (colour, hot-mirror filter)", "uv": "UV (bandpass)", "ir": "Infrared (e.g. R72)"}
 
 
-def load(path, hotpixel_map=None, raw_wb="as-shot", denoise=True):
-    img, info = C.load_photo(path, hotpixel_map, raw_wb=raw_wb, denoise=denoise)
+def soft_gamut(paths):
+    """Strong colours keep their gradients, as in Develop - unless a photo is tagged with an
+    NDVI filter, whose colours are measured. One answer for the whole set."""
+    return all(LB.gamut_for(LB.tags().get(p)) == "soft" for p in paths)
+
+
+def load(path, hotpixel_map=None, raw_wb="as-shot", denoise=True, soft=False):
+    img, info = C.load_photo(path, hotpixel_map, raw_wb=raw_wb, denoise=denoise, soft_gamut=soft)
     return np.ascontiguousarray(C.to_float(img), np.float32), info
 
 
@@ -149,9 +156,9 @@ def run(mode, paths, hotpixel_map=None, do_align=True, balance=True, preview=0, 
     missing = [ROLE_NAMES[r] for r in roles if not paths.get(r)]
     if missing:
         raise ValueError("needs " + " and ".join(missing))
-    imgs = {}
+    imgs, soft = {}, soft_gamut([paths[r] for r in roles])
     for r in roles:
-        imgs[r], _ = load(paths[r], hotpixel_map)
+        imgs[r], _ = load(paths[r], hotpixel_map, soft=soft)
         if preview:
             h, w = imgs[r].shape[:2]
             s = min(1.0, preview / max(h, w))
@@ -190,7 +197,9 @@ def stack_run(paths, hotpixel_map=None, method="sigma", do_align=True, raw_wb="a
               darks=(), flats=(), finish_noise=True):
     """Stack night-sky frames (see ir_astro.stack). Returns (float RGB, notes).
     The frames are loaded without noise reduction (averaging removes noise without
-    blurring what each frame adds); what noise is left is smoothed lightly at the end."""
+    blurring what each frame adds); what noise is left is smoothed lightly at the end.
+    Strong colours are not squeezed in here: on dark sky that would shift the noise that
+    averaging is meant to cancel."""
     import ir_astro as AS
     img, notes = AS.stack(paths, lambda p: load(p, hotpixel_map, raw_wb, denoise=False)[0], method=method,
                           align=do_align, progress=progress, stop=stop, darks=darks, flats=flats)
@@ -207,7 +216,7 @@ def burst_run(paths, hotpixel_map=None, size=1.0, noise="Normal", raw_wb="as-sho
     """Hand-held night burst -> one photo (see ir_burst). Returns (uint16 RGB, notes)."""
     import ir_burst as IB
     return IB.merge(paths, hotpixel_map, size=size, noise=noise, raw_wb=raw_wb, sharpen=sharpen, motion=motion,
-                    progress=progress, stop=stop)
+                    progress=progress, stop=stop, soft_gamut=soft_gamut(paths))
 
 
 def burst_scenes(paths, hotpixel_map=None, size=1.0, noise="Normal", raw_wb="as-shot", sharpen=True, motion=True,
@@ -216,7 +225,7 @@ def burst_scenes(paths, hotpixel_map=None, size=1.0, noise="Normal", raw_wb="as-
     Returns [(uint16 RGB, notes, paths of that scene)], biggest scene first."""
     import ir_burst as IB
     return IB.merge_scenes(paths, hotpixel_map, size=size, noise=noise, raw_wb=raw_wb, sharpen=sharpen,
-                           motion=motion, progress=progress, stop=stop)
+                           motion=motion, progress=progress, stop=stop, soft_gamut=soft_gamut(paths))
 
 
 # ================================================================== HDR merge
@@ -262,7 +271,8 @@ def hdr_merge(imgs, do_align=True, progress=None):
 
 
 def hdr_run(paths, hotpixel_map=None, do_align=True, raw_wb="as-shot", progress=None):
-    imgs = [load(p, hotpixel_map, raw_wb)[0] for p in paths]
+    soft = soft_gamut(paths)
+    imgs = [load(p, hotpixel_map, raw_wb, soft=soft)[0] for p in paths]
     return hdr_merge(imgs, do_align, progress)
 
 
@@ -326,5 +336,6 @@ def pano_stitch(imgs, mode="pano", crop=True):
 
 
 def pano_run(paths, hotpixel_map=None, mode="pano", crop=True, raw_wb="as-shot"):
-    imgs = [load(p, hotpixel_map, raw_wb)[0] for p in paths]
+    soft = soft_gamut(paths)
+    imgs = [load(p, hotpixel_map, raw_wb, soft=soft)[0] for p in paths]
     return pano_stitch(imgs, mode, crop)

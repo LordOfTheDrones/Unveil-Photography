@@ -62,8 +62,11 @@ class Frame:
     """One RAW frame: the cleaned 16-bit mosaic (black level off), its colour layout
     and a half-size grey copy for lining up."""
 
-    def __init__(self, path, hotpixel_map=None, raw_wb="as-shot"):
+    soft = False                   # strong colours keep their gradients (see ir_hotpixel_fix.compress_gamut)
+
+    def __init__(self, path, hotpixel_map=None, raw_wb="as-shot", soft_gamut=False):
         from ir_color import clean_raw_frame
+        self.soft = bool(soft_gamut)
         self.path = str(path)
         self.name = Path(path).name
         fr = H.RawFrame(Path(path))
@@ -263,7 +266,7 @@ def _motion_weight(ref_t, mov_t_warped, valid, k=3.0):
 
 # ------------------------------------------------------------------ main
 def merge(paths, hotpixel_map=None, size=1.0, noise="Normal", raw_wb="as-shot", sharpen=True,
-          motion=True, progress=None, stop=None, log=None):
+          motion=True, progress=None, stop=None, log=None, soft_gamut=False):
     """Merge a hand-held burst of RAW photos. Returns (uint16 RGB image, notes)."""
     paths = list(paths)
     if len(paths) < 2:
@@ -274,7 +277,7 @@ def merge(paths, hotpixel_map=None, size=1.0, noise="Normal", raw_wb="as-shot", 
             raise RuntimeError("stopped")
         if progress:
             progress(0.25 * k / len(paths))
-        frames.append(Frame(p, hotpixel_map, raw_wb))
+        frames.append(Frame(p, hotpixel_map, raw_wb, soft_gamut))
     return merge_frames(frames, size, noise, sharpen, motion, progress, stop, log)
 
 
@@ -324,7 +327,7 @@ def group_frames(frames, log=None, stop=None):
 
 
 def merge_scenes(paths, hotpixel_map=None, size=1.0, noise="Normal", raw_wb="as-shot", sharpen=True,
-                 motion=True, progress=None, stop=None, log=None):
+                 motion=True, progress=None, stop=None, log=None, soft_gamut=False):
     """Like merge(), but shots of different scenes are merged separately.
     Returns [(uint16 RGB image, notes, [paths])], biggest group first."""
     paths = list(paths)
@@ -336,7 +339,7 @@ def merge_scenes(paths, hotpixel_map=None, size=1.0, noise="Normal", raw_wb="as-
             raise RuntimeError("stopped")
         if progress:
             progress(0.2 * k / len(paths))
-        frames.append(Frame(p, hotpixel_map, raw_wb))
+        frames.append(Frame(p, hotpixel_map, raw_wb, soft_gamut))
     groups, left = group_frames(frames, log, stop)
     if not groups:
         raise ValueError("no two shots could be lined up - are they of the same scene?")
@@ -525,7 +528,7 @@ def merge_frames(frames, size=1.0, noise="Normal", sharpen=True, motion=True, pr
     if not finish:
         return cam, notes
     step(0.9)
-    out = H.finish_camera_rgb(cam, ref.info, 16, wb=ref.wb, in_scale=1.0)
+    out = H.finish_camera_rgb(cam, ref.info, 16, wb=ref.wb, in_scale=1.0, soft_gamut=ref.soft)
     del cam
     b = int(round(10 * size))
     if min(out.shape[:2]) > 4 * b:

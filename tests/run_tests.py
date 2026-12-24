@@ -3672,6 +3672,43 @@ def _():
         dv.close()
 
 
+@check("Clean and Combine: strong colours keep gradients, except NDVI tags and sets queued before")
+def _():
+    from unveil import combine as CB
+    from unveil import core
+    from unveil import library as LB
+    import ir_burst as IB
+    L = core.L
+    s = dict(L.DEFAULTS, input="i", output="o")
+    assert L.build_args(s, set_global=False).soft_gamut
+    assert L.make_job(s)["settings"]["soft_gamut"] is True
+    assert not L.build_args(dict(s, soft_gamut=False), set_global=False).soft_gamut
+    old = L.make_job(s)["settings"]
+    old.pop("soft_gamut")
+    assert not L.build_args(old, set_global=False).soft_gamut, "a set queued before is cleaned as it was set up"
+    a, b = TMP / "cg_1.NEF", TMP / "cg_2.NEF"
+    calls = []
+    real, burst = C.load_photo, IB.merge
+    try:
+        def fake(path, mp=None, raw_wb="as-shot", denoise=True, soft_gamut=False, **k):
+            calls.append(soft_gamut)
+            return scene(300, 200), {}
+        C.load_photo = fake
+        IB.merge = lambda *x, **k: calls.append(k["soft_gamut"])
+        CB.hdr_run([a, b], do_align=False)
+        CB.run("IR + visible colour blend", {"ir": a, "vis": b}, do_align=False)
+        CB.burst_run([a, b])
+        assert calls == [True] * 5, calls
+        LB.tags().set([b], "blueir")
+        calls.clear()
+        CB.hdr_run([a, b], do_align=False)
+        CB.burst_run([a, b])
+        assert calls == [False] * 3, calls
+    finally:
+        C.load_photo, IB.merge = real, burst
+        LB.tags().set([b], "")
+
+
 @check("Develop: strong colours - new photos keep gradients, old edits and NDVI don't; ticking it develops again")
 def _():
     from PySide6 import QtWidgets

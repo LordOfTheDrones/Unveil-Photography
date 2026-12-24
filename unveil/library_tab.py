@@ -993,6 +993,8 @@ class LibraryTab(QtWidgets.QWidget):
             s = dict(base)
             if wb:
                 s["raw_wb"] = wb
+            if LB.gamut_for(tag) == "clip":           # NDVI is measured from the plain colours
+                s["soft_gamut"] = False
             if n_cleaned:
                 s["skip_existing"] = not again.isChecked()
             job = core.make_job(s, files)
@@ -1199,6 +1201,8 @@ class LibraryTab(QtWidgets.QWidget):
             clean = self.main.clean
             s = clean.settings()
             if s.get("output"):
+                if LB.gamut_for(tag) == "clip":
+                    s["soft_gamut"] = False
                 groups = {}
                 for f in done:
                     groups.setdefault(LB.wb_for(f, tag), []).append(str(f))
