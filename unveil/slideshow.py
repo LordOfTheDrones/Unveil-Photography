@@ -27,6 +27,7 @@ class Slideshow(QtWidgets.QWidget):
 
     ended = QtCore.Signal(object)                    # the entry shown last, when the window closes
     _loaded = QtCore.Signal(int, int, bool, object)
+    keys_place = "slideshow"                         # its shortcuts, in shortcuts.py
 
     def __init__(self, entries, start=0, parent=None):
         super().__init__(parent, Qt.Window)
@@ -394,13 +395,20 @@ class Slideshow(QtWidgets.QWidget):
 
     def keyPressEvent(self, e):
         k = key_text(e)
-        do = (SC.find(k, "slideshow") or "").rpartition(".")[2]
+        do = SC.find(k, "slideshow")
         if k == "Esc":
             self.close()
-        elif do == "play":
-            if not e.isAutoRepeat():
-                self.toggle_play()
-                self.show_bar()
+        elif do == "slideshow.play" and e.isAutoRepeat():
+            pass
+        elif not self.run_action(do):
+            super().keyPressEvent(e)
+
+    def run_action(self, action):
+        """Do one of the slideshow's shortcuts; False if it isn't one."""
+        do = (action or "").rpartition(".")[2]
+        if do == "play":
+            self.toggle_play()
+            self.show_bar()
         elif do in ("previous", "next"):
             self.go(1 if do == "next" else -1)
         elif do == "names":
@@ -408,7 +416,8 @@ class Slideshow(QtWidgets.QWidget):
         elif do == "full_screen":
             self.toggle_screen()
         else:
-            super().keyPressEvent(e)
+            return False
+        return True
 
     def closeEvent(self, e):
         if not self.closed:

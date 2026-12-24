@@ -97,6 +97,11 @@ def camera_place(path):
         return None
 
 
+def forget():
+    """After photos were renamed: two that swapped names can have the same size and date."""
+    _camera.cache_clear()
+
+
 def of_photo(files):
     """(latitude, longitude, given by hand?) of a photo: a RAW and the JPEG shot with it, or None."""
     for f in files:

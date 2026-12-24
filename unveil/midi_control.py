@@ -25,6 +25,8 @@ _NAMES = {**{f"mixer.{o}.{s}": f"{out} output from {src}" for o, out in enumerat
 _PLACES = {"library": {"library"}, "review": {"review", "photo"}, "develop": {"develop", "paint", "photo"},
            "combine": {"photo"}}
 
+_WINDOWS = ("viewer", "slideshow", "hdr")        # places that are a window of their own (its keys_place)
+
 
 def slider_list(dv):
     """Every slider of Develop that a knob can move."""
@@ -43,15 +45,22 @@ def slider_list(dv):
     out += [make("point", k, r) for k, r in dv.point_rows.items()]
     out += [make("mask", k, r) for k, r in dv.adj_rows.items()]
     out += [make("brush", k, r) for k, r in (("spot", dv.size_row), ("fill", dv.fill_size_row), ("size", dv.brush_size_row),
-                                             ("soft", dv.brush_soft_row), ("flow", dv.brush_flow_row))]
+                                             ("soft", dv.brush_soft_row), ("flow", dv.brush_flow_row),
+                                             ("skin", dv.skin_brush_row))]
     order = list(TITLES.values())
     return sorted(out, key=lambda s: order.index(s.group.split(":")[0]))     # (as the panels are, top to bottom)
 
 
 def action_list():
-    """The shortcuts a button can do. The same one in the Compare window needn't be listed twice."""
-    have = {a.id.partition(".")[2] for a in SC.ACTIONS if a.place != "viewer"}
-    return [a for a in SC.ACTIONS if a.place != "viewer" or a.id.partition(".")[2] not in have]
+    """The shortcuts a button can do. The same one in a window of its own (Compare, the slideshow...)
+    needn't be listed twice."""
+    out, have = [], set()
+    for a in sorted(SC.ACTIONS, key=lambda a: a.place in _WINDOWS):
+        name = a.id.partition(".")[2]
+        if a.place not in _WINDOWS or name not in have:
+            out.append(a)
+        have.add(name)
+    return out
 
 
 class MidiControl(QtCore.QObject):
@@ -163,14 +172,19 @@ class MidiControl(QtCore.QObject):
                 self.receive(control, value, top)
 
     # ---- what a control does
+    @staticmethod
+    def _window():
+        """The window in use. (The HDR view isn't a widget, so Qt gives it another way.)"""
+        return QtWidgets.QApplication.activeWindow() or QtGui.QGuiApplication.focusWindow()
+
     def place(self):
         """Which shortcuts work now, or None while another window or a question is open."""
         app = QtWidgets.QApplication
-        win = app.activeWindow()
+        win = self._window()
         if app.activeModalWidget() is not None or app.activePopupWidget() is not None or win is None:
             return None
         if win is not self.main:
-            return {"viewer"} if hasattr(win, "run_action") else None
+            return {win.keys_place} if hasattr(win, "keys_place") else None
         cur = self.main.tabs.currentWidget()
         return next((p for name, p in _PLACES.items() if cur is getattr(self.main, name)), set())
 
@@ -246,8 +260,8 @@ class MidiControl(QtCore.QObject):
         if a.id == "develop.original":           # for as long as the button is held
             dv.orig_chk.setChecked(True)
             self.pressed[control] = lambda: dv.orig_chk.setChecked(False)
-        elif a.place == "viewer":
-            QtWidgets.QApplication.activeWindow().run_action(a.id)
+        elif a.place in _WINDOWS:
+            self._window().run_action(a.id)
         elif a.place == "paint":
             tool = dv.canvas.tool
             if tool is None or not hasattr(tool, "run_action") or not tool.run_action(a.id):

@@ -21,10 +21,12 @@ PLACES = {
     "photo": "Zoom (Develop, Review and Combine)",
     "viewer": "Compare and full screen",
     "slideshow": "Slideshow",
+    "hdr": "HDR view",
 }
 # places whose keys work at the same moment, so one key can't mean two things there
 TOGETHER = {
-    "library": {"library"}, "viewer": {"viewer"}, "slideshow": {"slideshow"}, "review": {"review", "photo"},
+    "library": {"library"}, "viewer": {"viewer"}, "slideshow": {"slideshow"}, "hdr": {"hdr"},
+    "review": {"review", "photo"},
     "develop": {"develop", "paint", "photo"}, "paint": {"develop", "paint", "photo"},
     "photo": {"photo", "review", "develop", "paint"},
 }
@@ -106,6 +108,9 @@ ACTIONS = [
     Action("slideshow.next", "slideshow", "Next photo", ("Right",)),
     Action("slideshow.names", "slideshow", "Show file names", ("N",)),
     Action("slideshow.full_screen", "slideshow", "Full screen on or off", ("F11",)),
+
+    Action("hdr.on_off", "hdr", "With or without HDR", ("Space",)),
+    Action("hdr.close", "hdr", "Close the HDR view", ("F11",)),
 ]
 BY_ID = {a.id: a for a in ACTIONS}
 
@@ -174,7 +179,7 @@ def refused(id_, key):
     if key in _NEVER:
         return _NEVER[key]
     place, last = BY_ID[id_].place, key.split("+")[-1]
-    if last in ("Return", "Space") and place not in ("viewer", "slideshow"):
+    if last in ("Return", "Space") and place not in ("viewer", "slideshow", "hdr"):
         return "it presses the button in use"
     if place in ("library", "review") and last in _GRID and (last != "A" or key == "Ctrl+A"):
         return "it selects photos in the grid"

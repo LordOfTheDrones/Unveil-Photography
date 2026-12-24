@@ -237,16 +237,15 @@ class LibraryTab(QtWidgets.QWidget):
                                   "Take the selected photos out of the open album. Nothing is deleted ({library.unalbum})")
         self.unalbum_btn.setEnabled(False)
         s.row(even(2, self.album_btn, self.unalbum_btn))
-        s.row(even(2, button("Clean selected...", self.clean_selected), self.batch_btn,
-                   button("Send to GIMP", self.send_gimp), button("Show in folder", self.show_in_folder),
-                   (button("Print...", self.print_photos, "Print the selected photos with their edits, or save the "
-                                                          "pages as a PDF ({library.print})"), 2),
-                   (self.batch_stop_btn, 2)))
         self.unrename_btn = button("Undo rename", self.undo_rename, "Give the photos of the last rename their old names back")
         self.unrename_btn.hide()
-        s.row(even(2, (button("Rename...", self.rename_photos,
-                              "Give the selected photos new names, for example the date and a number "
-                              "({library.rename})"), 2), (self.unrename_btn, 2)))
+        s.row(even(2, button("Clean selected...", self.clean_selected), self.batch_btn,
+                   button("Send to GIMP", self.send_gimp), button("Show in folder", self.show_in_folder),
+                   button("Print...", self.print_photos, "Print the selected photos with their edits, or save the "
+                                                         "pages as a PDF ({library.print})"),
+                   button("Rename...", self.rename_photos,
+                          "Give the selected photos new names, for example the date and a number ({library.rename})"),
+                   (self.unrename_btn, 2), (self.batch_stop_btn, 2)))
         self.batch_lbl = hint("")
         s.row(self.batch_lbl)
         rl.addWidget(s)
@@ -1341,12 +1340,12 @@ class LibraryTab(QtWidgets.QWidget):
     def _run_rename(self, rows, undoing):
         """Rename in the background, behind a small window that keeps the photos from being used."""
         self.renaming = len(rows)
-        viewer = getattr(self, "viewer", None)
-        try:
-            if viewer is not None:                      # it knows the photos by their old names
-                viewer.close()
-        except RuntimeError:                            # closed already
-            pass
+        for name in ("viewer", "show_window"):          # Compare and the slideshow know the photos by their old names
+            try:
+                if getattr(self, name, None) is not None:
+                    getattr(self, name).close()
+            except RuntimeError:                        # closed already
+                pass
         self._working = Working(self, "Giving the old names back..." if undoing else "Renaming...", len(rows))
         self._working.show()
         step = max(1, len(rows) // 100)
@@ -1401,6 +1400,8 @@ class LibraryTab(QtWidgets.QWidget):
         self._exif = {moved.get(p, p): v for p, v in self._exif.items()}
         self._sigs.clear()
         self._pastes = [{moved.get(p, p): v for p, v in done.items()} for done in self._pastes]
+        self._place_undo = [([[new(f) for f in files] for files in photos], {moved.get(f, f): p for f, p in before.items()})
+                            for photos, before in self._place_undo]
         for tab in (self.main.clean, self.main.review, self.main.develop, self.main.combine):
             tab.photos_renamed(moved)
         photo_hub().looksChanged.emit([*moved, *moved.values()])
@@ -1440,7 +1441,7 @@ class LibraryTab(QtWidgets.QWidget):
             self._reading_places = token
             threading.Thread(target=self._read_places, args=(token, todo), daemon=True, name="library-places").start()
         self.map_page.show_photos([e.get("place") for e in self.view], [Path(e["path"]).name for e in self.view],
-                                  self._rows(self._selected()), str(self.folder), bool(todo))
+                                  self._rows(self._selected()), str(self._place()), bool(todo))
 
     def _read_places(self, token, todo):
         found, t0 = {}, time.time()

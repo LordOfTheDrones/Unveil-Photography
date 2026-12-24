@@ -11,8 +11,10 @@ from PySide6 import QtCore, QtGui, QtQml, QtQuick
 
 import ir_hdr as HD
 
+from . import shortcuts as SC
+from .widgets import key_text
+
 Qt = QtCore.Qt
-KEYS = "Space: with and without HDR     Esc: close"
 NO_HDR = "This screen isn't showing HDR, so this is the ordinary photo.\n" + (
     "If the screen can do it, switch it on in Windows: Settings > System > Display > HDR." if sys.platform == "win32"
     else "Save the photo as JPEG and open it on a phone or computer with an HDR screen.")
@@ -134,6 +136,7 @@ class HdrView(QtQuick.QQuickView):
     """final, gain: the photo as large as it is shown, and its stops at that size."""
 
     closed = QtCore.Signal()
+    keys_place = "hdr"                               # its shortcuts, in shortcuts.py
 
     def __init__(self, final, gain, screen=None):
         self.pictures = _Pictures()
@@ -183,16 +186,30 @@ class HdrView(QtQuick.QQuickView):
         self.pictures.img = to_image(self.final, self.gain if on else None, self.white)
         self._n += 1
         self.page.setProperty("picture", f"image://photo/{self._n}")
-        self.page.setProperty("note", NO_HDR if not self.hdr else f"{'HDR' if on else 'Without HDR'}\n{KEYS}")
+        self.page.setProperty("note", NO_HDR if not self.hdr else f"{'HDR' if on else 'Without HDR'}\n{self._keys()}")
+
+    @staticmethod
+    def _keys():
+        key = SC.shown("hdr.on_off")
+        return (f"{key}: with and without HDR     " if key else "") + "Esc: close"
 
     def keyPressEvent(self, e):
-        if e.key() in (Qt.Key_Escape, Qt.Key_F11):
+        k = key_text(e)
+        if k == "Esc":
             self.close()
-        elif e.key() == Qt.Key_Space and self.hdr and not e.isAutoRepeat():
+        elif e.isAutoRepeat() or not self.run_action(SC.find(k, "hdr")):
+            super().keyPressEvent(e)
+
+    def run_action(self, action):
+        """Do one of this window's shortcuts; False if it isn't one, or can't be done now."""
+        if action == "hdr.close":
+            self.close()
+        elif action == "hdr.on_off" and self.hdr:
             self.with_gain = not self.with_gain
             self._show()
         else:
-            super().keyPressEvent(e)
+            return False
+        return True
 
     def closeEvent(self, e):
         self._timer.stop()

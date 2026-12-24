@@ -182,6 +182,7 @@ class Viewer(QtWidgets.QWidget):
 
     openInDevelop = QtCore.Signal(str)
     _loaded = QtCore.Signal(object, int, str, object, object)
+    keys_place = "viewer"                            # its shortcuts, in shortcuts.py
 
     def __init__(self, entries, more=(), rate=None, parent=None):
         super().__init__(parent, Qt.Window)

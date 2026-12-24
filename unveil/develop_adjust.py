@@ -250,7 +250,7 @@ class AdjustPart:
         self.skin_brush_row.moved.connect(lambda v: self.canvas.update())
         self.skin_brush_row.done.connect(lambda v: core.save_state({"skin_brush": float(v)}))
         self.skin_show_chk = QtWidgets.QCheckBox("Show what is protected (red)")
-        self.skin_show_chk.toggled.connect(lambda _: self.request(True))
+        self.skin_show_chk.toggled.connect(lambda on: self._show_only(self.hdr_show_chk, on))
         s.row(self.skin_show_chk)
 
     def _grading_card(self):

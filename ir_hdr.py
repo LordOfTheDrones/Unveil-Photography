@@ -125,8 +125,9 @@ def _map_xmp(most):
             f'hdrgm:HDRCapacityMax="{most:.6f}" hdrgm:BaseRenditionIsHDR="False"/>{_TAIL}').encode()
 
 
-def _photo_xmp(old, size):
-    """The photo's own XMP (rating, keywords...) with the list of pictures in the file added."""
+def _photo_xmp(old, size, own=b""):
+    """The photo's own XMP (rating, keywords...) with the list of pictures in the file added.
+    own: what to take instead when that can't be kept."""
     ours = (f'<rdf:Description rdf:about="" xmlns:Container="http://ns.google.com/photos/1.0/container/" '
             f'xmlns:Item="http://ns.google.com/photos/1.0/container/item/" {_HDRGM}><Container:Directory><rdf:Seq>'
             f'<rdf:li rdf:parseType="Resource"><Container:Item Item:Semantic="Primary" Item:Mime="image/jpeg"/></rdf:li>'
@@ -137,6 +138,8 @@ def _photo_xmp(old, size):
     stale = b"hdr-gain-map" in old or b"photos/1.0/container" in old
     if end > 0 and not stale and len(old) + len(ours) + len(_XMP) <= 65533:
         return old[:end] + ours + old[end:]
+    if own:
+        return _photo_xmp(own, size)
     return _HEAD.encode() + ours + _TAIL.encode()
 
 
@@ -158,9 +161,10 @@ def _mpf(first, second, offset):
         [(0xB000, 7, 4, b"0100"), (0xB001, 4, 1, struct.pack("<I", 2)), (0xB002, 7, len(entries), entries)], 8)
 
 
-def pack(photo, gain, quality=MAP_QUALITY):
+def pack(photo, gain, quality=MAP_QUALITY, xmp=b""):
     """The bytes of a finished JPEG (with its metadata and colour profile) and its stops as
-    one HDR JPEG. gain: float32, any size with the photo's shape."""
+    one HDR JPEG. gain: float32, any size with the photo's shape. xmp: the photo's keywords
+    (ir_xmp.packet), for when the rest of its XMP can't be kept."""
     most = max(0.1, float(gain.max()))
     ok, enc = cv2.imencode(".jpg", (np.clip(gain / most, 0, 1) * 255 + 0.5).astype(np.uint8),
                            [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
@@ -176,7 +180,7 @@ def pack(photo, gain, quality=MAP_QUALITY):
     segs = [(m, p) for m, p in segs if not (m == 0xE1 and p.startswith(_XMP) or
                                             m == 0xE2 and (p.startswith(b"MPF\0") or p.startswith(_ISO)))]
     n = next((i for i, (m, _) in enumerate(segs) if m != 0xE0 and m != 0xE1), len(segs))
-    segs.insert(n, (0xE1, _XMP + _photo_xmp(old, len(second))))
+    segs.insert(n, (0xE1, _XMP + _photo_xmp(old, len(second), xmp)))
     n = next((i for i, (m, _) in enumerate(segs) if not 0xE0 <= m <= 0xEF), len(segs))
     segs.insert(n, (0xE2, _ISO + struct.pack(">HH", 0, 0)))
     before = b"\xff\xd8" + b"".join(_segment(*s) for s in segs[:n + 1])
@@ -186,10 +190,10 @@ def pack(photo, gain, quality=MAP_QUALITY):
     return before + _segment(0xE2, _mpf(size, len(second), size - start)) + after + second
 
 
-def attach(path, gain):
-    """Turn a saved JPEG into an HDR JPEG."""
+def attach(path, gain, xmp=b""):
+    """Turn a saved JPEG into an HDR JPEG. xmp: as for pack."""
     path = Path(path)
-    data = pack(path.read_bytes(), gain)
+    data = pack(path.read_bytes(), gain, xmp=xmp)
     tmp = path.with_name(path.name + ".part")
     try:
         tmp.write_bytes(data)

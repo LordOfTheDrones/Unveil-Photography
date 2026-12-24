@@ -8599,6 +8599,172 @@ def _():
     return f"{len(ids)} sliders"
 
 
+# ================================================================ 1.19: the new features together
+@check("together: skin area, red eye, HDR and keywords in one saved photo, also from a photo that was HDR already")
+def _():
+    from unveil import batch as BT, develop_store as DS, keywords as KW, printing as PR
+    import ir_grade as G
+    import ir_hdr as HD
+    import ir_xmp
+    d = TMP / "together"
+    d.mkdir(exist_ok=True)
+    f = d / "a.jpg"
+    img = np.full((300, 400, 3), 235, np.uint8)
+    img[:, :200] = (120, 150, 210)                                     # (BGR) skin
+    cv2.circle(img, (300, 150), 14, (40, 30, 220), -1)                 # a red eye
+    cv2.imwrite(str(f), img, [cv2.IMWRITE_JPEG_QUALITY, 98])
+    f.write_bytes(HD.pack(f.read_bytes(), np.ones((150, 200), np.float32)))      # as a phone saves it
+    KW.edit(f, add=["Oslo", "Tom & Eva"])
+    look = next(p for p in C.BUILTIN_PRESETS if p["name"].startswith("Aerochrome"))
+    p = C.merge_params(look["params"])
+    pick = [float(np.median(v)) for v in G._ratios(C.to_float(C.load_photo(f)[0])[140:160, 40:60])]
+    p.update(spots_ref=[400, 300], hdr=True, skin=[pick], skin_amount=100.0,
+             spots=[{"x": 100, "y": 0, "r": 16, "kind": "eye"}],
+             skin_area=[{"pts": [[-150, 0], [-150, 1]], "r": 40, "feather": 0.1, "strength": 1.0, "erase": False}])
+    s = {"params": p, "steps": look.get("steps") or []}
+    out = BT.develop_one(f, s, d / "out.jpg")
+    data = out.read_bytes()
+    assert data.count(b"MPF\0") == 1 and data.count(b'Item:Semantic="GainMap"') == 1, "saved without its HDR"
+    assert KW.inside(out) == ["Oslo", "Tom & Eva"], KW.inside(out)
+    # keywords stay when the rest of the XMP describes another HDR photo
+    stale = HD.pack(f.read_bytes(), np.ones((150, 200), np.float32), xmp=ir_xmp.packet(["Oslo"]))
+    (d / "stale.jpg").write_bytes(stale)
+    assert KW.inside(d / "stale.jpg") == ["Oslo"] and stale.count(b'Item:Semantic="GainMap"') == 1
+    # each did its own part of the picture: a black pupil, and skin that is protected only where it was painted
+    got = cv2.imread(str(out)).astype(int)
+    assert got[145:155, 295:305].max() < 20, "the red eye is still there"
+    assert np.abs(got[150, 50] - got[150, 150]).max() > 40, "the painted skin area has no effect"
+    # printed without the HDR part, but otherwise the same
+    DS.put(f, s)
+    try:
+        assert np.abs(PR.full(PR.Item(str(f), (), s))[..., ::-1] * 255 - got).mean() < 3
+    finally:
+        DS.forget(f)
+
+
+@check("together: renaming in an open album keeps the album, place, keywords and edit; the slideshow and undo (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    from unveil import albums as AL, develop_store as DS, keywords as KW, places as PL, rename as RN
+    from unveil.app import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    d = TMP / "togtab"
+    d.mkdir()
+    a, b = d / "A.jpg", d / "B.jpg"
+    for i, f in enumerate((a, b)):
+        cv2.imwrite(str(f), scene(300, 200, i + 40))
+
+    def wait(done, what):
+        t0 = time.time()
+        while not done():
+            assert time.time() - t0 < 30, what
+            app.processEvents()
+            time.sleep(0.01)
+    were = core.load_state().get("library_pairs", True)
+    AL._STORE = None
+    w = MainWindow()
+    try:
+        lib = w.library
+        w.resize(1400, 900)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        lib.show_box.setCurrentIndex(0)
+        id_ = AL.store().create("Trip", [a, b])
+        KW.edit(a, add=["Oslo"])
+        DS.put(a, {"params": dict(C.default_params(), contrast=20.0)})
+        lib.open_album(id_)
+        wait(lambda: len(getattr(lib, "entries", [])) == 2, "the album wasn't read")
+        lib.show_map(True)
+        wait(lambda: all("place" in e for e in lib.entries), "the places weren't read")
+        lib._select_rows([0])
+        assert lib._selected()[0]["path"] == a
+        lib.set_place((59.9, 10.7))
+        wait(lambda: lib._place_undo and not lib.placing, "the place wasn't saved")
+        assert lib.map_page.fitted == id_, "the map can't tell two albums apart"
+        lib.slideshow()
+        show = lib.show_window
+        gone = []
+        show.destroyed.connect(lambda *_: gone.append(1))
+        # the two swap their names
+        rows = [RN.Row((a,), ("B.jpg",)), RN.Row((b,), ("A.jpg",))]
+        lib._run_rename(rows, False)
+        wait(lambda: not lib.renaming and gone, "the slideshow stayed open, with the old names")
+        wait(lambda: len(lib.entries) == 2 and all("place" in e for e in lib.entries), "the album wasn't read again")
+        e = next(e for e in lib.entries if e["path"] == b)
+        assert e["keywords"] == ["Oslo"] and e["place"][:2] == (59.9, 10.7) and DS.get(b)["params"]["contrast"] == 20, e
+        assert sorted(map(str, AL.store().photos(id_))) == [str(a), str(b)] and lib.album == id_
+        assert PL.of_photo([a]) is None and DS.get(a) is None and not KW.for_export(a) and KW.for_export(b) == ["Oslo"]
+        # Undo on the map now means the photo's new name
+        lib.undo_place()
+        wait(lambda: not lib.placing and PL.of_photo([b]) is None, "Undo went to the photo that has the old name")
+        assert PL.of_photo([a]) is None
+    finally:
+        w.close()
+        DS.forget(a)
+        DS.forget(b)
+        core.save_state({"library_pairs": were, "library_album": ""})
+        AL._STORE = None
+
+
+@check("together: MIDI buttons in the slideshow and the HDR view, the skin brush on a knob, one overlay at a time (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    from unveil import shortcuts as SC, slideshow as SS
+    from unveil.app import MainWindow
+    from unveil.hdr_view import HdrView
+    from unveil.midi_control import action_list
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    f = TMP / "togmidi.jpg"
+    cv2.imwrite(str(f), scene(300, 200, 5))
+    ids = [a.id for a in action_list()]
+    assert len(ids) == len(set(ids)) and {"slideshow.play", "slideshow.names", "hdr.on_off", "library.print", "library.map",
+                                          "library.album", "library.rename"} <= set(ids)
+    assert "slideshow.next" not in ids and "viewer.next" not in ids, "Next photo is listed more than once"
+    for a in SC.ACTIONS:                                   # as they come, no key means two things
+        assert not SC.clashes(a.id, a.keys), (a.id, SC.clashes(a.id, a.keys))
+    w = MainWindow()
+    v = h = None
+    try:
+        w.show()
+        m, dv = w.midi, w.develop
+        assert "brush.skin" in m.sliders and "slider.hdr_peak" in m.sliders
+        m.map = {"X|note/1/1": ("slideshow.play", "button"), "X|note/1/2": ("develop.next", "button"),
+                 "X|note/1/3": ("hdr.on_off", "button")}
+        press = lambda n: m.receive(f"X|note/1/{n}", 127, 127)
+        v = SS.Slideshow([{"path": f, "twin": None, "outputs": []}] * 3, 0, w)
+        v.show()
+        m._window = lambda: v
+        assert m.place() == {"slideshow"} and v.playing
+        press(1)
+        press(2)
+        assert not v.playing and v.slides.now == 1
+        v.close()
+        v = None
+        h = HdrView(np.full((20, 30, 3), 0.9, np.float32), np.ones((20, 30), np.float32))
+        h.start(True, white=2.5)
+        m._window = lambda: h
+        assert h.with_gain and m.place() == {"hdr"}
+        press(3)
+        assert not h.with_gain and "Space" in h.page.property("note")
+        # the two boxes that colour the preview
+        dv.hdr_show_chk.setChecked(True)
+        dv.skin_show_chk.setChecked(True)
+        assert not dv.hdr_show_chk.isChecked()
+        dv.hdr_show_chk.setChecked(True)
+        assert not dv.skin_show_chk.isChecked()
+    finally:
+        for x in (v, h):
+            if x is not None:
+                x.close()
+        w.close()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

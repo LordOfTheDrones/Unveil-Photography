@@ -19,6 +19,7 @@ Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
 New in 1.19
+  Library
   - Albums (Library, under the folders): collect photos from any folder under a name of your
     own. Select photos and click "Add to album..." (Ctrl+B), use the right-click menu, or drag
     them onto an album. The photos stay in their folders, and one can be in many albums.
@@ -42,8 +43,8 @@ New in 1.19
   - Saved photos carry their keywords (Export and Develop selected, under Metadata), so
     other programs and websites can find them. Untick Keywords to leave them out. If you
     had chosen to save less than everything, they stay out until you tick it.
-  - Map (Library, M): shows the photos in the open folder where they were taken, as small
-    pictures. Click one to select its photos, double-click to open it or go closer.
+  - Map (Library, M): shows the photos in the open folder or album where they were taken, as
+    small pictures. Click one to select its photos, double-click to open it or go closer.
   - Photos without a place (most cameras don't save one): select them, click "Place
     selected..." and click the map. Undo takes it back. The place is saved in the .xmp file
     next to each photo, where Darktable finds it too; the photo itself isn't changed, and
@@ -56,7 +57,7 @@ New in 1.19
     with their edits. A preview shows every page before it is printed.
   - 1 to 30 photos on a page, as large as fits or at a set size such as 10 x 15 cm, whole or
     filling the space, with margins, several copies of each photo and file names underneath.
-  - Photos are sharpened for glossy or matte paper. The colours are matched by the printer, or
+  - Printed photos are sharpened for glossy or matte paper. The colours are matched by the printer, or
     with a colour profile (.icc) for your paper.
   - Choose "PDF file" as the printer to save the pages as a PDF.
   - Printing goes on in the background; Stop printing is at the bottom of the window.
@@ -65,6 +66,7 @@ New in 1.19
     there on, except rejected ones. Move the mouse for the controls: the time for each
     photo, fade, shuffle, repeat and names. Space pauses, Left / Right go back and
     on, Esc closes. The screen stays on while it plays.
+  Develop
   - Paint area (Adjust > Foliage and skin): choose where picked skin is protected, so clothes,
     doors and walls of nearly the same colour keep the look. Paint over the skin to protect
     only that, or right-drag over what should be left out. "Show what is protected" marks it
@@ -77,13 +79,14 @@ New in 1.19
     snow shine brighter than white, using the light above white that RAW files hold. Set how
     bright they may get and how much, and tick "Show what gets brighter" to see where, on
     any screen.
-  - Save as JPEG, in Export or Develop selected: the file looks the same as before on
+  - Save HDR photos as JPEG, in Export or Develop selected: the file looks the same as before on
     ordinary screens and programs, and brighter where HDR is supported. TIFF and PNG are
     saved without HDR.
   - View in HDR shows the photo on the whole screen; Space compares it with and without. On
     Windows, first switch HDR on in Settings > System > Display. If the screen has no HDR,
     Unveil says so and shows the ordinary photo.
-  - It is off unless you tick it, and your edits look the same as before.
+  - HDR is off unless you tick it, and your edits look the same as before.
+  Settings
   - MIDI controllers (Settings > MIDI controller): move Develop's sliders with real knobs and
     faders, and give buttons any keyboard shortcut. Click Assign, then turn the knob or press the
     button. A button given to a slider resets it. The Behringer X-Touch Mini has a ready-made
@@ -404,6 +407,8 @@ What's in this folder
   ir_astro.py           night sky: star alignment, stacking, astro Develop steps
   ir_ndvi.py            NDVI plant-health maps
   ir_redeye.py          red-eye correction
+  ir_hdr.py             HDR: what gets brighter than white, and HDR JPEG files
+  ir_xmp.py             keywords inside photo files
   ir_film.py            film looks: colour shifts, grain, halation
   ir_focus.py           blur check and per-camera blur models
   hotpixels_D90.npz     the D90's hot-pixel map

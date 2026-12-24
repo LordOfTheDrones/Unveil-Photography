@@ -195,6 +195,13 @@ def note_cleaned(copies, files):
         _CLEANED[os.path.normcase(str(c))] = list(files)
 
 
+def renamed(moved):
+    """Photos have other names now, {old path: new path}: what is remembered here follows."""
+    _SEEN.clear()                 # (two photos that swapped names can have the same size and date)
+    for copy, files in list(_CLEANED.items()):
+        _CLEANED[copy] = [Path(moved.get(str(f), f)) for f in files]
+
+
 def for_export(src):
     """The keywords to put in a photo saved from this one: what the Library shows for it."""
     src = Path(src)

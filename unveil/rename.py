@@ -17,17 +17,15 @@ import time
 from collections import namedtuple
 from pathlib import Path
 
+from . import albums
 from . import core
 from . import develop_store as DS
 from . import edit_history as EH
+from . import keywords as KW
 from . import library as LB
+from . import places as PL
 from .core import H
 from ir_files import plain_reason
-
-try:
-    from . import albums
-except ImportError:                    # a version without albums
-    albums = None
 
 MEDIA = LB.PHOTO_EXTS | H.VIDEO_EXTS
 # what other programs and cameras keep beside a photo under its name without the ending
@@ -449,9 +447,8 @@ def follow(moved, stay=()):
 
     jobs = [("the filter tags", lambda: LB.tags().renamed(moved, stay)), ("the blur check", lambda: core.focus_service().renamed(moved)),
             ("the cleaning history", lambda: H.outputs_renamed(moved)),
-            ("the thumbnails", lambda: _thumbnails(moved))]
-    if albums is not None:
-        jobs.append(("the albums", lambda: albums.store().renamed(moved)))
+            ("the thumbnails", lambda: _thumbnails(moved)), ("the albums", lambda: albums.store().renamed(moved)),
+            ("the keywords", lambda: KW.renamed(moved)), ("the places", PL.forget)]
     for what, job in jobs:
         try:
             job()

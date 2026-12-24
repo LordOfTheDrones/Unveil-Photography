@@ -34,7 +34,7 @@ class HdrPart:
                  "gets brighter too, which JPEG and TIFF photos need")]
         self.hdr_show_chk = QtWidgets.QCheckBox("Show what gets brighter")
         self.hdr_show_chk.setToolTip("Works on any screen. Yellow: a little brighter than white, red: up to the limit")
-        self.hdr_show_chk.toggled.connect(lambda _: self.request(True))
+        self.hdr_show_chk.toggled.connect(lambda on: self._show_only(self.skin_show_chk, on))
         s.row(self.hdr_show_chk)
         self.hdr_btn = button("View in HDR", self.view_hdr, "The photo on the whole screen, in HDR if the screen has "
                               "it switched on")
@@ -58,6 +58,12 @@ class HdrPart:
             w.setVisible(on)
         if not on:
             self.hdr_show_chk.setChecked(False)
+
+    def _show_only(self, other, on):
+        """One of the two boxes that colour the preview was ticked: only one can be read at a time."""
+        if on:
+            other.setChecked(False)
+        self.request(True)
 
     # ---- the view
     def view_hdr(self):

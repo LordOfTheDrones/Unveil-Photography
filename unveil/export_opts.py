@@ -159,7 +159,7 @@ def _keywords(src):
         return [], False
 
 
-def _save_hdr(out, img, src, o, quality, meta, gain):
+def _save_hdr(out, img, src, o, quality, meta, gain, xmp):
     """A JPEG with its gain map. Programs need its profile to show it right, so it always has one."""
     o = dict(o or DEFAULTS)
     if o["space"] == "srgb":
@@ -176,7 +176,7 @@ def _save_hdr(out, img, src, o, quality, meta, gain):
     tmp = out.with_name(out.stem + ".hdr.part" + out.suffix)  # under the real name only once it is complete
     try:
         save_photo(tmp, img, src, o, quality, meta)
-        HD.attach(tmp, gain)
+        HD.attach(tmp, gain, xmp)
         os.replace(tmp, out)
     finally:
         tmp.unlink(missing_ok=True)
@@ -193,7 +193,7 @@ def save_photo(out, img, src, o=None, quality=95, meta=None, hdr=None):
     # keywords are written here, never copied: some may have been taken away in the Library
     no_copy = list(ir_xmp.EXIFTOOL_NAMES) if words or had else []
     if hdr is not None and Path(out).suffix.lower() in (".jpg", ".jpeg"):
-        return _save_hdr(out, img, src, o, quality, meta, hdr)
+        return _save_hdr(out, img, src, o, quality, meta, hdr, xmp)
     if plain(o):
         return C.save_result(out, img, src, quality=quality, keep_tags=no_copy, xmp=xmp)
     if meta is None:
