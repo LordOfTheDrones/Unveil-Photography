@@ -49,7 +49,7 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [x] Apply an edit to many photos without exporting them, choosing which settings to copy (M)
 - [ ] Keywords, albums, text search and batch rename (L)
 - [x] Export: colour space, sharpening, watermark and metadata choices (M)
-- [ ] Customisable shortcuts (S-M)
+- [x] Customisable shortcuts (S-M)
 
 ## Optional extras
 

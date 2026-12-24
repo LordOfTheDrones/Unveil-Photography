@@ -5377,6 +5377,211 @@ def _():
         w.close()
 
 
+@check("shortcuts: defaults, own keys, clashes, reset and a damaged file")
+def _():
+    from unveil import shortcuts as SC
+    keep = core.load_state().get("shortcuts")
+    try:
+        SC.reset_all()
+        now = SC.current()
+        assert all(now[a.id] == list(a.keys) and not SC.changed(a.id) for a in SC.ACTIONS), "defaults clash"
+        assert len(SC.BY_ID) == len(SC.ACTIONS)
+        # the keys people know from before they could be changed
+        for place, keys in (("library", "0 1 2 3 4 5 R F1 F2 F3 F4 F5 C F11 Ctrl+Shift+C Ctrl+Shift+V Ctrl+R"),
+                            ("review", "K D U"),
+                            ("develop", "L E C S M H Y J W Left Right F11 \\ Shift+Left Shift+Right Ctrl+Z Ctrl+Shift+Z "
+                                        "Ctrl+Y Ctrl+E Ctrl+Shift+C Ctrl+Shift+V"),
+                            ("paint", "[ ] X Del Backspace"), ("photo", "F 1 + = -"),
+                            ("viewer", "F11 F Z + = - Left Right L Del Return 0 1 2 3 4 5 R")):
+            assert all(SC.find(k, place) for k in keys.split()), place
+        assert SC.find("Ctrl+Y", "develop") == "develop.redo" and SC.find("C", "library") == "library.compare"
+        assert SC.find("C", "review") is None and SC.find("", "develop") is None
+        # a clash is only where both keys work at once
+        assert [a.id for _k, a in SC.clashes("develop.crop", ["L"])] == ["develop.look"]
+        assert [a.id for _k, a in SC.clashes("develop.crop", ["X"])] == ["paint.erase"]
+        assert [a.id for _k, a in SC.clashes("review.keep", ["F"])] == ["photo.fit"]
+        assert not SC.clashes("library.compare", ["L"]) and not SC.clashes("develop.crop", ["C"])
+        # taking a default key: its owner goes without, and gets it back when the taker is reset
+        SC.set_keys("develop.crop", ["L", "Ctrl+K"])
+        assert SC.find("L", "develop") == "develop.crop" and SC.current()["develop.look"] == []
+        assert SC.changed("develop.look") and SC.find("C", "develop") is None
+        SC.set_keys("develop.crop", ["C"])
+        assert SC.find("L", "develop") == "develop.look" and not core.load_state()["shortcuts"]
+        # taking a key someone chose
+        SC.set_keys("develop.crop", ["Q", "T"])
+        SC.set_keys("paint.erase", ["Q"])
+        assert SC.current()["develop.crop"] == ["T"] and SC.find("Q", "develop", "paint") == "paint.erase"
+        SC.set_keys("photo.fit", [])
+        assert SC.current()["photo.fit"] == [] and SC.shown("photo.fit") == ""
+        # still there after closing
+        core.flush_state()
+        core._STATE["data"] = None
+        assert SC.current()["develop.crop"] == ["T"] and SC.current()["photo.fit"] == []
+        # keys in texts
+        assert SC.fill("Crop ({develop.crop})") == "Crop (T)" and SC.fill("Fit ({photo.fit})") == "Fit"
+        assert SC.fill("a ({photo.fit}, or double-click)") == "a (no key, or double-click)"
+        assert SC.fill("{\"x\": 1} {no.thing}") == "{\"x\": 1} no key"
+        assert [SC.show(k) for k in ("Ctrl++", "+", "Del", "Shift+Return", "Ctrl+Shift+Z")] == \
+            ["Ctrl++", "+", "Delete", "Shift+Enter", "Ctrl+Shift+Z"]
+        for i, k in (("develop.crop", "Esc"), ("viewer.fit", "Tab"), ("develop.crop", "Space"), ("library.compare", "Up"),
+                     ("library.compare", "Ctrl+A")):
+            assert SC.refused(i, k), (i, k)
+        assert not SC.refused("viewer.develop", "Space") and not SC.refused("library.compare", "A")
+        SC.reset_all()
+        assert SC.current() == now
+        for bad in (["x"], {"develop.crop": "Q", "gone.away": ["Q"], "develop.look": [3, None, ""]}, "x"):
+            core.save_state({"shortcuts": bad})
+            got = SC.current()
+            assert got["develop.crop"] == ["C"] and set(got) == set(now), bad
+    finally:
+        core.save_state({"shortcuts": keep or {}})
+    return f"{len(SC.ACTIONS)} shortcuts"
+
+
+@check("shortcuts: the window, and new keys at work in every tab (needs Qt)")
+def _():
+    try:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtCore, QtGui, QtWidgets
+        from PySide6.QtTest import QTest
+    except ImportError:
+        raise _Skip("PySide6 is not installed in this Python")
+    from unveil import compare as CP, shortcuts as SC
+    from unveil.app import MainWindow
+    from unveil.shortcut_panel import ShortcutDialog
+    from unveil.widgets import key_text, refresh_keys
+    Qt = QtCore.Qt
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    ctrl, shift, alt, none = Qt.ControlModifier, Qt.ShiftModifier, Qt.AltModifier, Qt.NoModifier
+
+    def ev(k, m=none, text="", kind=QtCore.QEvent.KeyPress, again=False):
+        return QtGui.QKeyEvent(kind, k, m, text, again)
+    for a in SC.ACTIONS:                     # written the way Qt writes them, or they would never match
+        for k in a.keys:
+            c = QtGui.QKeySequence(k)[0]
+            assert key_text(ev(c.key(), c.keyboardModifiers())) == k, (a.id, k)
+    assert key_text(ev(Qt.Key_Shift, shift)) == "" and key_text(ev(Qt.Key_Plus, shift, "+")) == "+"
+    assert key_text(ev(Qt.Key_BracketLeft, ctrl | alt, "[")) == "[", "AltGr"
+    assert key_text(ev(Qt.Key_BracketLeft, ctrl | alt)) == "Ctrl+Alt+["
+    assert key_text(ev(Qt.Key_1, Qt.KeypadModifier, "1")) == "1" and key_text(ev(Qt.Key_Enter)) == "Return"
+
+    keep = core.load_state().get("shortcuts")
+    SC.reset_all()
+    w = MainWindow()
+    d = v = None
+    try:
+        w.show()
+        w.activateWindow()
+        dv = w.develop
+        tip = dv.strip.btns["crop"].toolTip()
+        assert tip.endswith("(C)") and w.review.keep_btn.text() == "Keep  (K)", tip
+        done = []
+        w.review.decide = done.append
+        d = ShortcutDialog(w)
+        d.show()
+        d.activateWindow()
+        app.processEvents()
+
+        def pick(i):
+            d.tree.setCurrentItem(d.items[i])
+        # a free key
+        pick("develop.crop")
+        d.change()
+        QTest.keyClick(d.catch, Qt.Key_Q)
+        assert SC.current()["develop.crop"] == ["Q"] and d.items["develop.crop"].text(1) == "Q"
+        assert dv.strip.btns["crop"].toolTip().endswith("(Q)") and not d.catch.listening
+        # a key in use: nothing changes until the user says so
+        d.change()
+        QTest.keyClick(d.catch, Qt.Key_L)
+        assert d.pending and "already used" in d.catch.text() and "Look" in d.catch.text() and not d.answer.isHidden()
+        assert SC.current()["develop.crop"] == ["Q"]
+        d.keep_btn.click()
+        assert not d.pending and d.answer.isHidden() and SC.current()["develop.crop"] == ["Q"]
+        d.change(add=True)
+        QTest.keyClick(d.catch, Qt.Key_L)
+        d.take_btn.click()
+        assert SC.current()["develop.crop"] == ["Q", "L"] and d.items["develop.look"].text(1) == "None"
+        assert "no keys now" in d.catch.text() and dv.strip.btns["look"].toolTip().endswith("actions")
+        # keys that can't be used, and Esc
+        d.change()
+        QTest.keyClick(d.catch, Qt.Key_Tab)
+        assert d.catch.listening and "can't be used" in d.catch.text()
+        QTest.keyClick(d.catch, Qt.Key_Escape)
+        assert not d.catch.listening and d.isVisible() and SC.current()["develop.crop"] == ["Q", "L"]
+        # in Develop
+        w.tabs.setCurrentWidget(dv)
+        dv.show_tool("adjust")
+        dv.keyPressEvent(ev(Qt.Key_C))
+        assert dv.tool == "adjust", "the old key still works"
+        dv.keyPressEvent(ev(Qt.Key_Q))
+        assert dv.tool == "crop"
+        dv.keyPressEvent(ev(Qt.Key_E))
+        assert dv.tool == "adjust"
+        SC.set_keys("develop.original", ["O"])
+        dv.keyPressEvent(ev(Qt.Key_O))
+        dv.keyPressEvent(ev(Qt.Key_O, again=True))
+        assert dv.orig_chk.isChecked()
+        dv.keyReleaseEvent(ev(Qt.Key_O, kind=QtCore.QEvent.KeyRelease))
+        assert not dv.orig_chk.isChecked()
+        # while painting
+        sizes = []
+        dv.brush_size_change = sizes.append
+        SC.set_keys("paint.larger", ["."])
+        assert dv.brush_tool.key(ev(Qt.Key_Period)) and dv.brush_tool.key(ev(Qt.Key_BracketLeft))
+        assert not dv.brush_tool.key(ev(Qt.Key_BracketRight)) and sizes == [1.2, 1 / 1.2]
+        # Library and Review, whose keys Qt finds itself
+        pick("review.keep")
+        d.change()
+        QTest.keyClick(d.catch, Qt.Key_G, ctrl)
+        assert w.review.keep_btn.text() == "Keep  (Ctrl+G)"
+        d.accept()
+        w.activateWindow()
+        w.tabs.setCurrentWidget(w.review)
+        w.review.grid.setFocus()
+        app.processEvents()
+        QTest.keyClick(w.review.grid, Qt.Key_K)
+        assert done == []
+        QTest.keyClick(w.review.grid, Qt.Key_G, ctrl)
+        QTest.keyClick(w.review.grid, Qt.Key_D)
+        assert done == ["keep", "delete"], done
+        # Compare
+        f = TMP / "keys.jpg"
+        cv2.imwrite(str(f), scene(300, 200))
+        SC.set_keys("viewer.reject", ["B"])
+        SC.set_keys("viewer.rate3", ["Alt+3"])
+        e, rated = {"path": f, "name": f.name, "rating": 0}, []
+        v = CP.Viewer([e], [e], lambda es, n: rated.append(n))
+        for k, m in ((Qt.Key_R, none), (Qt.Key_B, none), (Qt.Key_3, alt), (Qt.Key_5, none)):
+            v.keyPressEvent(ev(k, m))
+        assert rated == [-1, 3, 5], rated
+        # everything back
+        d.show()
+        pick("review.keep")
+        d.reset()
+        assert SC.current()["review.keep"] == ["K"] and w.review.keep_btn.text() == "Keep  (K)"
+        old, QtWidgets.QMessageBox.question = QtWidgets.QMessageBox.question, lambda *a: QtWidgets.QMessageBox.Yes
+        try:
+            d.reset_all()
+        finally:
+            QtWidgets.QMessageBox.question = old
+        assert not any(SC.changed(a.id) for a in SC.ACTIONS) and dv.strip.btns["crop"].toolTip() == tip
+        assert not d.all_btn.isEnabled()
+        d.search.setText("label red")
+        assert not d.items["library.red"].isHidden() and d.items["library.blue"].isHidden()
+    finally:
+        core.save_state({"shortcuts": keep or {}})
+        refresh_keys()
+        for x in (d, v):
+            if x is not None:
+                x.close()
+                x.deleteLater()
+        w.develop.flush_settings()
+        w.server.close()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

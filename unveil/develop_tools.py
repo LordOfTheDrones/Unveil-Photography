@@ -8,7 +8,8 @@ import math
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from .widgets import COLORS
+from . import shortcuts as SC
+from .widgets import COLORS, key_text
 
 Qt = QtCore.Qt
 
@@ -86,20 +87,14 @@ class SpotTool:
         self.cursor = None if ix is None else (ix, iy)
 
     def key(self, e):
-        k = e.key()
-        if k in (Qt.Key_Delete, Qt.Key_Backspace) and self.owner.selected_spot is not None:
+        do = SC.find(key_text(e), "paint")
+        if do == "paint.remove" and self.owner.selected_spot is not None:
             self.owner.delete_spot(self.owner.selected_spot)
             return True
-        if k == Qt.Key_BracketLeft:
-            self.owner.change_spot_size(1 / 1.2)
+        if do in ("paint.smaller", "paint.larger"):
+            self.owner.change_spot_size(1.2 if do == "paint.larger" else 1 / 1.2)
             return True
-        if k == Qt.Key_BracketRight:
-            self.owner.change_spot_size(1.2)
-            return True
-        if k == Qt.Key_Z and e.modifiers() & Qt.ControlModifier:
-            self.owner.redo() if e.modifiers() & Qt.ShiftModifier else self.owner.undo()
-            return True
-        return False
+        return False                    # (undo and redo: the tab's own keys)
 
     def paint(self, p, canvas):
         z = canvas.zoom
@@ -653,20 +648,14 @@ class BrushTool:
         self.cursor = None if ix is None else (ix, iy)
 
     def key(self, e):
-        k = e.key()
-        if k == Qt.Key_BracketLeft:
-            self.owner.brush_size_change(1 / 1.2)
+        do = SC.find(key_text(e), "paint")
+        if do in ("paint.smaller", "paint.larger"):
+            self.owner.brush_size_change(1.2 if do == "paint.larger" else 1 / 1.2)
             return True
-        if k == Qt.Key_BracketRight:
-            self.owner.brush_size_change(1.2)
-            return True
-        if k == Qt.Key_X:
+        if do == "paint.erase":
             self.owner.brush_toggle_erase()
             return True
-        if k == Qt.Key_Z and e.modifiers() & Qt.ControlModifier:
-            self.owner.redo() if e.modifiers() & Qt.ShiftModifier else self.owner.undo()
-            return True
-        return False
+        return False                    # (undo and redo: the tab's own keys)
 
     def paint(self, p, canvas):
         z = canvas.zoom
@@ -721,7 +710,7 @@ class FillTool(BrushTool):
         super().release(ix, iy, e)
 
     def key(self, e):
-        return False if e.key() == Qt.Key_X else super().key(e)
+        return False if SC.find(key_text(e), "paint") == "paint.erase" else super().key(e)
 
     def paint(self, p, canvas):
         for _i, x, y, r in self.tab.fill_view():
