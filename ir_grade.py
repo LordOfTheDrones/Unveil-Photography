@@ -226,12 +226,26 @@ def foliage_weight(ratios, st, size=50):
     return (1 - _smooth((t - edge + 0.2) / 0.4)) * float(st["on"])
 
 
+MAX_SKIN = 8                       # picked places per photo
+
+
+def skin_picks(skin):
+    """The picked places as a list (1.13.0 stored a single one, without the outer list)."""
+    if not skin:
+        return []
+    return [list(p) for p in skin] if isinstance(skin[0], (list, tuple)) else [list(skin)]
+
+
 def skin_weight(ratios, skin, size=50):
-    """skin: [log red/green, log blue/green, log2 brightness] of the picked skin."""
+    """skin: [log red/green, log blue/green, log2 brightness] of each picked place. Skin in the
+    sun, in the shade and under a lamp differs, so whatever is close to one of them counts."""
     lr, lb, e = ratios
-    d = np.sqrt((lr - float(skin[0])) ** 2 + (lb - float(skin[1])) ** 2)
-    w = 1 - _smooth((d / (0.08 + 0.007 * float(size)) - 0.35) / 0.65)
-    return w * (1 - _smooth((np.abs(e - float(skin[2])) - 2.0) / 1.5))
+    out = np.zeros_like(lr)
+    for p in skin_picks(skin):
+        d = np.sqrt((lr - float(p[0])) ** 2 + (lb - float(p[1])) ** 2)
+        w = 1 - _smooth((d / (0.05 + 0.005 * float(size)) - 0.35) / 0.65)
+        out = np.maximum(out, w * (1 - _smooth((np.abs(e - float(p[2])) - 2.0) / 1.5)))
+    return out
 
 
 def op_foliage(before, after, st, scale=1.0, hue=0, sat=0, light=0, size=50, skin=None, skin_amount=100, skin_size=50):

@@ -18,6 +18,12 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.13.1
+  - Pick skin takes several places (Add skin), as a face and a hand are often in different
+    light, and reaches less far around each, so clothes and walls keep more of the look.
+  - Fixed: a thumbnail could now and then stay on the camera's picture instead of the
+    infrared one.
+
 New in 1.13
   - Foliage and skin (Adjust): change the hue, saturation and lightness of only the plants,
     whatever look is on, and click someone's skin so a look such as Aerochrome doesn't turn

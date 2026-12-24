@@ -764,8 +764,9 @@ class DevelopTab(QtWidgets.QWidget):
              "Less: only the most infrared-bright plants. More: dry and dark plants too")
         self.skin_btn = button("Pick skin", self.toggle_skin_pick,
                                "Click someone's skin on the photo: the look then leaves it a natural pale tone "
-                               "instead of turning it the colour of the plants")
-        self.skin_del = button("Remove", self.remove_skin, "Let the look colour skin again")
+                               "instead of turning it the colour of the plants. Click again to add places in "
+                               "other light, such as the face and then a hand")
+        self.skin_del = button("Remove", self.remove_skin, "Forget the picked skin: the look colours it again")
         s.row(even(2, self.skin_btn, self.skin_del))
         self.skin_rows = [_tip(self._slider(s, "Protect skin", "skin_amount", 0, 100, "{:.0f}%", 100.0),
                                "How much of the look's colour is taken off the skin"),
@@ -1367,11 +1368,15 @@ class DevelopTab(QtWidgets.QWidget):
         if not part.size:
             return
         med = np.median(C.to_float(part).reshape(-1, 3), 0).astype(np.float32).reshape(1, 1, 3)
-        self.params["skin"] = [round(float(v[0, 0]), 4) for v in G._ratios(med)]
-        self.params["skin"][2] = round(self.params["skin"][2] + float(np.log2(self.headroom)), 4)
+        pick = [round(float(v[0, 0]), 4) for v in G._ratios(med)]
+        pick[2] = round(pick[2] + float(np.log2(self.headroom)), 4)
+        self.params["skin"] = G.skin_picks(self.params.get("skin"))[-(G.MAX_SKIN - 1):] + [pick]
+        n = len(self.params["skin"])
         self._show_skin()
         self._mark_sections()
-        self.status.emit("Skin picked. Lower Skin range if other things lose their colour too.")
+        self.status.emit(("Skin picked. " if n == 1 else f"{n} places picked. ") +
+                         "Add skin: a place in other light that still has the look's colour. "
+                         "Lower Skin range if other things lose their colour too.")
         self.request(True)
 
     def remove_skin(self, *_):
@@ -1383,6 +1388,8 @@ class DevelopTab(QtWidgets.QWidget):
 
     def _show_skin(self):
         on = bool(self.params.get("skin"))
+        if not self._pick_skin:
+            self.skin_btn.setText("Add skin" if on else "Pick skin")
         self.skin_del.setEnabled(on)
         for r in self.skin_rows:
             r.box.setEnabled(on)
@@ -2148,7 +2155,7 @@ class DevelopTab(QtWidgets.QWidget):
         self._pick_filter = self._pick_point = self._pick_skin = False
         self.pick_btn.setText("Pick neutral")
         self.point_btn.setText("Pick a colour")
-        self.skin_btn.setText("Pick skin")
+        self.skin_btn.setText("Add skin" if self.params.get("skin") else "Pick skin")
         self.savewb_btn.setText("Save for this filter")
 
     # ---- your own white balance for a camera and filter
