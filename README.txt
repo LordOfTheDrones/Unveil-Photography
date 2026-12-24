@@ -18,6 +18,18 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.19
+  - Map (Library, M): shows the photos in the open folder where they were taken, as small
+    pictures. Click one to select its photos, double-click to open it or go closer.
+  - Photos without a place (most cameras don't save one): select them, click "Place
+    selected..." and click the map. Undo takes it back. The place is saved in the .xmp file
+    next to each photo, where Darktable finds it too; the photo itself isn't changed, and
+    exported files don't get a place given by hand.
+  - The built-in map works without internet and shows coasts, borders and towns. Tick
+    "Detailed map (internet)" for streets from OpenStreetMap. Unveil asks first: the map's
+    server sees your internet address and which part of the map you look at, but not your
+    photos.
+
 New in 1.18.1
   A clean-up version: no new tools, but many problems fixed.
   - Broken files: an empty, cut-off or wrongly named photo or video is refused with the
@@ -405,6 +417,8 @@ copies to the Recycle Bin.
 
 Credits
   Face detection: YuNet, copyright (c) 2020 Shiqi Yu, MIT licence (see
-  Models/face_detection_yunet_LICENSE.txt). README.md lists the other sources.
+  Models/face_detection_yunet_LICENSE.txt). Maps: Natural Earth (public domain)
+  and, if turned on, (c) OpenStreetMap contributors (openstreetmap.org/copyright).
+  README.md lists the other sources.
   Unveil is not affiliated with or endorsed by Kolari Vision, LifePixel, Rob Shea,
   Adobe or anyone else it names; the names only describe a filter, method or style.

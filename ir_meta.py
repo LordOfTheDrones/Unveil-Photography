@@ -8,10 +8,15 @@ read(path) -> {"make", "model", "camera" (e.g. "NIKON D90", "Canon EOS R6m2"), "
 "fnumber", "focal", "focal35", "exposure", "lens", "lens_range" ((min focal, max focal,
 f at min, f at max) or None), "orientation", "focus_distance" (m) or None,
 "taken" ("2026:12:24 10:30:00"), "author", "copyright"}
-Missing values are None. Nothing here writes anything.
+Missing values are None.
+
+place(path) -> (latitude, longitude) where the camera or phone says it was taken, or None.
+Nothing here writes anything.
 """
 from __future__ import annotations
 
+import math
+import mmap
 import struct
 from pathlib import Path
 
@@ -229,6 +234,73 @@ def read(path):
             meta[k] = float(meta[k]) or None
     meta["camera"] = camera_name(meta.get("make"), meta.get("model"))
     return meta
+
+
+# ---------------------------------------------------------------- where it was taken
+GPS_IFD = 0x8825
+
+
+def on_earth(p):
+    """Whether (latitude, longitude) is a place; cameras without a fix write 0, 0."""
+    return p is not None and None not in p and all(math.isfinite(v) for v in p) and abs(p[0]) <= 90 \
+        and abs(p[1]) <= 180 and tuple(p) != (0, 0)
+
+
+def _gps(tags):
+    """(latitude, longitude) from the GPS block's {tag: value}, or None."""
+    def degrees(ref, val):
+        r, v = tags.get(ref), tags.get(val)
+        if isinstance(r, bytes):
+            r = r.decode("latin-1")
+        r = str(r or "").strip("\0 ").upper()[:1]
+        if r not in ("N", "S", "E", "W") or v is None:
+            return None
+        v = [float(x) for x in (v if isinstance(v, (tuple, list)) else (v,))]
+        return sum(x / 60 ** i for i, x in enumerate(v[:3])) * (-1 if r in "SW" else 1)
+    status = tags.get(9)
+    if (status.decode("latin-1") if isinstance(status, bytes) else str(status or "")).upper().startswith("V"):
+        return None                                       # the receiver had no fix
+    p = (degrees(1, 2), degrees(3, 4))
+    return p if on_earth(p) else None
+
+
+def _place_in(d):
+    """The place in a photo's bytes; None if it has none. Raises for a format it can't read."""
+    if d[4:8] == b"ftyp" and d[8:12] in (b"crx ", b"CRX "):
+        for typ, a, b in _boxes(d, 0, len(d)):
+            if typ != "moov":
+                continue
+            for t2, a2, b2 in _boxes(d, a, b):
+                if t2 == "uuid" and d[a2:a2 + 16] == CANON_UUID:
+                    for t3, a3, b3 in _boxes(d, a2 + 16, b2):
+                        if t3 == "CMT4":
+                            t = _Tiff(d[a3:b3])
+                            return _gps(t.ifd(t.first_ifd()))
+        return None
+    if d[:2] == b"\xff\xd8":
+        i = d.find(b"Exif\x00\x00", 0, 256 * 1024)
+        if i < 0:
+            return None
+        t = _Tiff(d, i + 6)
+    else:
+        t = _Tiff(d)
+    off = t.ifd(t.first_ifd()).get(GPS_IFD)
+    return _gps(t.ifd(off)) if isinstance(off, int) else None
+
+
+def place(path):
+    """(latitude, longitude) saved in a photo, south and west negative, or None."""
+    try:
+        with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as d:
+            return _place_in(d)                           # (mapped: only the parts looked at are read)
+    except Exception:
+        pass
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return _gps(dict(im.getexif().get_ifd(GPS_IFD)))
+    except Exception:
+        return None
 
 
 def _utf8(v):
