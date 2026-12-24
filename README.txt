@@ -26,6 +26,14 @@ New in 1.19
     "Remove from album" (Delete) takes photos out of the album only; nothing is deleted.
   - Photos that can't be found, on a drive that isn't connected for example, stay in the
     album and come back by themselves. Right-click the album to remove them for good.
+  - Rename (Library, Ctrl+Shift+R): give the selected photos new names, put together from your own
+    text, a number, the date and time taken, the camera, the filter and the old name. You see
+    every new name first, and Undo rename gives the old ones back until Unveil is closed.
+  - A RAW and its JPEG keep the same name, and edits, versions, ratings, keywords, filter tags
+    and blur check results stay with the photo. A name that is in use is never overwritten: the
+    photo gets _2 behind its name. Cleaned and exported copies keep the names they have.
+  - The .xmp file next to a photo is renamed with it, so Darktable finds its edits there, but
+    photos already in Darktable's own library must be imported there again.
 
 New in 1.18.1
   A clean-up version: no new tools, but many problems fixed.

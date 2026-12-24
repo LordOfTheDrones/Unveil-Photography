@@ -1,9 +1,9 @@
 """Library tab: browse folders of photos, see each photo's status (cleaned,
 flagged, developed, sent to GIMP), tag the filter it was shot with, rate and
 colour-label photos and give them keywords (in XMP sidecars Darktable reads too),
-search them, collect them in albums, import from a memory card, and hand photos on to Clean, Develop or GIMP.
+search and rename them, collect them in albums, import from a memory card, and hand photos on to Clean, Develop or GIMP.
 
-Original photos are only read. Ratings/labels/keywords are written to sidecar files
+Original photos are only read, or renamed when asked to. Ratings/labels/keywords are written to sidecar files
 next to them ("DSC_0001.NEF.xmp"); filter tags live in Unveil's data folder.
 """
 from __future__ import annotations
@@ -28,11 +28,13 @@ from . import export_opts as EO
 from . import ir_thumbs as IT
 from . import keywords as KW
 from . import library as LB
+from . import rename as RN
 from . import review_util as RU
 from . import shortcuts as SC
 from .core import F, H
 from ir_files import plain_reason
 from .keyword_panel import KeywordPanel
+from .rename_dialog import RenameDialog, Working
 from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, bind_key,
                       button, even, flat, hbox, hint, np_to_qimage, photo_grid, photo_hub, scroll_panel,
                       set_tip, splitter)
@@ -77,6 +79,8 @@ class LibraryTab(QtWidgets.QWidget):
         self._kw_thread = None
         self._kw_now = {}               # keywords saved while the folder is being read
         self._missing = 0               # photos of the open album that can't be found
+        self.renaming = 0               # photos being renamed
+        self._renames = []              # how to take the last renames back, for Undo rename
         self._pastes = []               # what the last pastes changed, for Undo paste
         self._build()
         self.loader = ThumbLoader(self.thumbs, 2, name="library-thumbs")
@@ -215,6 +219,11 @@ class LibraryTab(QtWidgets.QWidget):
         s.row(even(2, button("Clean selected...", self.clean_selected), self.batch_btn,
                    button("Send to GIMP", self.send_gimp), button("Show in folder", self.show_in_folder),
                    (self.batch_stop_btn, 2)))
+        self.unrename_btn = button("Undo rename", self.undo_rename, "Give the photos of the last rename their old names back")
+        self.unrename_btn.hide()
+        s.row(even(2, (button("Rename...", self.rename_photos,
+                              "Give the selected photos new names, for example the date and a number "
+                              "({library.rename})"), 2), (self.unrename_btn, 2)))
         self.batch_lbl = hint("")
         s.row(self.batch_lbl)
         rl.addWidget(s)
@@ -323,7 +332,7 @@ class LibraryTab(QtWidgets.QWidget):
         keys += [(lab, lambda lab=lab: self.toggle_label(lab)) for lab in LB.LABELS]
         keys += [("compare", self.compare), ("full_screen", lambda: self.view_large(True)),
                  ("copy", self.copy_edit), ("paste", self.paste_edit), ("refresh", self._refresh_now),
-                 ("search", self.focus_search), ("keywords", self.focus_keywords),
+                 ("rename", self.rename_photos), ("search", self.focus_search), ("keywords", self.focus_keywords),
                  ("album", self.album_menu), ("unalbum", self.remove_from_album)]
         for key, fn in keys:
             bind_key(self, f"library.{key}", fn)
@@ -334,6 +343,8 @@ class LibraryTab(QtWidgets.QWidget):
             out.append((f"Copying {self.importing} photos from the memory card (Library tab)", True))
         if self.pasting:
             out.append((f"Pasting an edit onto {self.pasting} photos (Library tab)", True))
+        if self.renaming:
+            out.append((f"Renaming {self.renaming} photos (Library tab)", True))
         if self.keywording:
             out.append((f"Saving keywords for {self.keywording} photos (Library tab)", True))
         if self.batch_left:
@@ -629,6 +640,8 @@ class LibraryTab(QtWidgets.QWidget):
 
     def _look(self, it, e):
         name = e["path"].name + (" +JPG" if e["twin"] else "")
+        # (a long name on two lines would push the rating and filter out of sight)
+        name = self.grid.fontMetrics().elidedText(name, Qt.ElideMiddle, TW)
         bits = []
         if e["tag"]:
             bits.append(e["tag"].upper() if e["tag"] in ("uv", "vis") else e["tag"])
@@ -867,6 +880,10 @@ class LibraryTab(QtWidgets.QWidget):
             self.status.emit("Pasting the edit: {} of {}".format(*payload))
         elif kind == "paste_done":
             self._paste_done(*payload)
+        elif kind == "rename_progress":
+            self._working.bar.setValue(payload[0])
+        elif kind == "rename_done":
+            self._rename_done(*payload)
         elif kind == "keywords_progress":
             self.status.emit("Saving keywords: {} of {}".format(*payload))
         elif kind == "keywords_done":
@@ -931,6 +948,7 @@ class LibraryTab(QtWidgets.QWidget):
         menu.addMenu(self._fill_album_menu(QtWidgets.QMenu("Add to album", menu)))
         if self.album:
             menu.addAction("Remove from this album", self.remove_from_album)
+        menu.addAction(f"Rename {n} photos..." if n > 1 else "Rename...", self.rename_photos)
         menu.addSeparator()
         menu.addAction("Copy edit", self.copy_edit)
         a = menu.addAction(f"Paste edit onto {n} photos..." if n > 1 else "Paste edit...", self.paste_edit)
@@ -1246,6 +1264,100 @@ class LibraryTab(QtWidgets.QWidget):
             self.albums.missing.pop(id_, None)
             if id_ == self.album:
                 self.load_folder()
+
+    # ================================================================ renaming
+    def _can_rename(self):
+        """Renaming waits for work that may be using the photos."""
+        busy = self.main.busy_tasks()                   # (this also saves the edit open in Develop)
+        if busy:
+            self.status.emit(f"Photos can't be renamed while Unveil is busy: {busy[0][0]}.")
+        return not busy
+
+    def rename_photos(self):
+        sel = self._selected()
+        if not sel:
+            self.status.emit("Select the photos to rename first.")
+            return
+        if not self._can_rename():
+            return
+        order = {id(e): i for i, e in enumerate(self.view)}
+        sel.sort(key=lambda e: order.get(id(e), 0))
+        d = RenameDialog(self, sel)
+        if d.exec() == QtWidgets.QDialog.Accepted and self._can_rename():
+            self._run_rename(d.plan["rows"], False)
+
+    def undo_rename(self):
+        if self._renames and self._can_rename():
+            self._run_rename(self._renames.pop(), True)
+
+    def _run_rename(self, rows, undoing):
+        """Rename in the background, behind a small window that keeps the photos from being used."""
+        self.renaming = len(rows)
+        viewer = getattr(self, "viewer", None)
+        try:
+            if viewer is not None:                      # it knows the photos by their old names
+                viewer.close()
+        except RuntimeError:                            # closed already
+            pass
+        self._working = Working(self, "Giving the old names back..." if undoing else "Renaming...", len(rows))
+        self._working.show()
+        step = max(1, len(rows) // 100)
+
+        def work():
+            try:
+                res = RN.run(rows, lambda i, n: self.bridge.message.emit("rename_progress", (i, n))
+                             if i % step == 0 else None)
+            except Exception as e:
+                core.alog(f"Library: renaming failed: {e}", "error", exc=True)
+                res = {"moved": {}, "photos": 0, "failed": [("the photos", plain_reason(e))], "problems": [], "undo": []}
+            self.bridge.message.emit("rename_done", (res, undoing))
+        threading.Thread(target=work, daemon=False, name="rename").start()
+
+    def _rename_done(self, res, undoing):
+        self.renaming = 0
+        self._working.end()
+        n, failed = res["photos"], res["failed"]
+        photos = f"{n} photo{'s' if n != 1 else ''}"
+        text = f"{photos} {'have their' if n != 1 else 'has its'} old name{'s' if n != 1 else ''} back." if undoing \
+            else f"Renamed {photos}."
+        if failed:
+            text += f" {len(failed)} couldn't be renamed: {failed[0][0]}, {failed[0][1]}" + \
+                (" (the others are in the log)." if len(failed) > 1 else ".")
+        if res["problems"]:
+            text += f" Couldn't update {', '.join(res['problems'])}."
+        for a, b in res["moved"].items():
+            core.alog(f"Library: renamed {a} -> {Path(b).name}")
+        for name, why in failed:
+            core.alog(f"Library: couldn't rename {name}: {why}", "error")
+        if res["undo"] and not undoing:
+            self._renames.append(res["undo"])
+            del self._renames[:-10]
+        self.unrename_btn.setVisible(bool(self._renames))
+        if res["moved"]:
+            self._renamed(res["moved"])
+        self.batch_lbl.setText(text)
+        self.status.emit(text)
+
+    def _renamed(self, moved):
+        """Photos have other names now, {old path: new path}: every list in the window follows."""
+        new = lambda p: type(p)(moved.get(str(p), p)) if p else p
+        self.thumbs.renamed(moved)
+        for e in getattr(self, "entries", []):
+            e.update(path=new(e["path"]), twin=new(e["twin"]), outputs=[new(o) for o in e["outputs"]],
+                     edited=[new(o) for o in e["edited"]])
+            e.pop("_find", None)
+        self.sim = {moved.get(p, p): v for p, v in self.sim.items()}
+        for g in self.sim_groups:
+            for d in g:
+                d["path"] = new(d["path"])
+        self._exif = {moved.get(p, p): v for p, v in self._exif.items()}
+        self._sigs.clear()
+        self._pastes = [{moved.get(p, p): v for p, v in done.items()} for done in self._pastes]
+        for tab in (self.main.clean, self.main.review, self.main.develop, self.main.combine):
+            tab.photos_renamed(moved)
+        photo_hub().looksChanged.emit([*moved, *moved.values()])
+        self.refresh()                                  # at once, with the same photos selected
+        self.load_folder()
 
     # ================================================================ similar photos
     def find_similar(self):

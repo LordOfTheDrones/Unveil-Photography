@@ -137,7 +137,8 @@ def _draw(path, settings, long_side):
     return (np.clip(work, 0, 1) * 255 + 0.5).astype(np.uint8), (full_w, full_h)
 
 
-def _cache_file(got, thumb_dir):
+def _cache_file(got, thumb_dir, name=None):
+    """Where a recipe's thumbnail is kept. name: the path the photo had before."""
     src, s = got
     if thumb_dir is None:
         return None
@@ -146,7 +147,7 @@ def _cache_file(got, thumb_dir):
     except OSError:
         return None
     what = json.dumps([s.get("params"), s.get("steps"), str(_raw_wb(s))], sort_keys=True, default=str)
-    key = f"{os.path.normcase(os.path.abspath(src))}|{st.st_size}|{int(st.st_mtime)}|{RU.TW}x{RU.TH}|ir{VERSION}|{what}"
+    key = f"{os.path.normcase(os.path.abspath(name or src))}|{st.st_size}|{int(st.st_mtime)}|{RU.TW}x{RU.TH}|ir{VERSION}|{what}"
     return Path(thumb_dir) / (hashlib.md5(key.encode("utf-8")).hexdigest() + ".jpg")
 
 

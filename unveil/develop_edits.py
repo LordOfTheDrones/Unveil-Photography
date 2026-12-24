@@ -410,6 +410,35 @@ class EditsPart:
         else:
             self.request(True)
 
+    def photos_renamed(self, moved):
+        """The Library gave photos other names, {old path: new path}: the open one keeps its edit."""
+        now = {os.path.normcase(os.path.abspath(a)): b for a, b in moved.items()}
+        new = lambda p: now.get(os.path.normcase(os.path.abspath(str(p)))) if p else None
+        self.film.thumbs.renamed(moved)
+        self._trims = {new(p) or p: t for p, t in self._trims.items()}
+        if new(self._clip_path):
+            self._clip_path = new(self._clip_path)
+            self._clip_name = Path(self._clip_path).name
+        with self._pf_lock:                             # a photo decoded ahead goes by its old name
+            self._pf = self._pf_next = None
+        path, before = new(self.src_info.get("path")), self.src_info.get("original")
+        if new(self._settings_path):
+            self._settings_path = new(self._settings_path)
+        if path:
+            was, name = self.src_info["name"], Path(path).name
+            self.src_info = dict(self.src_info, path=path, name=name)
+            if getattr(self, "_info_base", None):
+                self._info_base = (name, *self._info_base[1:])
+            text = self.info_lbl.text()
+            if text.startswith(was):
+                self.info_lbl.setText(name + text[len(was):])
+            self.remember_lbl.setText("Changes to this photo are remembered.")
+        if new(before):
+            self.src_info = dict(self.src_info, original=new(before))
+        cur = self.src_info.get("original") or self.src_info.get("path")
+        if cur and self.film.folder in {Path(b).parent for b in moved.values()}:
+            self.film.show_photo(cur)
+
     def settings_written(self, done):
         """The Library changed edits ({photo: its edit now, or None}): show them here too."""
         norm = lambda p: os.path.normcase(os.path.abspath(str(p)))
