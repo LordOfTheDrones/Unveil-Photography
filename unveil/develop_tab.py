@@ -749,6 +749,16 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         self.status.emit(f"Saving, long edge {edge} pixels..." if edge else "Saving at full resolution...")
         threading.Thread(target=work, daemon=True).start()
 
+    def print_photo(self):
+        if not self._ready_for_history():                  # (it says why)
+            return
+        if self.is_video():
+            self.status.emit("Videos can't be printed.")
+            return
+        from .printing import Item
+        self.flush_settings()
+        self.main.printing.open([Item(self._cur_path(), (), self._snapshot())])
+
     def _set_info(self, text):
         m, bits = self.meta if not self.loading else {}, []
         if m.get("iso"):
@@ -1251,7 +1261,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         act = {"look": lambda: self.show_tool("look"), "adjust": lambda: self.show_tool("adjust"),
                "crop": lambda: self.show_tool("crop"), "retouch": lambda: self.show_tool("retouch"),
                "masks": lambda: self.show_tool("masks"), "history": lambda: self.show_tool("history"),
-               "export": lambda: self.show_tool("export"), "undo": self.undo, "redo": self.redo,
+               "export": lambda: self.show_tool("export"), "print": self.print_photo, "undo": self.undo, "redo": self.redo,
                "copy": self.copy_settings, "paste": self.paste_settings, "pick": self.toggle_pick,
                "split": self.split_chk.toggle, "clipping": self.clip_chk.toggle, "full_screen": self.view_large,
                "previous": lambda: self.film.step(-1), "next": lambda: self.film.step(1),

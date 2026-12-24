@@ -6,7 +6,7 @@ Unveil is a desktop program for cleaning, reviewing, developing and colouring **
 
 | Tab | What's there |
 |---|---|
-| **Library** | Folder tree and thumbnails, ratings, colour labels, keywords, text search, filter tags (720nm, 590nm, full spectrum, UV, ...), import from a memory card, similar-photo finder, Clean / Develop selected photos. |
+| **Library** | Folder tree and thumbnails, ratings, colour labels, keywords, text search, filter tags (720nm, 590nm, full spectrum, UV, ...), import from a memory card, similar-photo finder, Clean / Develop selected photos, printing. |
 | **Clean** | Hot-pixel removal with a per-camera map (always-hot and sometimes-hot photosites), per-photo detection at high ISO, cleaning queue, output as TIFF and DNG. |
 | **Review** | Blur check with per-camera models you can train, bursts, face focus check, spot check. |
 | **Develop** | One panel per tool, looks shown as previews of your own photo, draggable before / after, undo and redo. RAW development (its own engine or Darktable in the background), infrared looks (Aerochrome, Kolari IR Chrome / Candy Chrome, NDVI, night sky and nebula, film looks, UV), white balance, tone, masks and brushes, spots and dust removal, lens correction, crop, noise reduction. Send to GIMP and back. |

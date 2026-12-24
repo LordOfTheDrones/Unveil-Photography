@@ -193,6 +193,8 @@ class LibraryTab(QtWidgets.QWidget):
                    (self.unpaste_btn, 2)))
         s.row(even(2, button("Clean selected...", self.clean_selected), self.batch_btn,
                    button("Send to GIMP", self.send_gimp), button("Show in folder", self.show_in_folder),
+                   (button("Print...", self.print_photos, "Print the selected photos with their edits, or save the "
+                                                          "pages as a PDF ({library.print})"), 2),
                    (self.batch_stop_btn, 2)))
         self.batch_lbl = hint("")
         s.row(self.batch_lbl)
@@ -302,6 +304,7 @@ class LibraryTab(QtWidgets.QWidget):
         keys += [(lab, lambda lab=lab: self.toggle_label(lab)) for lab in LB.LABELS]
         keys += [("compare", self.compare), ("full_screen", lambda: self.view_large(True)),
                  ("copy", self.copy_edit), ("paste", self.paste_edit), ("refresh", self._refresh_now),
+                 ("print", self.print_photos),
                  ("search", self.focus_search), ("keywords", self.focus_keywords)]
         for key, fn in keys:
             bind_key(self, f"library.{key}", fn)
@@ -856,6 +859,7 @@ class LibraryTab(QtWidgets.QWidget):
             note.setEnabled(False)
         menu.addSeparator()
         menu.addAction("Add keywords...", self.focus_keywords)
+        menu.addAction("Print...", self.print_photos)
         menu.addSeparator()
         menu.addAction("Copy edit", self.copy_edit)
         a = menu.addAction(f"Paste edit onto {n} photos..." if n > 1 else "Paste edit...", self.paste_edit)
@@ -1135,6 +1139,12 @@ class LibraryTab(QtWidgets.QWidget):
             files.append(str(tifs[0] if tifs else e["path"]))
         if files:
             self.sendToGimp.emit(files)
+
+    def print_photos(self):
+        from . import printing as PR
+        self.main.develop.flush_settings()                     # the open photo's edit counts as it is now
+        order = {str(e["path"]): i for i, e in enumerate(self.view)}
+        self.main.printing.open(*PR.items(sorted(self._selected(), key=lambda e: order[str(e["path"])])))
 
     def clean_selected(self):
         """Queue the selected photos for cleaning, one set per filter tag so each

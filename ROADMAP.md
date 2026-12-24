@@ -61,7 +61,7 @@ Not part of the parity goal. Kept here so they aren't lost; no order or date.
 - [ ] MIDI controller support
 - [ ] Slideshow
 - [ ] Maps
-- [ ] Print
+- [x] Print: photos per page, sizes, captions, sharpening for paper, paper profiles, or a PDF
 - [ ] HDR display and export
 - [ ] Red-eye correction
 

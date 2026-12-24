@@ -170,7 +170,11 @@ def thumbnail(got, thumb_dir):
 def sized(path, others=(), long_side=700):
     """A larger picture for a preview, as the thumbnail (or the camera's), and the
     (width, height) of the photo at full size."""
-    got = recipe(path, others)
+    return sized_as(recipe(path, others), path, long_side)
+
+
+def sized_as(got, path, long_side):
+    """sized(), drawn with this recipe (None: the camera's picture)."""
     if got is not None:
         try:
             rgb, size = _draw(*got, long_side)

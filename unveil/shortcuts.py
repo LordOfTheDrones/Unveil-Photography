@@ -41,6 +41,7 @@ ACTIONS = [
     Action("library.paste", "library", "Paste edit", ("Ctrl+Shift+V",)),
     Action("library.search", "library", "Search", ("Ctrl+F",)),
     Action("library.keywords", "library", "Add keywords", ("Ctrl+K",)),
+    Action("library.print", "library", "Print", ("Ctrl+P",)),
     Action("library.refresh", "library", "Refresh", ("Ctrl+R",)),
     *_stars("library"),
     *(Action(f"library.{c}", "library", f"{c.capitalize()} label", (f"F{i}",))
@@ -57,6 +58,7 @@ ACTIONS = [
     Action("develop.masks", "develop", "Masks", ("M",)),
     Action("develop.history", "develop", "History", ("H",)),
     Action("develop.export", "develop", "Export", ("Ctrl+E",)),
+    Action("develop.print", "develop", "Print", ("Ctrl+P",)),
     Action("develop.undo", "develop", "Undo", ("Ctrl+Z",)),
     Action("develop.redo", "develop", "Redo", ("Ctrl+Shift+Z", "Ctrl+Y")),
     Action("develop.copy", "develop", "Copy settings", ("Ctrl+Shift+C",)),

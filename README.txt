@@ -18,6 +18,16 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.19
+  - Print (Ctrl+P): print the photos selected in the Library, or the one open in Develop,
+    with their edits. A preview shows every page before it is printed.
+  - 1 to 30 photos on a page, as large as fits or at a set size such as 10 x 15 cm, whole or
+    filling the space, with margins, several copies of each photo and file names underneath.
+  - Photos are sharpened for glossy or matte paper. The colours are matched by the printer, or
+    with a colour profile (.icc) for your paper.
+  - Choose "PDF file" as the printer to save the pages as a PDF.
+  - Printing goes on in the background; Stop printing is at the bottom of the window.
+
 New in 1.18.1
   A clean-up version: no new tools, but many problems fixed.
   - Broken files: an empty, cut-off or wrongly named photo or video is refused with the

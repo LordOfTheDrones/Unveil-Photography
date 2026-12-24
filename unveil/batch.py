@@ -148,6 +148,17 @@ def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quali
         if note.startswith("stopped"):
             raise RuntimeError("stopped")
         return out
+    result, info = developed(src, settings, hotpixel_map, dt)
+    result = resize_long(result, long_edge)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    EO.save_photo(out, result, src, options, quality)
+    save_legends(out, info)
+    return out
+
+
+def developed(src, settings, hotpixel_map=None, dt=None):
+    """Load and colour one photo: (the finished photo at full size, what render says about it)."""
+    src = Path(src)
     params = C.merge_params(copy.deepcopy(settings.get("params") or {}))
     LB.filter_wb()                                     # your own white balances have names too
     raw_wb = core.RAW_WB_CHOICES.get(settings.get("raw_wb"), "as-shot")
@@ -162,12 +173,7 @@ def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quali
         img, _ = C.load_photo(src, hotpixel_map, raw_wb=raw_wb, headroom=headroom,
                               soft_gamut=params["gamut"] == "soft", mono=params["mono_raw"])
     info = {}
-    result = render(img, params, settings.get("steps") or [], src, headroom, info=info)
-    result = resize_long(result, long_edge)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    EO.save_photo(out, result, src, options, quality)
-    save_legends(out, info)
-    return out
+    return render(img, params, settings.get("steps") or [], src, headroom, info=info), info
 
 
 def save_legends(out, info):
