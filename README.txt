@@ -18,6 +18,12 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.19
+  - Paint area (Adjust > Foliage and skin): choose where picked skin is protected, so clothes,
+    doors and walls of nearly the same colour keep the look. Paint over the skin to protect
+    only that, or right-drag over what should be left out. "Show what is protected" marks it
+    in red. Paste part has its own box for it.
+
 New in 1.18.1
   A clean-up version: no new tools, but many problems fixed.
   - Broken files: an empty, cut-off or wrongly named photo or video is refused with the

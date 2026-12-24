@@ -15,7 +15,7 @@ MAX_BYTES = 3_000_000              # long brush strokes add up: the oldest steps
 EMPTY = {"versions": [], "steps": [], "at": 0}
 _GROUPS = {"wb": "White balance picked", "wb_axes": "", "mixer": "Channel mixer", "const": "Channel mixer",
            "gray": "Channel mixer", "mono": "Channel mixer", "ranges": "Colour ranges", "curves": "Curves",
-           "grade": "Colour grading", "points": "Single colours", "skin": "Picked skin", "spots_ref": "",
+           "grade": "Colour grading", "points": "Single colours", "skin": "Picked skin", "skin_area": "Protected skin area", "spots_ref": "",
            "crop": "Crop", "aspect": "Crop shape", "teq": "Tone equalizer", "local": "Masks",
            "auto_levels": "Auto levels", "auto_color": "Neutral midtones", "auto_dust": "Sensor dust",
            "tone_curve": "Highlight curve", "lens_on": "Lens correction", "lens_name": "Lens correction",

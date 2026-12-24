@@ -22,7 +22,7 @@ SIZES = {"Full size": 0, "Long edge 6000 px": 6000, "Long edge 4000 px": 4000, "
 DT_BASE_EV = 1.0                  # Darktable's plain render is ~1 stop darker than Unveil's (measured on D90 NEFs)
 PER_PHOTO = ("wb", "wb_axes", "temp", "tint", "exposure",      # belong to one photo, not to a look
              "spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local",
-             "skin", "skin_amount", "skin_size")
+             "skin", "skin_amount", "skin_size", "skin_area")
 
 # where each photo's settings come from
 OWN_ELSE_CURRENT = "own_else_current"   # its own saved settings, otherwise the current Develop settings

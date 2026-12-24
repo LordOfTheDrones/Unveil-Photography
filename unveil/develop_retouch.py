@@ -94,9 +94,9 @@ class RetouchPart:
         ref = p.get("spots_ref")
         q = R.place(0, 0, ref, W, H_) if ref else None
         if q is None:
-            if p.get("spots"):
-                core.alog("Develop: spots made on a photo of another shape were dropped")
-            p["spots"], p["spots_ref"] = [], [W, H_]
+            if p.get("spots") or p.get("skin_area"):
+                core.alog("Develop: spots or a skin area made on a photo of another shape were dropped")
+            p["spots"], p["skin_area"], p["spots_ref"] = [], [], [W, H_]
             return p["spots_ref"], 1.0
         return ref, q[2]
 

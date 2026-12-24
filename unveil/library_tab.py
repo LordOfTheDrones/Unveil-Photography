@@ -1272,7 +1272,7 @@ class LibraryTab(QtWidgets.QWidget):
             text += f" {res['same']} already had it."
         labels = {p[0]: p[1].lower() for p in EC.PARTS}
         for part, k in res["left"].items():
-            text += f" {k} kept without the {labels[part]}, which are placed for a photo of another size."
+            text += f" {k} kept without the {labels[part]}: placed for a photo of another size."
         if res["failed"]:
             text += f" {len(res['failed'])} failed - see the log."
             for p, err in res["failed"]:

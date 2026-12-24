@@ -39,11 +39,13 @@ PARTS = [
      False),
     ("skin", "Picked skin", "The skin that keeps out of the look, for photos in the same light",
      ("skin", "skin_amount", "skin_size"), (), False),
+    ("skin_area", "Painted skin area", "Where picked skin is protected, at the same places, so for photos of the "
+     "same view", ("skin_area",), (), False),
 ]
 NAMES = [p[0] for p in PARTS]
 FIRST = [p[0] for p in PARTS if p[5]]
-# spots and masks are placed relative to this photo size, which they share
-PLACED = {"spots": ("spots", "local"), "masks": ("local", "spots")}
+# the setting of each part that is placed on the photo, relative to one photo size they share (spots_ref)
+PLACED = {"spots": "spots", "masks": "local", "skin_area": "skin_area"}
 
 
 def _elsewhere():
@@ -81,20 +83,21 @@ def used(settings, part):
 
 def merge(own, source, parts):
     """(settings, left out): the edit `own` with these parts of `source` in place of its own.
-    Spots or masks are left out when the photo has the other kind for a different photo size."""
+    Spots, masks or a painted skin area are left out when what the photo keeps of the others is
+    placed for a different photo size."""
     out = copy.deepcopy(own)
     a, b = C.merge_params(out.get("params")), C.merge_params(copy.deepcopy(source.get("params")))
     left = []
+    kept = any(a[k] for part, k in PLACED.items() if part not in parts)
+    same = _same_size(a["spots_ref"], b["spots_ref"])
     for name, _label, _tip, _keys, extra, _on in PARTS:
         if name not in parts:
             continue
-        if name in PLACED:
-            mine, other = PLACED[name]
-            if b[mine] and a[other] and other not in [PLACED[p][0] for p in parts if p in PLACED] and \
-                    not _same_size(a["spots_ref"], b["spots_ref"]):
+        if b.get(PLACED.get(name)):
+            if kept and not same:
                 left.append(name)
                 continue
-            if b[mine] and not (a[other] and _same_size(a["spots_ref"], b["spots_ref"])):
+            if not (kept and same):
                 a["spots_ref"] = b["spots_ref"]
         for k in keys_of(name):
             a[k] = b[k]

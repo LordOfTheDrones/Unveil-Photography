@@ -246,6 +246,9 @@ class LayoutPart:
             self.toggle_crop(False)
         if keep != "retouch":
             self.toggle_spot_tool(False)
+        if keep != "adjust":
+            self.toggle_skin_paint(False)
+            self.skin_show_chk.setChecked(False)
         if keep != "masks" and self.canvas.tool in (self.mask_tool, self.brush_tool):
             self._brush_btn_off()
             self.mask_tool.adding = None
