@@ -3425,6 +3425,91 @@ def _():
         dv.close()
 
 
+def _drag(w, x0, xs, y=None):
+    """Press at x0, move over xs and let go, with real mouse events."""
+    from PySide6 import QtCore, QtTest, QtWidgets
+    y = w.height() // 2 if y is None else y
+    left, P = QtCore.Qt.LeftButton, lambda x: QtCore.QPoint(int(round(x)), y)
+    QtTest.QTest.mousePress(w, left, pos=P(x0))
+    for x in xs:
+        QtTest.QTest.mouseMove(w, P(x))
+        QtWidgets.QApplication.processEvents()
+    QtTest.QTest.mouseRelease(w, left, pos=P(xs[-1]))
+
+
+@check("sliders and the before / after divider can be dragged with the mouse")
+def _():
+    from PySide6 import QtWidgets
+    from unveil import widgets as UW
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    box = QtWidgets.QWidget()
+    row = UW.SliderRow(QtWidgets.QGridLayout(box), "Exposure", -3, 3, 0.0, "{:+.2f} EV", 0.0)
+    box.resize(300, 60)
+    box.show()
+    app.processEvents()
+    moved, done = [], []
+    row.moved.connect(moved.append)
+    row.done.connect(done.append)
+    s = row.slider
+    _drag(s, s._x(0), (180, 210, 240))
+    want = s._value_at(240) / 100
+    assert abs(row.value() - want) < 0.02 and want > 1, (row.value(), want)
+    assert len(moved) >= 3 and done == [row.value()] and not s.isSliderDown(), (moved, done)
+    box.close()
+
+    cv = UW.PhotoCanvas()
+    cv.resize(600, 400)
+    cv.show()
+    cv.set_photo_size(600, 400)
+    cv.img = cv.before = UW.np_to_qimage(scene(600, 400))
+    cv.update()
+    app.processEvents()
+    x = cv.divider_x()
+    _drag(cv, x, (x - 40, x - 100, x - 150), y=30)
+    assert abs(cv.divider_x() - (x - 150)) < 3 and cv._divider_grab is None, (x, cv.divider_x())
+    here = cv.divider
+    _drag(cv, 100, (140,), y=300)
+    assert cv.divider == here, "let go of it"
+    cv.close()
+
+
+@check("Develop: in a half-width window the settings can still be made wider and narrower")
+def _():
+    from PySide6 import QtWidgets
+    from unveil import develop_tab as DV
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    dv = DV.DevelopTab(Main())
+    try:
+        dv.show()
+        for w in (1500, 960, 768):
+            dv.resize(w, 700)
+            for _i in range(5):
+                app.processEvents()
+            got = []
+            for right in (0, w):
+                dv.splitter.setSizes([w - right, right])
+                app.processEvents()
+                got.append(dv.splitter.sizes()[1])
+            assert dv.width() == w and got[1] - got[0] >= 100, (w, dv.width(), got)
+            # nothing below the photo is cut off or on top of something else
+            bar = dv.zoom_lbl.parentWidget()
+            kids = [c for c in bar.findChildren(QtWidgets.QWidget) if c.parentWidget() is bar and c.isVisible()]
+            assert len(kids) >= 7
+            for i, a in enumerate(kids):
+                assert bar.rect().contains(a.geometry()), (w, a.geometry(), bar.rect())
+                assert not any(a.geometry().intersects(b.geometry()) for b in kids[i + 1:])
+        for k, area in dv.page_areas.items():
+            dv.show_tool(k)
+            app.processEvents()
+            assert area.viewport().width() >= area.widget().minimumSizeHint().width(), k
+    finally:
+        dv.close()
+
+
 @check("Develop: strong colours - new photos keep gradients, old edits and NDVI don't; ticking it develops again")
 def _():
     from PySide6 import QtWidgets
