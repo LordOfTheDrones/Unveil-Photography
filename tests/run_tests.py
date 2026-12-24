@@ -4087,6 +4087,106 @@ def _():
     assert h.is_done(f, ".dng") and [p.name for p in H.History(TMP / "hist").outputs_of(f)] == ["fp_clean.dng"]
 
 
+def _hot_scene(size=0.9, blue=0.3, green=0.15, h=400, w=600, seed=3):
+    """A plain sky-like photo (with some darker trees) and the same with a hotspot, uint16."""
+    import ir_lens as L
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    lin = (0.30 + 0.10 * yy / h + 0.05 * xx / w)[..., None] * np.array([1.0, 0.8, 0.7], np.float32)
+    lin[300:, 60:200] *= 0.3
+    lin = lin * (1 + 0.01 * rng.standard_normal(lin.shape).astype(np.float32))
+    m = L.hotspot_map(w, h, {"hot_size": 100 * size, "hot_blue": 100 * blue, "hot_green": 100 * green})
+    hot = lin if m is None else lin * cv2.resize(m, (w, h), interpolation=cv2.INTER_CUBIC)
+    return tuple((C.to_gamma(np.clip(a, 0, 1)) * 65535 + 0.5).astype(np.uint16) for a in (lin, hot))
+
+
+@check("infrared hotspot: found in the photo, removed, and left alone where there is none")
+def _():
+    import ir_lens as L
+    for size, blue, green in ((0.9, 0.30, 0.15), (1.2, 0.40, 0.18), (0.6, 0.18, 0.08)):
+        clean, hot = _hot_scene(size, blue, green)
+        for turn in (0, 1):
+            a, b = (np.ascontiguousarray(np.rot90(x, turn)) for x in (clean, hot))
+            got = L.find_hotspot(b)
+            assert got and got["even"], (size, got)
+            assert abs(got["blue"] - 100 * blue) <= 4 and abs(got["green"] - 100 * green) <= 4 \
+                and abs(got["size"] - 100 * size) <= 20, (size, blue, green, got)
+            out = C.prepare(b, {"hot_size": got["size"], "hot_blue": got["blue"], "hot_green": got["green"]})
+            assert out.dtype == b.dtype and out.shape == b.shape
+            err = np.abs(out.astype(float) - a).mean() / 65535
+            assert err < 0.25 * np.abs(b.astype(float) - a).mean() / 65535, (size, err)
+        assert L.find_hotspot(clean) is None
+    assert L.find_hotspot(np.zeros((300, 400, 3), np.uint16)) is None
+    assert L.find_hotspot(np.full((300, 400, 3), 65535, np.uint16)) is None
+    assert L.find_hotspot(np.random.default_rng(1).integers(0, 65535, (300, 400, 3)).astype(np.uint16)) is None
+    # off = the same photo; brightness darkens the middle and not the corners
+    assert L.hotspot_map(600, 400, {"hot_size": 50}) is None and C.prepare(hot, {"hot_size": 50}) is hot
+    out = C.prepare(hot, {"hot_bright": 50, "hot_size": 80})
+    assert out[200, 300].mean() < 0.9 * hot[200, 300].mean() and abs(int(out[2, 2, 0]) - int(hot[2, 2, 0])) < 40
+
+
+@check("Develop: Find hotspot sets the sliders, Clear and undo work, a late answer is dropped")
+def _():
+    from PySide6 import QtWidgets
+    from unveil import develop_store as DS
+    from unveil import develop_tab as DV
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    clean, hot = _hot_scene()
+    f, f2 = TMP / "hot.png", TMP / "plain.png"
+    for x, im in ((f, hot), (f2, clean)):
+        cv2.imwrite(str(x), im[..., ::-1])
+    dv = DV.DevelopTab(Main())
+    said = []
+    dv.status.connect(said.append)
+
+    def wait(done):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 20:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), said[-3:]
+
+    def blueness():
+        a = C.to_float(dv.src)
+        h, w = a.shape[:2]
+        mid, edge = a[h // 2 - 10:h // 2 + 10, w // 2 - 10:w // 2 + 10], a[5:25, 5:25]
+        return (mid[..., 2] / mid[..., 0]).mean() / (edge[..., 2] / edge[..., 0]).mean()
+    try:
+        dv.show()
+        dv.find_hotspot()
+        assert dv.hot_btn.isEnabled()
+        dv.load(f)
+        wait(lambda: not dv.loading and dv.base is not None)
+        was = blueness()
+        dv.find_hotspot()
+        wait(dv.hot_btn.isEnabled)
+        assert abs(dv.params["hot_blue"] - 30) <= 4 and dv.sliders["hot_blue"].value() == dv.params["hot_blue"]
+        wait(lambda: blueness() < 1.02)
+        assert was > 1.08, was
+        dv.clear_hotspot()
+        assert dv.params["hot_blue"] == 0 and dv.params["hot_size"] == 100
+        wait(lambda: abs(blueness() - was) < 0.005)
+        # another photo is opened before the answer comes
+        old = dv.base
+        dv.find_hotspot()
+        token = dv._hot_token
+        dv.load(f2)
+        wait(lambda: not dv.loading and dv.base is not old and dv.hot_btn.isEnabled())
+        dv._hotspot_done(token, old, {"size": 90, "blue": 30, "green": 15, "even": True})
+        assert not dv.params["hot_blue"]
+        dv.find_hotspot()
+        wait(dv.hot_btn.isEnabled)
+        assert not dv.params["hot_blue"] and "No clear hotspot" in said[-1]
+    finally:
+        dv.close()
+        DS.forget(f)
+        DS.forget(f2)
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

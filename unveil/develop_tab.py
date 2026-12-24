@@ -51,7 +51,7 @@ PER_PHOTO = ("wb", "wb_axes", "temp", "tint", "exposure") + RETOUCH          # k
 LOOK_DETAIL = ("nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze",
                "tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail")
 CAMERA = ("auto_dust", "lens_on", "lens_name", "lens_dist", "lens_tca", "lens_vig", "flat", "flat_strength",
-          "gamut")
+          "hot_size", "hot_bright", "hot_blue", "hot_green", "gamut")
 DETAIL = LOOK_DETAIL + CAMERA
 
 
@@ -850,8 +850,21 @@ class DevelopTab(QtWidgets.QWidget):
                              "place in all of them."),
                    button("Delete map", self.delete_dust_map, "Forget the dust map for this camera and size")))
 
-        s = self._section("Infrared hotspot (flat field)", "retouch", keys=("flat", "flat_strength"))
+        s = self._section("Infrared hotspot", "retouch", keys=("flat", "flat_strength", "hot_size", "hot_bright",
+                                                                       "hot_blue", "hot_green"))
         self.sec_flat = s
+        self.hot_btn = button("Find hotspot", self.find_hotspot,
+                              "Measure the coloured glow in the middle from this photo's smooth areas (sky, snow, a "
+                              "wall) and set Size, Colour and Green. Brightness is yours to set")
+        s.row(even(2, self.hot_btn, button("Clear", self.clear_hotspot, "Set the four sliders below back to nothing")))
+        _tip(self._slider(s, "Size", "hot_size", 20, 150, "{:.0f}%", 100.0),
+             "How far the hotspot reaches from the middle: 100% = to the corners")
+        _tip(self._slider(s, "Brightness", "hot_bright", -50, 100, "{:+.0f}%"),
+             "How much brighter the hotspot is than the rest; it's darkened by that")
+        _tip(self._slider(s, "Colour", "hot_blue", -50, 100, "{:+.0f}%"),
+             "How much extra blue the hotspot has (orange or red after a red/blue swap)")
+        _tip(self._slider(s, "Green", "hot_green", -50, 100, "{:+.0f}%"),
+             "How much extra green the hotspot has; usually about half of Colour")
         self.flat_box = QtWidgets.QComboBox()
         self.flat_box.setToolTip("A flat field from your own shots of an evenly lit target (same lens, filter, "
                                  "focal length and aperture) removes IR hotspots and vignetting together; it "
@@ -1011,8 +1024,11 @@ class DevelopTab(QtWidgets.QWidget):
         if key in ("angle", "persp_v", "persp_h"):
             self._angle_changed(quick)
             return
-        if key == "flat_strength" and not quick:
-            self._reprep()
+        if key in ("flat_strength", "hot_size", "hot_bright", "hot_blue", "hot_green"):
+            self._mark_sections()
+            if not quick:
+                self._reprep()
+            return
         if key == "exposure" and not quick and self._dt_active():
             self.dt_timer.start()
         if key.startswith("mixer."):
@@ -3197,6 +3213,54 @@ class DevelopTab(QtWidgets.QWidget):
         self.params["flat"] = self.flat_box.currentData() or ""
         self._reprep()
 
+    def _set_hotspot(self, **kw):
+        for k, v in kw.items():
+            self.params[k] = float(v)
+            self.sliders[k].set_value(float(v))
+        self._mark_sections()
+        self._reprep()
+
+    def clear_hotspot(self, *_):
+        self._set_hotspot(hot_size=100, hot_bright=0, hot_blue=0, hot_green=0)
+
+    def find_hotspot(self, *_):
+        if self.base is None or self.loading or self.provisional or self.is_video():
+            self.status.emit("Open a photo first (and wait until it's loaded).")
+            return
+        base, p, meta, token = self.base, copy.deepcopy(self.params), dict(self.meta), object()
+        self._hot_token = token
+        self.hot_btn.setEnabled(False)
+        self.status.emit("Looking for a hotspot...")
+
+        def work():
+            import ir_lens as L
+            got = None
+            try:
+                img = base
+                if p.get("flat"):
+                    flat = LN.prepare_extras(p, meta).get("flat")
+                    img = L.apply_flat(img, flat, float(p.get("flat_strength", 100)) / 100)
+                got = L.find_hotspot(img)
+            except Exception as e:
+                core.alog(f"Develop: finding the hotspot failed: {e}", "error", exc=True)
+            self.bridge.message.emit("hotspot", (token, base, got))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _hotspot_done(self, token, base, got):
+        if token is not getattr(self, "_hot_token", None):
+            return
+        self.hot_btn.setEnabled(True)
+        if self.loading or base is not self.base:
+            return                                       # another photo is open or on its way
+        core.alog(f"Develop: hotspot {got}")
+        if not got:
+            self.status.emit("No clear hotspot found. It takes smooth areas around the middle (sky, snow, a wall); "
+                             "otherwise set it with the sliders.")
+            return
+        self._set_hotspot(hot_size=got["size"], hot_blue=got["blue"], hot_green=got["green"])
+        self.status.emit("Hotspot colour removed. " + ("Adjust Brightness if the middle is still too light."
+                         if got["even"] else "The photo was hard to measure, so check the result and adjust Colour."))
+
     def make_flat(self, *_):
         start = str(Path(self.src_info["path"]).parent) if self.src_info.get("path") else ""
         exts = " ".join(f"*{e}" for e in sorted(core.PHOTO_EXTS))
@@ -4017,6 +4081,8 @@ class DevelopTab(QtWidgets.QWidget):
             self._prepared(*payload)
         elif kind == "hist":
             self.hist.set_data(*payload)
+        elif kind == "hotspot":
+            self._hotspot_done(*payload)
         elif kind == "flat_done":
             self._flat_done(*payload)
         elif kind == "dustmap":

@@ -768,6 +768,8 @@ def default_params():
         # lens (ir_lens): lensfun profile and / or a flat field
         "lens_on": False, "lens_name": "", "lens_dist": True, "lens_tca": False, "lens_vig": True,
         "flat": "", "flat_strength": 100,
+        # infrared hotspot by hand (ir_lens.hotspot_map), percent
+        "hot_size": 100, "hot_bright": 0, "hot_blue": 0, "hot_green": 0,
         # colours too saturated for sRGB: "soft" keeps their gradients, "clip" cuts them off (edits
         # from before 1.7.5 have no value and stay "clip"; Develop starts new photos with "soft")
         "gamut": "clip",
@@ -2630,7 +2632,7 @@ def load_look(path):
 # ============================================================ retouch + geometry
 def prepare(img, params, dust_spots=(), pre=None, stages=None, lens_stage=None):
     """The photo the recipe works on, in this order (as darktable): sensor dust removed
-    (dust map, sensor positions), flat field / lens vignetting, lens distortion and
+    (dust map, sensor positions), flat field / hotspot / lens vignetting, lens distortion and
     colour fringing, spots, then straightened, tilted and cropped (ir_retouch / ir_lens).
     pre: {"lens": ir_lens.Correction or None, "flat": flat-field map or None,
     "focal35": 35 mm equivalent focal length}. Manual spots, masks and the crop are
@@ -2654,6 +2656,9 @@ def prepare(img, params, dust_spots=(), pre=None, stages=None, lens_stage=None):
         if pre.get("flat") is not None:
             import ir_lens as L
             out = L.apply_flat(out, pre["flat"], float(p.get("flat_strength", 100)) / 100)
+        if p.get("hot_bright") or p.get("hot_blue") or p.get("hot_green"):
+            import ir_lens as L
+            out = L.apply_flat(out, L.hotspot_map(w, h, p))
         if pre.get("lens") is not None:
             out = pre["lens"].apply(out)
     if stages is not None:
