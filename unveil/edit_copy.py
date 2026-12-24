@@ -22,8 +22,9 @@ PARTS = [
      "filter. Unticked, a photo without an edit gets the one of its filter tag", (), ("raw_wb",), True),
     ("raw", "RAW development", "The RAW engine and its highlights, strong colours, and black and white from the "
      "sensor", ("gamut", "mono_raw"), ("engine", "highlights"), True),
-    ("tone", "Highlights and tone equalizer", "The highlight curve and the tone equalizer",
-     ("tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail"), (), True),
+    ("tone", "Highlights, tone equalizer and HDR", "The highlight curve, the tone equalizer and the HDR settings",
+     ("tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail", "hdr", "hdr_peak",
+      "hdr_boost"), (), True),
     ("detail", "Detail and noise", "Noise reduction, sharpening, clarity, texture, dehaze and defringe",
      ("nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze", "defringe",
       "defringe_radius"), (), True),

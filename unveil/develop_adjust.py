@@ -20,6 +20,7 @@ class AdjustPart:
         self._tone_card()
         self._curves_card()
         self._highlights_card()
+        self._hdr_card()
         self._colour_card()
         self._single_colours_card()
         self._foliage_and_skin_card()

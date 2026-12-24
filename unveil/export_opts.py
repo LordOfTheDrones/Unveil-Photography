@@ -4,7 +4,14 @@ Unveil's window state. With the defaults a photo is saved exactly as without the
 No GUI here (the controls are in export_panel.py)."""
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
+import cv2
+import numpy as np
+
 import ir_export as X
+import ir_hdr as HD
 
 from . import core
 from .core import C
@@ -134,8 +141,35 @@ def tags(o, meta):
     return (main, sub) if main or sub else None
 
 
-def save_photo(out, img, src, o=None, quality=95, meta=None):
-    """C.save_result with these choices (o: None or the defaults: exactly as without)."""
+def _save_hdr(out, img, src, o, quality, meta, gain):
+    """A JPEG with its gain map. Programs need its profile to show it right, so it always has one."""
+    o = dict(o or DEFAULTS)
+    if o["space"] == "srgb":
+        o["space"] = "srgb_icc"
+    h, w = img.shape[:2]
+    size = (max(1, (w + 1) // 2), max(1, (h + 1) // 2))
+    if gain.shape != size[::-1]:
+        gain = cv2.resize(gain, size, interpolation=cv2.INTER_AREA)
+    if marked(o):                                       # a watermark must not glow
+        plain_, own = C.to_float(img), draw_mark(C.to_float(img), o)
+        there = (np.abs(own - plain_).max(2) > 0.004).astype(np.float32)
+        gain = np.where(cv2.resize(there, size, interpolation=cv2.INTER_AREA) > 0, 0, gain).astype(np.float32)
+    out = Path(out)
+    tmp = out.with_name(out.stem + ".hdr.part" + out.suffix)  # under the real name only once it is complete
+    try:
+        save_photo(tmp, img, src, o, quality, meta)
+        HD.attach(tmp, gain)
+        os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return out
+
+
+def save_photo(out, img, src, o=None, quality=95, meta=None, hdr=None):
+    """C.save_result with these choices (o: None or the defaults: exactly as without).
+    hdr: the gain map of a photo with HDR on (ir_hdr.gain_map); only JPEG files hold it."""
+    if hdr is not None and Path(out).suffix.lower() in (".jpg", ".jpeg"):
+        return _save_hdr(out, img, src, o, quality, meta, hdr)
     if plain(o):
         return C.save_result(out, img, src, quality=quality)
     if meta is None:

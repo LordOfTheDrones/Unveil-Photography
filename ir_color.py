@@ -794,6 +794,8 @@ def default_params():
         # colours too saturated for sRGB: "soft" keeps their gradients, "clip" cuts them off (edits
         # from before 1.7.5 have no value and stay "clip"; Develop starts new photos with "soft")
         "gamut": "clip",
+        # HDR (ir_hdr): brighter than white on screens that can, at most hdr_peak stops
+        "hdr": False, "hdr_peak": 2.0, "hdr_boost": 50,
         # RAW files: black and white from the photosites, without guessing colours (ir_hotpixel_fix.mono_camera)
         "mono_raw": False,
     }

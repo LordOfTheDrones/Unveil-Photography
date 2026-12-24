@@ -62,7 +62,7 @@ Not part of the parity goal. Kept here so they aren't lost; no order or date.
 - [ ] Slideshow
 - [ ] Maps
 - [ ] Print
-- [ ] HDR display and export
+- [x] HDR display and export
 - [ ] Red-eye correction
 
 ## Look at later: AI features

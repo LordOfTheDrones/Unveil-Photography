@@ -18,6 +18,19 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.19
+  - HDR (Develop > Adjust > HDR): on phones and screens that can, bright leaves, clouds and
+    snow shine brighter than white, using the light above white that RAW files hold. Set how
+    bright they may get and how much, and tick "Show what gets brighter" to see where, on
+    any screen.
+  - Save as JPEG, in Export or Develop selected: the file looks the same as before on
+    ordinary screens and programs, and brighter where HDR is supported. TIFF and PNG are
+    saved without HDR.
+  - View in HDR shows the photo on the whole screen; Space compares it with and without. On
+    Windows, first switch HDR on in Settings > System > Display. If the screen has no HDR,
+    Unveil says so and shows the ordinary photo.
+  - It is off unless you tick it, and your edits look the same as before.
+
 New in 1.18.1
   A clean-up version: no new tools, but many problems fixed.
   - Broken files: an empty, cut-off or wrongly named photo or video is refused with the
