@@ -6065,6 +6065,106 @@ def _():
         app.processEvents()
 
 
+@check("Develop: straightening runs in the background, a late answer is dropped, tool hints go with the tool (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import develop_tab as DT
+    from unveil.app import MainWindow
+    a, b = TMP / "late_a.png", TMP / "late_b.png"
+    for f, seed in ((a, 71), (b, 72)):
+        cv2.imwrite(str(f), scene(600, 400, seed))
+    w = MainWindow()
+    dv, real = w.develop, DT.R.auto_straighten
+
+    def wait(ok, secs=20):
+        t = time.time()
+        while not ok() and time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "took too long"
+
+    def load(f):
+        dv.load(str(f))
+        wait(lambda: not dv.loading and dv.src is not None and dv.src_info.get("name") == f.name)
+
+    def slow(_img):
+        time.sleep(0.6)
+        return 1.5
+    DT.R.auto_straighten = slow
+    try:
+        w.tabs.setCurrentWidget(dv)
+        load(a)
+        t = time.time()
+        dv.auto_straighten()
+        assert time.time() - t < 0.3, "the window waited"
+        wait(lambda: dv.params["angle"] == 1.5)
+        dv.auto_straighten()
+        load(b)                                                   # another photo before the answer
+        wait(lambda: not any(th.name == "develop-measure" for th in DT.threading.enumerate()))
+        app.processEvents()
+        assert dv.params["angle"] == 0, "the late answer turned the wrong photo"
+        dv._flat_done({"name": "x", "photos": 3, "corner": 0.8}, None, object())
+        assert not dv.params["flat"], "a flat field was switched on for another photo"
+        # the hint is there while the tool is, comes back with the tab and goes with the tool
+        dv.show_tool("retouch")
+        text = w.status_text()
+        assert text.startswith("Click each spot"), text
+        w.tabs.setCurrentWidget(w.clean)
+        assert w.status_text() == ""
+        w.tabs.setCurrentWidget(dv)
+        assert w.status_text() == text
+        dv.show_tool("adjust")
+        assert w.status_text() == ""
+    finally:
+        DT.R.auto_straighten = real
+        dv.flush_settings()
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@check("Develop: a photo opened for the first time doesn't take over the last photo's spots, crop and masks (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil.app import MainWindow
+    fs = [TMP / f"carry_{i}.png" for i in (1, 2)]
+    for i, f in enumerate(fs):
+        cv2.imwrite(str(f), scene(600, 400, 80 + i))
+    w = MainWindow()
+    dv = w.develop
+
+    def load(f):
+        dv.load(str(f))
+        t = time.time()
+        while (dv.loading or dv.src is None or dv.src_info.get("name") != f.name) and time.time() - t < 20:
+            app.processEvents()
+            time.sleep(0.01)
+    try:
+        load(fs[0])
+        dv.add_spot(300, 200)
+        dv.params.update(angle=2.0, crop=[0.1, 0.1, 0.6, 0.6], saturation=20)
+        dv._reprep()
+        load(fs[1])
+        neutral = C.default_params()
+        assert all(dv.params[k] == neutral[k] for k in ("spots", "angle", "crop", "local")), dv.params
+        assert dv.src.shape[:2] == (400, 600) and dv.params["saturation"] == 20            # the look goes along
+        load(fs[0])
+        assert len(dv.params["spots"]) == 1 and dv.params["angle"] == 2.0 and dv.params["crop"]
+    finally:
+        dv.flush_settings()
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

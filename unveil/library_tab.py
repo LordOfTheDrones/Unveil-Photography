@@ -556,7 +556,7 @@ class LibraryTab(QtWidgets.QWidget):
         n = len(getattr(self, "entries", []))
         cleaned = sum(1 for e in self.entries if e["outputs"]) if n else 0
         tagged = sum(1 for e in self.entries if e["tag"]) if n else 0
-        text = f"{len(self.view)} shown  |  {n} photos: {cleaned} cleaned, {tagged} tagged"
+        text = f"{len(self.view)} shown  |  {n} photo{'s' if n != 1 else ''}: {cleaned} cleaned, {tagged} tagged"
         if wanted and n and not self.view:
             text = f"Nothing found among {n} photos." + (
                 "" if self.sub_chk.isChecked() else " Tick 'Include subfolders' to search further.")

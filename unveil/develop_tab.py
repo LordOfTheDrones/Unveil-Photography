@@ -209,6 +209,8 @@ class DevelopTab(QtWidgets.QWidget):
         self.geom = None                 # (matrix, w, h) base -> src when straightened/cropped
         self.crop_mode = False           # showing the whole turned photo with the crop box
         self._crop_edit = None
+        self._hint = ""                  # how the tool in use works, while the status bar shows it
+        self._measuring = None           # the newest measurement on its way (see _measure)
         self.selected_spot = None
         self._spot_history = []
         self.prep_token = 0
@@ -328,6 +330,7 @@ class DevelopTab(QtWidgets.QWidget):
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(0)
         self.canvas = PhotoCanvas()
+        self.canvas.toolChanged.connect(self._end_hint)
         self.canvas.fit_margin = 16
         self.toast = Toast(self.canvas)
         self._toast_next = None                 # what to say when the RAW file has been developed again
@@ -358,6 +361,7 @@ class DevelopTab(QtWidgets.QWidget):
         ll.addWidget(self.vid_row)
 
         bar = WrapBar((16, 4, 16, 10))
+        bar.STRETCH_MIN = 84                      # one row in the smallest window
         bar.addWidget(button("Open...", self.open_dialog, "Open a photo or video"))
         self.info_lbl = ElideLabel()
         bar.addWidget(self.info_lbl, 1)
@@ -497,6 +501,22 @@ class DevelopTab(QtWidgets.QWidget):
             self._fill_history()
         if start and key in ("crop", "retouch") and self.src is not None and self.is_video():
             self.status.emit(f"{TITLES[key]} works on photos, not on videos.")
+
+    def _tool_hint(self, text):
+        """Say in the status bar how the tool on the photo works, for as long as it is on."""
+        self._hint = text
+        self.status.emit(text)
+
+    def _end_hint(self):
+        self.show_tool_hint(False)
+        self._hint = ""
+
+    def show_tool_hint(self, on):
+        """Show the tool's hint, or take it away (unless something else has been said since)."""
+        if on and self._hint:
+            self.status.emit(self._hint)
+        elif self._hint and self.main.status_text() == self._hint:
+            self.status.emit("")
 
     def _stop_tools(self, keep=""):
         self._look_hovered("")
@@ -2786,7 +2806,9 @@ class DevelopTab(QtWidgets.QWidget):
                 choose_wb(self.rawwb_box, wb_name)
             self._show_tag(tag)
             self.light_lbl.setVisible(False)
-            if not restored:
+            if not restored:                          # the look stays; spots, crop and masks were the last photo's
+                neutral = C.default_params()
+                self.params.update({k: neutral[k] for k in RETOUCH})
                 self.params["gamut"] = LB.gamut_for(tag)
                 self.params["mono_raw"] = False
                 self.sync_controls()
@@ -3250,8 +3272,7 @@ class DevelopTab(QtWidgets.QWidget):
                                                          "overwritten.")
             return
         steps = C.build_steps(self._eff_params(self.params), self.action_steps)
-        ctx = self._ctx(steps)
-        ctx.update(V.video_context(src, self.params))
+        ctx, params = self._ctx(steps), copy.deepcopy(self.params)
         self._saving = f
         self._video_stop = threading.Event()
         stop = self._video_stop
@@ -3267,6 +3288,7 @@ class DevelopTab(QtWidgets.QWidget):
         def work():
             t0 = time.time()
             try:
+                ctx.update(V.video_context(src, params))
                 note = V.export(src, f, steps, ctx, stop=stop, trim=trim,
                                 progress=lambda d, n_: self.bridge.message.emit("video_progress", (d, n_, t0)))
                 self.bridge.message.emit("video_saved", (f, note, time.time() - t0))
@@ -3623,7 +3645,7 @@ class DevelopTab(QtWidgets.QWidget):
             self.toggle_fill_tool(False)
             self.canvas.set_tool(self.spot_tool)
             self.canvas.setFocus()
-            self.status.emit(SC.fill("Click each spot to remove it. Shift+drag pans, {paint.smaller} {paint.larger} size, "
+            self._tool_hint(SC.fill("Click each spot to remove it. Shift+drag pans, {paint.smaller} {paint.larger} size, "
                                      "right-click removes, Esc ends."))
         elif self.canvas.tool is self.spot_tool:
             self.canvas.set_tool(None)
@@ -3643,7 +3665,7 @@ class DevelopTab(QtWidgets.QWidget):
             self.toggle_spot_tool(False)
             self.canvas.set_tool(self.fill_tool)
             self.canvas.setFocus()
-            self.status.emit(SC.fill("Paint over what should go, then let go. {paint.smaller} {paint.larger} size, right-click "
+            self._tool_hint(SC.fill("Paint over what should go, then let go. {paint.smaller} {paint.larger} size, right-click "
                                      "a circle takes it back, Shift+drag pans, Esc ends."))
         elif self.canvas.tool is self.fill_tool:
             self.canvas.set_tool(None)
@@ -3827,7 +3849,7 @@ class DevelopTab(QtWidgets.QWidget):
         self._brush_btn_off()
         self.canvas.set_tool(self.crop_tool)
         self.canvas.setFocus()
-        self.status.emit("Drag the box's corners or edges, or drag inside it. Done (or Esc) shows the result.")
+        self._tool_hint("Drag the box's corners or edges, or drag inside it. Done (or Esc) shows the result.")
         self._reprep()
 
     def _leave_crop_mode(self, reprep=True):
@@ -3909,10 +3931,33 @@ class DevelopTab(QtWidgets.QWidget):
         else:
             self._reprep()
 
+    def _measure(self, text, work, done):
+        """Run work() in the background, then done(its result) here if the photo is still open.
+        Only the newest one counts."""
+        self._measuring = token = object()
+        base = self.base
+        self.status.emit(text)
+
+        def run():
+            got = None
+            try:
+                got = work()
+            except Exception as e:
+                core.alog(f"Develop: measuring the photo failed: {e}", "warning", exc=True)
+            self.bridge.message.emit("measured", (token, base, done, got))
+        threading.Thread(target=run, daemon=True, name="develop-measure").start()
+
+    def _measured(self, token, base, done, got):
+        if token is self._measuring and base is self.base and not self.loading:
+            done(got)
+
     def auto_straighten(self, *_):
         if self.base is None or self.is_video():
             return
-        a = R.auto_straighten(self._lc())
+        lc = self._lc()
+        self._measure("Looking for a horizon or upright lines...", lambda: R.auto_straighten(lc), self._straightened)
+
+    def _straightened(self, a):
         if a is None:
             self.status.emit("Couldn't find a clear horizon or upright lines to level by.")
             return
@@ -4078,20 +4123,25 @@ class DevelopTab(QtWidgets.QWidget):
             return
         mp = core.load_settings().get("map")
         mp = mp if mp and Path(mp).is_file() else None
+        base = self.base
         self.status.emit(f"Making the flat field from {len(files)} photos...")
 
         def work():
             try:
                 info = LN.make_flat(name.strip(), files, mp)
-                self.bridge.message.emit("flat_done", (info, None))
+                self.bridge.message.emit("flat_done", (info, None, base))
             except Exception as e:
                 core.alog(f"Flat field failed: {e}", "error", exc=True)
-                self.bridge.message.emit("flat_done", (None, e))
+                self.bridge.message.emit("flat_done", (None, e, base))
         threading.Thread(target=work, daemon=True).start()
 
-    def _flat_done(self, info, err):
+    def _flat_done(self, info, err, base):
         if err:
             self.status.emit(f"Making the flat field failed: {err}")
+            return
+        if base is not self.base or self.loading:          # another photo is open now: leave its edit alone
+            self._fill_flat_box()
+            self.status.emit(f"Flat field '{info['name']}' made. Choose it in Lens correction to use it.")
             return
         self.params["flat"] = info["name"]
         self._fill_flat_box()
@@ -4136,11 +4186,11 @@ class DevelopTab(QtWidgets.QWidget):
     def auto_upright(self, mode="vertical"):
         if self.base is None or self.is_video():
             return
-        try:
-            res = R.auto_perspective(self._lc(), mode, LN.focal35(self.meta))
-        except Exception as e:
-            res = None
-            core.alog(f"Develop: auto upright failed: {e}", "warning")
+        lc, focal = self._lc(), LN.focal35(self.meta)
+        self._measure("Looking for straight lines...", lambda: R.auto_perspective(lc, mode, focal),
+                      lambda res: self._uprighted(mode, res))
+
+    def _uprighted(self, mode, res):
         if not res:
             self.status.emit("Couldn't find enough straight lines to set the perspective by.")
             return
@@ -4270,7 +4320,7 @@ class DevelopTab(QtWidgets.QWidget):
             self.mask_tool.adding = None
             self.canvas.set_tool(self.brush_tool)
             self.canvas.setFocus()
-            self.status.emit(SC.fill("Paint on the photo: left-drag paints, right-drag erases, {paint.smaller} {paint.larger} "
+            self._tool_hint(SC.fill("Paint on the photo: left-drag paints, right-drag erases, {paint.smaller} {paint.larger} "
                                      "size, {paint.erase} erase, {develop.undo} undo, Shift+drag pans, Esc ends."))
         elif self.canvas.tool is self.brush_tool:
             self.canvas.set_tool(None)
@@ -4889,6 +4939,8 @@ class DevelopTab(QtWidgets.QWidget):
             self.hist.set_data(*payload)
         elif kind == "hotspot":
             self._hotspot_done(*payload)
+        elif kind == "measured":
+            self._measured(*payload)
         elif kind == "flat_done":
             self._flat_done(*payload)
         elif kind == "dustmap":
