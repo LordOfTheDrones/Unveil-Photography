@@ -2,7 +2,7 @@
 
   * spot removal: heal (copy texture from nearby, match its tone to the
     surroundings), clone (copy as it is) and dust (lift the darkening a sensor
-    dust spot causes, keeping the detail underneath)
+    dust spot causes, keeping the detail underneath); red eyes are in ir_redeye
   * dust maps: find the dust spots that sit in the same place in many photos
     from one camera, and remove them from every photo automatically
   * straighten and crop
@@ -25,7 +25,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-SPOT_KINDS = ("heal", "clone", "dust", "fill")
+SPOT_KINDS = ("heal", "clone", "dust", "fill", "eye")
 
 
 # ================================================================ helpers
@@ -344,6 +344,7 @@ def apply_spots(img, spots, ref, dust_spots=(), dust_min=0.004):
     spots: [{"x","y" (pixels from the centre), "r" (pixels), "kind",
     "sx","sy" (source, from the centre)}] made on a photo of size ref=(W, H). Kind "fill": a
     painted area {"strokes": [{"pts": [[x, y] from the spot's place], "r"}], "try"} (ir_fill).
+    Kind "eye": a red or glowing pupil to darken (ir_redeye).
     dust_spots: [(x, y, r[, strength])] in this image's own pixels (from a dust map).
     Only the windows around the spots are worked on (in floating point)."""
     if not spots and not dust_spots:
@@ -384,6 +385,10 @@ def apply_spots(img, spots, ref, dust_spots=(), dust_min=0.004):
             got = FL.area(s.get("strokes"), w, h, lambda x, y, cx=cx, cy=cy, k=k: (cx + x * k, cy + y * k), k)
             if got is not None:
                 on(got[0], lambda f, x0, y0, m=got[1], n=int(s.get("try", 0)): np.copyto(f, FL.fill_kept(f, m, n)))
+            continue
+        if kind == "eye":
+            import ir_redeye as RE
+            on(_window(h, w, cx, cy, RE.reach(r)), lambda f, x0, y0, cx=cx, cy=cy, r=r: RE.fix(f, cx - x0, cy - y0, r))
             continue
         if kind == "dust":
             on(_window(h, w, cx, cy, r * 1.5 * 1.6 + 3),

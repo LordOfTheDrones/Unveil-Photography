@@ -33,7 +33,7 @@ PARTS = [
       "hot_bright", "hot_blue", "hot_green"), (), True),
     ("crop", "Crop, straighten and tilt", "The crop and its shape, the angle and the vertical / horizontal tilt",
      ("angle", "crop", "aspect", "persp_v", "persp_h"), (), False),
-    ("spots", "Removed spots and filled areas", "At the same places, so for photos of the same view, or dust that "
+    ("spots", "Removed spots, filled areas and red eyes", "At the same places, so for photos of the same view, or dust that "
      "sits in the same place on all of them", ("spots",), (), False),
     ("masks", "Masks", "At the same places and with the same settings, for photos of the same shape", ("local",), (),
      False),

@@ -38,7 +38,8 @@ def lens_key(params, dust):
 KEEP_ON_LOOK = PER_PHOTO + DETAIL
 ASPECTS = {"Original": "orig", "Free": None, "1:1": 1.0, "3:2": 1.5, "2:3": 2 / 3, "4:3": 4 / 3, "3:4": 0.75,
            "5:4": 1.25, "4:5": 0.8, "16:9": 16 / 9, "9:16": 9 / 16, "2:1": 2.0}
-SPOT_KINDS = {"Heal": "heal", "Clone": "clone", "Dust shadow": "dust"}
+SPOT_KINDS = {"Heal": "heal", "Clone": "clone", "Dust shadow": "dust", "Red eye": "eye"}
+NO_SOURCE = ("dust", "eye")            # these copy nothing from elsewhere
 TONE_CURVES = {"Clip (as before)": "clip", "Sigmoid (darktable-style)": "sigmoid", "Soft highlights": "soft"}
 RANGE_CHANNELS = {"No colour range": "none", "Brightness": "lum", "Red channel": "r", "Green channel": "g",
                   "Blue channel": "b", "Hue": "hue", "Saturation": "sat"}

@@ -62,10 +62,9 @@ def _spots(a, b):
         return "Spots"
     longer, shorter = (b, a) if n > 0 else (a, b)
     odd = next((s for i, s in enumerate(longer) if i >= len(shorter) or s != shorter[i]), {})
-    what = "Filled area" if odd.get("kind") == "fill" else "Spot"
-    if n > 0:
-        return "Area filled" if odd.get("kind") == "fill" else "Spot removed"
-    return f"{what} taken back"
+    what, done = {"fill": ("Filled area", "Area filled"), "eye": ("Red eye", "Red eye fixed")}.get(
+        odd.get("kind"), ("Spot", "Spot removed"))
+    return done if n > 0 else f"{what} taken back"
 
 
 def describe(before, after, sliders=None):

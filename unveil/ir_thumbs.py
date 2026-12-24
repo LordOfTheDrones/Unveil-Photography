@@ -128,7 +128,7 @@ def _draw(path, settings, long_side):
     if params.get("lens_on") or params.get("flat") or params.get("persp_v") or params.get("persp_h") \
             or params.get("local"):
         ex = LN.prepare_extras(params, LN.meta_for(path))
-    work = C.to_float(C.prepare(img, dict(params, spots=[s for s in params.get("spots") or [] if s.get("kind") == "fill"]), (), ex))
+    work = C.to_float(C.prepare(img, dict(params, spots=[s for s in params.get("spots") or [] if s.get("kind") in ("fill", "eye")]), (), ex))
     steps = C.build_steps(params, settings.get("steps") or [], headroom)
     full_w, full_h = (max(1, round(n * w / small_w)) for n in work.shape[1::-1])
     if steps:

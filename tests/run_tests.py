@@ -5942,6 +5942,163 @@ def _():
         DS.forget(f)
 
 
+def _eye(glow, r=20, cast=(1, 1, 1), iris=(0.30, 0.17, 0.10), lid=False):
+    """A drawn eye with a pupil of radius r in the middle, on skin."""
+    S, k = int(r * 14), 4
+    im = np.empty((S * k, S * k, 3), np.float32)
+    im[:] = (0.80, 0.60, 0.50)
+    m = S * k // 2
+    cv2.ellipse(im, (m, m), (int(4 * r * k), int(2.3 * r * k)), 0, 0, 360, (0.85, 0.82, 0.80), -1)
+    cv2.circle(im, (m, m), int(2 * r * k), iris, -1)
+    cv2.circle(im, (m, m), int(r * k), glow, -1)
+    cv2.circle(im, (m + int(0.35 * r * k), m - int(0.35 * r * k)), int(0.18 * r * k), (1, 1, 1), -1)
+    if lid:
+        im[:m - int(0.5 * r * k)] = (0.80, 0.60, 0.50)
+    im = cv2.resize(im, (S, S), interpolation=cv2.INTER_AREA) * np.float32(cast)
+    return np.clip(im + np.random.default_rng(1).normal(0, 0.008, im.shape), 0, 1).astype(np.float32)
+
+
+@check("red eyes: found from a click and darkened, also in infrared; iris, eyelid and catchlight stay")
+def _():
+    import ir_redeye as E
+    import ir_retouch as R
+    ir = (1, 0.35, 0.4)                                       # red all over, as before the white balance
+    looks = {"red": (0.75, 0.12, 0.12), "dim red": (0.30, 0.05, 0.06), "white": (0.90, 0.85, 0.88), "green": (0.4, 0.9, 0.5)}
+    for name, glow in looks.items():
+        for r in (6, 20, 60):
+            for cast in ((1, 1, 1), ir):
+                for lid in (False, True) if "red" in name else (False,):
+                    a = _eye(glow, r, cast, lid=lid)
+                    m = a.shape[0] / 2
+                    for size in (0.6, 1, 2):                  # the search circle needn't fit
+                        got = E.find_pupil(a, m + 0.2 * r, m + 0.3 * r, r * size)
+                        assert got and np.hypot(got[0] - m, got[1] - m) < 0.35 * r and 0.75 * r < got[2] < 1.35 * r, \
+                            (name, r, cast, lid, size, got)
+                    sp = {"x": got[0] - m, "y": got[1] - m, "r": got[2], "kind": "eye"}
+                    out = R.apply_spots(a, [sp], a.shape[1::-1])
+                    d = np.hypot(*(np.mgrid[0:a.shape[0], 0:a.shape[1]] - m))
+                    yy = np.mgrid[0:a.shape[0], 0:a.shape[1]][0] - m
+                    pupil = (d < 0.75 * r) & (yy > 0.1 * r)
+                    assert out[pupil].max(1).mean() < 0.22, (name, r, cast, out[pupil].mean(0))
+                    far = (d > 1.6 * r) | (lid & (yy < -0.75 * r))
+                    assert np.abs(out - a)[far].max() < 0.02, (name, r, cast, lid, "changed beside the pupil")
+                    if not lid and r > 6:
+                        c = int(m + 0.35 * r), int(m - 0.35 * r)
+                        assert np.abs(out[c[1], c[0]] - a[c[1], c[0]]).max() < 0.05, (name, "the catchlight went")
+    # photos of every kind, at the edge, at another size, and nothing to find
+    a = _eye(looks["red"])
+    h = a.shape[0]
+    sp = {"x": 0, "y": 0, "r": 21, "kind": "eye"}
+    ref = R.apply_spots(a, [sp], (h, h))
+    for t, top in ((np.uint8, 255), (np.uint16, 65535)):
+        b = (a * top + 0.5).astype(t)
+        out = R.apply_spots(b, [sp], (h, h))
+        assert out.dtype == t and np.abs(out / top - ref).max() < 0.02
+        assert E.find_pupil(b, h / 2, h / 2, 20)
+    half = R.apply_spots(cv2.resize(a, (h // 2, h // 2), interpolation=cv2.INTER_AREA), [sp], (h, h))
+    assert half[h // 4 + 3, h // 4].max() < 0.22
+    for x, y in ((-h / 2, -h / 2), (h / 2 - 1, 0), (0, h / 2 - 1)):
+        out = R.apply_spots(a, [dict(sp, x=x, y=y)], (h, h))
+        assert np.isfinite(out).all()
+        E.find_pupil(a, x + h / 2, y + h / 2, 20)
+    assert E.find_pupil(np.full((200, 200, 3), 0.5, np.float32), 100, 100, 20) is None
+    assert E.find_pupil(_eye((0.04, 0.03, 0.03)), 145, 145, 20) is None, "a dark pupil needs nothing"
+    assert E.find_pupil(np.zeros((3, 3, 3), np.uint8), 1, 1, 20) is None
+
+
+@check("Develop: Fix red eyes: click, resize, take back, remembered, thumbnail and history (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtGui, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    Qt = QtCore.Qt
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import develop_store as DS, develop_tab as DV, edit_history as EH, ir_thumbs as IT
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            if k in ("status_text", "set_status"):
+                return lambda *a: ""
+            raise AttributeError(k)
+    f = TMP / "redeye.png"
+    a = _eye((0.75, 0.12, 0.12))
+    h = a.shape[0]
+    cv2.imwrite(str(f), (a * 65535).astype(np.uint16)[..., ::-1])
+    dv = DV.DevelopTab(Main())
+    dv.resize(1300, 900)
+    said = []
+    dv.status.connect(said.append)
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+
+    def press(ix, iy, button=Qt.LeftButton):
+        c, ver = dv.canvas, dv.src_ver
+        X, Y = c.to_screen(ix, iy)
+        for kind, held in (("Press", button), ("Release", Qt.NoButton)):
+            app.sendEvent(c, QtGui.QMouseEvent(getattr(QtCore.QEvent, f"MouseButton{kind}"), QtCore.QPointF(X, Y),
+                                               c.mapToGlobal(QtCore.QPointF(X, Y)), button, held, Qt.NoModifier))
+        wait(lambda: dv.src_ver > ver, "redone")
+
+    def pupil():
+        return float(C.to_float(dv.src)[h // 2 + 4:h // 2 + 10, h // 2 - 4:h // 2 + 4, 0].mean())
+    try:
+        dv.show()
+        dv.load(f)
+        wait(lambda: not dv.loading and dv.src is not None)
+        dv.show_tool("retouch")
+        app.processEvents()
+        assert dv.spot_btn.isChecked() and not dv.eye_btn.isChecked()
+        dv.eye_btn.click()
+        assert dv.canvas.tool is dv.spot_tool and dv.eye_btn.isChecked() and not dv.spot_btn.isChecked()
+        assert dv.kind_box.currentText() == "Red eye"
+        dv.size_row.set_value(12)
+        assert pupil() > 0.7
+        press(h / 2 + 4, h / 2 + 5)
+        sp, = dv.params["spots"]
+        assert sp["kind"] == "eye" and abs(sp["x"]) < 4 and abs(sp["y"]) < 4 and 16 < sp["r"] < 26 and "sx" not in sp, sp
+        assert pupil() < 0.2 and "Red eye fixed." in said and "1 red eye fixed" in dv.spots_lbl.text()
+        dv.canvas.repaint()
+        was = sp["r"]
+        dv.change_spot_size(1.2)
+        assert dv.params["spots"][0]["r"] > was
+        dv.flush_settings()
+        got = DS.get(f)
+        assert got["params"]["spots"][0]["kind"] == "eye"
+        assert EH.describe(dict(got, params=dict(got["params"], spots=[])), got) == "Red eye fixed"
+        small = IT.draw(f, got, h)
+        assert small[h // 2 + 6, h // 2, 0] < 60, "the thumbnail shows it"
+        # Remove spots goes back to healing; the red eye stays what it is
+        dv.spot_btn.click()
+        assert dv.spot_btn.isChecked() and not dv.eye_btn.isChecked() and dv.kind_box.currentText() == "Heal"
+        assert dv.params["spots"][0]["kind"] == "eye"
+        press(30, 30)
+        assert [s["kind"] for s in dv.params["spots"]] == ["eye", "heal"]
+        assert dv.spots_lbl.text() == "1 spot removed (1 heal), 1 red eye fixed.", dv.spots_lbl.text()
+        dv.eye_btn.click()
+        press(h / 2, h / 2, Qt.RightButton)
+        assert [s["kind"] for s in dv.params["spots"]] == ["heal"] and pupil() > 0.7
+        press(h - 25, h - 25)                                    # plain skin: the circle as it is, and says so
+        assert dv.params["spots"][-1]["kind"] == "eye" and any("No clear edge" in s for s in said)
+        dv.fill_btn.click()
+        assert not dv.eye_btn.isChecked() and dv.canvas.tool is dv.fill_tool
+        dv.eye_btn.click()
+        assert dv.eye_btn.isChecked() and not dv.fill_btn.isChecked()
+        dv.eye_btn.click()
+        assert dv.canvas.tool is None and not dv.eye_btn.isChecked()
+        dv.show_tool("retouch")
+        assert dv.spot_btn.isChecked() and dv.kind_box.currentText() == "Heal"
+        wait(lambda: not dv.req_event.is_set())
+    finally:
+        dv.close()
+        DS.forget(f)
+
+
 @check("export choices: colours stay the same in every space, sharpening, watermark, names")
 def _():
     import io
