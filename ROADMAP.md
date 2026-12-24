@@ -39,9 +39,9 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [x] Colour grading wheels, and picking a single colour to adjust (M)
 - [x] Vignette, defringe, and grain and halation as sliders (S-M)
 - [x] Amount slider for looks (S)
-- [ ] Aerochrome: skin protection and separate foliage control (M)
-- [ ] Black and white straight from the sensor data, for more detail in monochrome infrared (L)
-- [ ] Paint over an area to fill it from its surroundings, without AI (M-L)
+- [x] Aerochrome: skin protection and separate foliage control (M)
+- [x] Black and white straight from the sensor data, for more detail in monochrome infrared (L)
+- [x] Paint over an area to fill it from its surroundings, without AI (M-L)
 
 ## Stage 5: Workflow
 

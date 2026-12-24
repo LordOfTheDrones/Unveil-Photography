@@ -83,7 +83,7 @@ def clean_raw_frame(fr, hotpixel_map=None):
 
 
 def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0, denoise=True,
-               soft_gamut=False):
+               soft_gamut=False, mono=False):
     """Load a photo for colour work. Returns (image as uint16 or uint8 RGB, info).
     RAW files (NEF/DNG/CR3...) are cleaned with the hot-pixel map first and rendered
     at 16 bits, exactly as the Clean tab's TIFF output - or, with headroom > 1, that
@@ -91,7 +91,8 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
     tone curve (info["headroom"]; build_steps brings the brightness back).
     denoise=False: RAW files without noise reduction (for stacking: averaging the
     frames does it better, and noise reduction first would blur what they add).
-    soft_gamut=True: colours too saturated for sRGB keep their gradients (RAW files)."""
+    soft_gamut=True: colours too saturated for sRGB keep their gradients (RAW files).
+    mono=True: RAW files as black and white straight from the photosites (info["mono"])."""
     path = Path(path)
     import ir_hotpixel_fix as H
     info = {"path": str(path), "name": path.name}
@@ -105,7 +106,10 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
                     pass
                 info["repaired"] = clean_raw_frame(fr, hotpixel_map)
             wb = H.resolve_wb(fr.raw, H.parse_raw_wb(raw_wb))
-            out = H.render_bayer(fr.raw, 16, wb=wb, headroom=headroom, soft_gamut=soft_gamut)
+            mono = bool(mono and fr.bayer)
+            out = H.render_mono(fr.raw, 16, wb, headroom) if mono else \
+                H.render_bayer(fr.raw, 16, wb=wb, headroom=headroom, soft_gamut=soft_gamut)
+            info["mono"] = mono
             info["headroom"] = float(headroom)
             info["soft_gamut"] = bool(soft_gamut)
             if wb is not None:
@@ -760,6 +764,10 @@ def default_params():
         "halation": 0, "halation_radius": 1.0, "grain": 0, "grain_size": 1.0, "grain_color": 25,
         # 100: the look as made; less fades its colours and tone, down to the plain channel swap
         "look_amount": 100,
+        # only the plants of the look (ir_grade.op_foliage), and skin that keeps out of it: skin
+        # [log red/green, log blue/green, log2 brightness], picked on the photo, before white balance
+        "foliage_hue": 0, "foliage_sat": 0, "foliage_light": 0, "foliage_size": 50,
+        "skin": None, "skin_amount": 100, "skin_size": 50,
         # detail (ir_retouch): amounts 0..100 (clarity, texture, dehaze -100..100)
         "nr_lum": 0, "nr_color": 0, "sharpen": 0, "sharpen_radius": 1.0, "sharpen_mask": 0,
         "clarity": 0, "texture": 0, "dehaze": 0,
@@ -781,6 +789,8 @@ def default_params():
         # colours too saturated for sRGB: "soft" keeps their gradients, "clip" cuts them off (edits
         # from before 1.7.5 have no value and stay "clip"; Develop starts new photos with "soft")
         "gamut": "clip",
+        # RAW files: black and white from the photosites, without guessing colours (ir_hotpixel_fix.mono_camera)
+        "mono_raw": False,
     }
 
 
@@ -918,6 +928,16 @@ def build_steps(params, action_steps=(), headroom=1.0):
     if p["vibrance"]:
         steps.append({"op": "vibrance", "vibrance": p["vibrance"], "saturation": 0})
     steps.extend(late)
+    share = float(p["look_amount"]) / 100
+    ndvi = any(s.get("op") == "ndvi" for s in steps)
+    skin = p["skin"] if p["skin"] and p["skin_amount"] else None
+    if (p["foliage_hue"] or p["foliage_sat"] or p["foliage_light"] or skin) and not ndvi:
+        if skin:
+            skin = [math.log(g[0] / g[1]) + skin[0], math.log(g[2] / g[1]) + skin[1], float(p["exposure"]) + skin[2]]
+        steps[look_from:] = [{"op": "foliage", "steps": _faded(steps[look_from:], share), "hue": p["foliage_hue"],
+                              "sat": p["foliage_sat"], "light": p["foliage_light"], "size": p["foliage_size"],
+                              "skin": skin, "skin_amount": p["skin_amount"], "skin_size": p["skin_size"]}]
+        look_from = len(steps)
     if p["defringe"]:
         steps.append({"op": "defringe", "amount": p["defringe"], "radius": p["defringe_radius"]})
     pts = [q for q in p["points"] or [] if q.get("hue") or q.get("sat") or q.get("light")]
@@ -931,16 +951,9 @@ def build_steps(params, action_steps=(), headroom=1.0):
         steps.append({"op": "curve", "curves": p["curves"]})
     if any(v[1] or v[2] for v in p["grade"].values()):
         steps.append({"op": "grade", "grade": p["grade"], "overlap": p["grade_blend"], "balance": p["grade_balance"]})
-    share = float(p["look_amount"]) / 100
-    if abs(share - 1) > 1e-3 and not any(s.get("op") == "ndvi" for s in steps):
-        # channel swap and auto levels stay whole: half a swap is mud, not half a look
-        while look_from < len(steps) and steps[look_from].get("op") in ("mixer", "auto_levels") \
-                and _plain(steps[look_from]):
-            look_from += 1
-        if look_from < len(steps):
-            steps[look_from:] = [{"op": "group", "steps": steps[look_from:], "opacity": share}]
-    else:
+    if ndvi:
         share = 1.0
+    steps[look_from:] = _faded(steps[look_from:], share)
     if p["clarity"] or p["texture"]:
         steps.append({"op": "local_contrast", "clarity": p["clarity"], "texture": p["texture"]})
     loc = [a for a in (p.get("local") or []) if a.get("on", True)]
@@ -960,6 +973,16 @@ def build_steps(params, action_steps=(), headroom=1.0):
         steps.append({"op": "grain", "amount": p["grain"] / 100, "size": p["grain_size"],
                       "color": p["grain_color"] / 100})
     return steps
+
+
+def _faded(steps, share):
+    """The look's steps at this strength (1 = as made)."""
+    if abs(share - 1) <= 1e-3:
+        return steps
+    n = 0                           # channel swap and auto levels stay whole: half a swap is mud, not half a look
+    while n < len(steps) and steps[n].get("op") in ("mixer", "auto_levels") and _plain(steps[n]):
+        n += 1
+    return steps[:n] + ([{"op": "group", "steps": steps[n:], "opacity": share}] if steps[n:] else [])
 
 
 def _plain(s):
@@ -1276,6 +1299,9 @@ def step_margin(steps, full_width, scale):
             m += FM.halation_margin(full_width, scale, s.get("radius", 1.0))
         elif s.get("op") == "group":
             m += step_margin(s.get("steps") or [], full_width, scale)
+        elif s.get("op") == "foliage":
+            import ir_grade as G
+            m += max(step_margin(s.get("steps") or [], full_width, scale), G.look_mask_margin(scale))
         elif s.get("op") == "points":
             import ir_grade as G
             m += G.POINT_MARGIN
@@ -1378,6 +1404,14 @@ def run_step(img, s, ctx, i):
         out = run_steps(img, subs, dict(ctx, stats=own))
         share = float(s.get("opacity", 1.0))
         return np.clip(cv2.addWeighted(img, 1 - share, out, share, 0), 0, 1)
+    elif op == "foliage":
+        import ir_grade as G
+        own = ctx.setdefault("stats", {}).setdefault(i, {})
+        if "foliage" not in own:
+            own["foliage"] = G.foliage_stats(img, ctx.get("scale", 1.0))
+        after = run_steps(img, s.get("steps") or [], dict(ctx, stats=own))
+        return G.op_foliage(img, after, own["foliage"], ctx.get("scale", 1.0),
+                            **{k: s[k] for k in ("hue", "sat", "light", "size", "skin", "skin_amount", "skin_size")})
     elif op in ("curve", "grade", "points", "vignette", "defringe"):
         import ir_grade as G
         if op == "curve":
@@ -1551,7 +1585,16 @@ AUTO_OPS = ("auto_levels", "eir", "aero", "astro_bg", "astro_stretch", "star_red
 
 def is_auto(s):
     """A step whose values are measured on the whole photo (or a group with one in it)."""
-    return s.get("op") in AUTO_OPS or (s.get("op") == "group" and any(is_auto(t) for t in s.get("steps") or []))
+    return s.get("op") in AUTO_OPS or s.get("op") == "foliage" or (s.get("op") == "group" and any(is_auto(t) for t in s.get("steps") or []))
+
+
+def measured_part(steps):
+    """The part of the recipe that measure()'s values depend on: a change elsewhere keeps them."""
+    last = max((i for i, s in enumerate(steps) if is_auto(s)), default=-1)
+    out = list(steps[:last + 1])
+    if out and out[-1].get("op") == "foliage":            # measured before its own sliders do anything
+        out[-1] = {"op": "foliage", "steps": out[-1]["steps"]}
+    return out
 
 
 RENDER_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 1))   # strips coloured at once (memory: ~0.5 GB each)

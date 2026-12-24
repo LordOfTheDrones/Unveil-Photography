@@ -164,6 +164,11 @@ def op_points(img, points):
         turn += w * float(p["hue"])
         sat += w * float(p["sat"]) / 100
         light += w * float(p["light"]) / 100
+    return _shift(img, lab, turn, sat, light)
+
+
+def _shift(img, lab, turn, sat, light):
+    """Turn the hue (degrees) and change saturation and lightness (-1..1), given per pixel."""
     L, a, b = cv2.split(lab)
     k = np.maximum(1 + sat, 0)
     ang = np.deg2rad(turn)
@@ -174,6 +179,80 @@ def op_points(img, points):
     out = np.clip(cv2.cvtColor(new, cv2.COLOR_Lab2RGB), 0, 1)
     touched = (np.abs(turn) + np.abs(sat) + np.abs(light)) > 1e-4      # the rest stays exactly as it was
     return np.where(touched[..., None], out, img).astype(np.float32)
+
+
+# ---------------------------------------------------------- foliage and skin
+# Both are found in the photo as it is before the look colours it. Infrared reaches the blue
+# channel but visible light through the filter hardly does, so plants have the lowest red/blue
+# of the photo and a clear sky the highest. Skin is as bright in infrared, but how it differs from
+# plants depends on filter, light and person: it is picked by a click.
+FOLIAGE_BLUR = 2.0                 # photo pixels: not every speck of noise
+
+
+def look_mask_margin(scale):
+    return int(np.ceil(4 * FOLIAGE_BLUR * scale)) + 2
+
+
+def _ratios(img, scale=1.0):
+    """log red/green, log blue/green, log2 brightness (linear light)."""
+    x = C_linear(img)
+    sg = FOLIAGE_BLUR * scale
+    if sg > 0.3 and min(x.shape[:2]) > 4:
+        r = int(np.ceil(4 * sg)) * 2 + 1
+        x = cv2.GaussianBlur(x, (r, r), sg, borderType=cv2.BORDER_REFLECT_101)
+    r, g, b = cv2.split(np.maximum(x, 1e-4))
+    lg = cv2.log(g)
+    return cv2.log(r) - lg, cv2.log(b) - lg, cv2.log((r + g + b) / 3) * float(1 / np.log(2))
+
+
+def C_linear(img):
+    from ir_color import to_linear
+    return np.ascontiguousarray(to_linear(np.clip(np.asarray(img, np.float32), 0, 1)), np.float32)
+
+
+def foliage_stats(img, scale=1.0):
+    """Where plants and sky sit in this photo (measured on the small copy)."""
+    lr, lb, e = _ratios(img, scale)
+    v = lr - lb
+    v = v[e >= np.percentile(e, 5)]                       # (not the noise of the darkest places)
+    lo, hi = float(np.percentile(v, 4)), float(np.percentile(v, 95))
+    return {"lo": lo, "hi": hi, "on": float(_smooth((hi - lo - 0.25) / 0.35))}
+
+
+def foliage_weight(ratios, st, size=50):
+    lr, lb, _e = ratios
+    t = (lr - lb - st["lo"]) / max(st["hi"] - st["lo"], 1e-3)
+    edge = 0.15 + 0.6 * float(size) / 100
+    return (1 - _smooth((t - edge + 0.2) / 0.4)) * float(st["on"])
+
+
+def skin_weight(ratios, skin, size=50):
+    """skin: [log red/green, log blue/green, log2 brightness] of the picked skin."""
+    lr, lb, e = ratios
+    d = np.sqrt((lr - float(skin[0])) ** 2 + (lb - float(skin[1])) ** 2)
+    w = 1 - _smooth((d / (0.08 + 0.007 * float(size)) - 0.35) / 0.65)
+    return w * (1 - _smooth((np.abs(e - float(skin[2])) - 2.0) / 1.5))
+
+
+def op_foliage(before, after, st, scale=1.0, hue=0, sat=0, light=0, size=50, skin=None, skin_amount=100, skin_size=50):
+    """Change only the plants of a photo coloured by a look, and keep skin from taking the look's
+    foliage colour. before / after: the photo before and after the look."""
+    ratios = _ratios(before, scale)
+    ws = skin_weight(ratios, skin, skin_size) if skin and skin_amount else None
+    out = after
+    if hue or sat or light:
+        w = foliage_weight(ratios, st, size)
+        if ws is not None:
+            w = w * (1 - ws)
+        out = _shift(after, _lab(after), w * float(hue), w * float(sat) / 100, w * float(light) / 100)
+    if ws is not None and (ws > 1e-4).any():
+        L, a, b = cv2.split(_lab(out))
+        k = ws * float(skin_amount) / 100
+        tone = np.minimum(L / 65, 1) * _smooth((100 - L) / 15)     # a pale warm tone, none in black and white
+        new = np.dstack([L, a + (0.1 * a + 9 * tone - a) * k, b + (0.1 * b + 14 * tone - b) * k]).astype(np.float32)
+        new = np.clip(cv2.cvtColor(new, cv2.COLOR_Lab2RGB), 0, 1)
+        out = np.where((k > 1e-4)[..., None], new, out).astype(np.float32)
+    return out
 
 
 # ------------------------------------------------------------------ vignette

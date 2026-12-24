@@ -18,6 +18,15 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.13
+  - Foliage and skin (Adjust): change the hue, saturation and lightness of only the plants,
+    whatever look is on, and click someone's skin so a look such as Aerochrome doesn't turn
+    it the colour of the plants.
+  - Black and white from the sensor (Adjust > Channel swap / mixer): reads every pixel of a
+    RAW file as brightness, for finer detail. Best with 720 nm and deeper filters.
+  - Fill an area (Retouch): paint over a person, sign or wire and it is filled from what is
+    around it. No AI: it only uses pixels of the same photo.
+
 New in 1.12
   - Curves (Adjust): one for all channels, and one each for red, green and blue. Click to
     add a point, drag it, double-click it to remove it.
