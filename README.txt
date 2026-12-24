@@ -18,6 +18,10 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.15
+  - History (Develop, H): keep several versions of a photo's edit under their own names, and go
+    back to any step. Steps and versions, and so Undo, are still there after closing Unveil.
+
 New in 1.14
   - Copy edit and Paste edit (Library): give any number of photos another photo's edit without
     exporting them, and tick which parts they get (look, white balance, crop, masks ...).

@@ -24,6 +24,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from . import core
 from . import darktable as DT
 from . import develop_store as DS
+from . import edit_history as EH
 from . import library as LB
 from . import video as V
 from . import develop_tools as DTL
@@ -83,9 +84,10 @@ TOOLS = [("look", "Look", "L", "Infrared looks and Photoshop actions"),
          ("crop", "Crop", "C", "Crop, straighten and lens correction"),
          ("retouch", "Retouch", "S", "Remove spots, sensor dust and infrared hotspots"),
          ("masks", "Masks", "M", "Adjust only part of the photo"),
+         ("history", "History", "H", "Saved versions of this photo's edit, and every step you took"),
          ("export", "Export", "Ctrl+E", "Save the photo, or give its edit to others")]
 TITLES = {"look": "Look", "adjust": "Adjust", "crop": "Crop", "retouch": "Retouch", "masks": "Masks",
-          "export": "Export"}
+          "history": "History", "export": "Export"}
 TRACKS = {"temp": ("#3f78d8", "#6a6c72", "#dcb838"), "tint": ("#3fa050", "#6a6c72", "#c04cb8"),
           "shadow_tone": ("#3f78d8", "#6a6c72", "#dcb838"), "highlight_tone": ("#3f78d8", "#6a6c72", "#dcb838")}
 UNDO_STEPS = 100
@@ -246,6 +248,9 @@ class DevelopTab(QtWidgets.QWidget):
         self.tool = "look"               # which panel is shown
         self._undo, self._redo = [], []  # snapshots of this photo's edit
         self._committed = None           # the edit as of the last undo step
+        self._next_what = ""             # what to call the next step, when it isn't one slider
+        self._versions = []              # this photo's saved versions
+        self._history_unsaved = False
         self._trying = None              # (look name, params, steps) while the mouse is on a look
         self._try_name = ""
         self._looks_key, self._looks_token = None, 0
@@ -478,6 +483,9 @@ class DevelopTab(QtWidgets.QWidget):
             self.canvas.setFocus()
         if key == "look":
             self.looks_timer.start()
+        elif key == "history":
+            self._commit_edit()
+            self._fill_history()
         if start and key in ("crop", "retouch") and self.src is not None and self.is_video():
             self.status.emit(f"{TITLES[key]} works on photos, not on videos.")
 
@@ -514,7 +522,7 @@ class DevelopTab(QtWidgets.QWidget):
     def _build_controls(self):
         self.sections, self.section_keys = [], {}
         for build in (self._build_look, self._build_adjust, self._build_crop, self._build_retouch,
-                      self._build_masks, self._build_export):
+                      self._build_masks, self._build_history, self._build_export):
             build()
         # a long look or lens name must not make the panel wider than its column (the right
         # edge was cut off): lists size to a few letters and show the full name when opened
@@ -1124,6 +1132,41 @@ class DevelopTab(QtWidgets.QWidget):
         self.brush_flow_row.done.connect(lambda v: core.save_state({"brush_flow": float(v)}))
 
     # ---- Export
+    # ---- History
+    def _build_history(self):
+        s = self._section("Saved versions", "history")
+        s.row(hint("Keep several edits of one photo, such as one in colour and one in black and white."))
+        s.row(even(1, accent(button("Save this edit as a version...", self.save_version,
+                                    "Keep the photo's edit as it is now under a name"))))
+        self.version_list = QtWidgets.QListWidget()
+        self.version_list.setObjectName("roomy")
+        self.version_list.setFocusPolicy(Qt.TabFocus)          # (letters are Develop's shortcuts)
+        self.version_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.version_list.setAccessibleName("Saved versions")
+        self.version_list.itemDoubleClicked.connect(lambda _: self.use_version())
+        self.version_list.currentRowChanged.connect(self._version_buttons)
+        s.row(self.version_list)
+        self.version_btns = [
+            button("Use version", self.use_version, "Give the photo this version's edit (Ctrl+Z goes back). "
+                                                    "Double-clicking it does the same"),
+            button("Update", self.update_version, "Replace the version with the photo's edit as it is now"),
+            button("Rename...", self.rename_version), button("Delete", self.delete_version)]
+        s.row(even(2, *self.version_btns))
+        s = self._section("Steps", "history")
+        s.row(hint("Newest first. Click a step to go back to it; the steps after it stay until you change something."))
+        self.history_list = QtWidgets.QListWidget()
+        self.history_list.setObjectName("roomy")
+        self.history_list.setMinimumHeight(300)
+        self.history_list.setFocusPolicy(Qt.TabFocus)
+        self.history_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.history_list.setAccessibleName("Steps")
+        for sig in (self.history_list.itemClicked, self.history_list.itemActivated):
+            sig.connect(lambda it: self.go_to_step(it.data(Qt.UserRole)))
+        s.row(self.history_list)
+        self.clear_steps_btn = button("Clear steps", self.clear_steps, "Forget the steps. The photo's edit and its "
+                                                                       "versions stay")
+        s.row(even(1, self.clear_steps_btn))
+
     def _build_export(self):
         s = self._section("Save", "export", collapsible=False)
         self.fmt_box = QtWidgets.QComboBox()
@@ -1741,6 +1784,8 @@ class DevelopTab(QtWidgets.QWidget):
     def reset_all(self):
         """Sliders back to neutral. A loaded action set stays; its steps are switched off."""
         core.alog("Develop: reset all")
+        self._commit_edit()
+        self._next_what = "Reset photo"
         keep = {k: copy.deepcopy(self.params[k]) for k in RETOUCH + ("auto_dust", "gamut")}
         self.params = C.default_params()
         self.params.update(keep)                  # spots and crop have their own Clear / Reset buttons
@@ -1912,21 +1957,183 @@ class DevelopTab(QtWidgets.QWidget):
         else:
             self._commit_edit()
 
-    def _commit_edit(self):
+    def _commit_edit(self, what=""):
         self.undo_timer.stop()
         if self._suspend_autosave or self.loading or self.provisional or self.src is None or self._committed is None:
             return
         snap = self._snapshot()
-        if not DS.same(snap, self._committed):
-            self._undo.append(self._committed)
-            del self._undo[:-UNDO_STEPS]
-            self._redo.clear()
-            self._committed = snap
-            self._undo_buttons()
+        if not EH.equal(snap, self._committed):
+            self._new_step(EH.Step(snap, what or self._next_what or EH.describe(self._committed, snap, {
+                k: (row.label.text().strip(), row.fmt) for k, row in self.sliders.items()})))
+        self._next_what = ""
+
+    def _new_step(self, step):
+        self._undo.append(self._committed)
+        del self._undo[:-UNDO_STEPS]
+        self._redo.clear()
+        self._committed = step
+        self._history_unsaved = True
+        self._undo_buttons()
 
     def _undo_buttons(self):
         self.undo_btn.setEnabled(bool(self._undo))
         self.redo_btn.setEnabled(bool(self._redo))
+        self._fill_history()
+
+    # ---- the steps and saved versions, kept with the photo's settings
+    def _steps(self):
+        return [*self._undo, self._committed, *reversed(self._redo)] if self._committed is not None else []
+
+    def _open_history(self, saved):
+        """The steps and versions of a photo just opened. saved: its remembered settings."""
+        h = EH.read(self._settings_path)
+        self._versions, steps, at = h["versions"], h["steps"], h["at"]
+        now = self._snapshot()
+        self._undo, self._redo, self._next_what = [], [], ""
+        if steps and (EH.same_edit(steps[at], now) or EH.same_edit(steps[at], {k: (saved or {}).get(k) for k in now})):
+            self._undo, self._redo = steps[:at], steps[:at:-1]
+            self._committed = EH.Step(now, steps[at].what, steps[at].when)
+        else:                                   # changed outside Develop, such as by a paste in the Library
+            self._undo = steps[:at + 1]
+            self._committed = EH.Step(now, "Photo opened" if not saved else
+                                      "Changed in the Library" if steps else "Edit so far")
+        self._history_unsaved = False
+        self._undo_buttons()
+
+    def _save_history(self):
+        if not self._history_unsaved or not self._settings_path:
+            return
+        try:
+            EH.write(self._settings_path, self._versions, self._steps(), len(self._undo))
+            self._history_unsaved = False
+        except OSError as e:
+            self.remember_lbl.setText(f"Couldn't remember the steps for {Path(self._settings_path).name}: {e}")
+            core.alog(f"Develop: couldn't remember the steps: {e}", "warning")
+
+    def _fill_history(self):
+        if self.tool != "history" or not hasattr(self, "history_list"):
+            return
+        steps, at = self._steps(), len(self._undo)
+        w = self.history_list
+        w.clear()
+        for i in range(len(steps) - 1, -1, -1):
+            it = QtWidgets.QListWidgetItem(steps[i].what)
+            it.setData(Qt.UserRole, i)
+            it.setToolTip(f"{steps[i].what}\n{steps[i].when}" + ("\nUndone" if i > at else ""))
+            if i > at:
+                it.setForeground(QtGui.QColor(COLORS["faint"]))
+            w.addItem(it)
+        if steps:
+            w.setCurrentRow(len(steps) - 1 - at)
+            w.scrollToItem(w.currentItem())
+        self.clear_steps_btn.setEnabled(len(steps) > 1)
+        w, row = self.version_list, self.version_list.currentRow()
+        w.clear()
+        for v in self._versions:
+            it = QtWidgets.QListWidgetItem(v["name"])
+            it.setToolTip(f"{v['name']}\n{DS.describe(v['settings'])}\nSaved {v['when']}")
+            w.addItem(it)
+        w.setCurrentRow(min(max(row, 0), len(self._versions) - 1))
+        for x in (w, *self.version_btns):
+            x.setVisible(bool(self._versions))
+        if self._versions:                      # as tall as the versions, up to six
+            w.setFixedHeight(min(len(self._versions), 6) * w.sizeHintForRow(0) + 10)
+        self._version_buttons()
+
+    def _version_buttons(self, *_):
+        for b in self.version_btns:
+            b.setEnabled(0 <= self.version_list.currentRow() < len(self._versions))
+
+    def _ready_for_history(self):
+        if self.src is None or self.loading or self.provisional:
+            self.status.emit("Open a photo first." if self.src is None and not self.loading else
+                             "The photo is still opening.")
+            return False
+        self._look_hovered("")
+        self._commit_edit()
+        return True
+
+    def go_to_step(self, i):
+        steps = self._steps()
+        if i == len(self._undo) or not self._ready_for_history():
+            return
+        if len(self._steps()) != len(steps):    # a change just made became a step: the list was out of date
+            return
+        self._undo, self._redo = steps[:i], steps[:i:-1]
+        self._show_step(steps[i])
+
+    def clear_steps(self):
+        if not self._ready_for_history() or len(self._steps()) < 2:
+            return
+        if QtWidgets.QMessageBox.question(self, "Clear steps", "Forget the steps of this photo? You can't undo past "
+                                          "this point. Its edit and saved versions stay.") != QtWidgets.QMessageBox.Yes:
+            return
+        self._undo, self._redo = [], []
+        self._committed = EH.Step(self._committed, "Edit so far")
+        self._history_changed()
+
+    def _history_changed(self):
+        self._history_unsaved = True
+        self._undo_buttons()
+        self._save_history()
+
+    def _picked_version(self):
+        i = self.version_list.currentRow()
+        return self._versions[i] if 0 <= i < len(self._versions) else None
+
+    def save_version(self):
+        if not self._ready_for_history():
+            return
+        path = self._settings_path
+        name, ok = QtWidgets.QInputDialog.getText(self, "Save version", "Name for this version:",
+                                                  text=EH.free_name(self._versions))
+        if not ok or path != self._settings_path:
+            return
+        name = EH.free_name(self._versions, name)
+        self._versions.append({"name": name, "when": EH.now(), "settings": self._snapshot()})
+        self._history_changed()
+        self.version_list.setCurrentRow(len(self._versions) - 1)
+        self.status.emit(f"Saved as '{name}'. Change the photo as you like: the version stays.")
+
+    def use_version(self):
+        v = self._picked_version()
+        if v is None or not self._ready_for_history():
+            return
+        if EH.same_edit(v["settings"], self._committed):
+            self.status.emit(f"The photo has the edit of '{v['name']}' already.")
+            return
+        step = EH.Step(v["settings"], f"Version: {v['name']}")
+        self._new_step(step)
+        self._show_step(step)
+        self.status.emit(f"Now showing '{v['name']}'. Ctrl+Z goes back.")
+
+    def update_version(self):
+        v = self._picked_version()
+        if v is None or not self._ready_for_history():
+            return
+        if QtWidgets.QMessageBox.question(self, "Update version", f"Replace '{v['name']}' with the photo's edit as it is "
+                                          "now?") != QtWidgets.QMessageBox.Yes:
+            return
+        v.update(settings=self._snapshot(), when=EH.now())
+        self._history_changed()
+
+    def rename_version(self):
+        v = self._picked_version()
+        if v is None:
+            return
+        name, ok = QtWidgets.QInputDialog.getText(self, "Rename version", "Name for this version:", text=v["name"])
+        if ok and name.strip() and v in self._versions:
+            v["name"] = EH.free_name([x for x in self._versions if x is not v], name)
+            self._history_changed()
+
+    def delete_version(self):
+        v = self._picked_version()
+        if v is None or QtWidgets.QMessageBox.question(
+                self, "Delete version", f"Delete the version '{v['name']}'? The photo's edit stays as it is now."
+                ) != QtWidgets.QMessageBox.Yes:
+            return
+        self._versions = [x for x in self._versions if x is not v]
+        self._history_changed()
 
     def undo(self):
         self._commit_edit()
@@ -1945,9 +2152,15 @@ class DevelopTab(QtWidgets.QWidget):
             return
         self._look_hovered("")
         give.append(self._committed)
+        self._show_step(take.pop())
+
+    def _show_step(self, step):
+        """Give the photo the edit of one of its steps."""
         before, was, adj = self._raw_settings(), self.params, self.selected_adj
-        self._apply_snapshot(take.pop(), self._cur_path(), reprep=False)
-        self._committed = self._snapshot()
+        self._apply_snapshot(step, self._cur_path(), reprep=False)
+        self._committed = EH.Step(self._snapshot(), step.what, step.when)
+        self._history_unsaved = True
+        self.autosave_timer.start()
         self.selected_adj = adj
         self._fill_adj_list()
         if self._cur_adj() is None and self.canvas.tool in (self.mask_tool, self.brush_tool):
@@ -1974,6 +2187,7 @@ class DevelopTab(QtWidgets.QWidget):
     def _autosave(self):
         if self._suspend_autosave or not self._settings_path or self.provisional or self.src is None:
             return
+        self._save_history()
         snap = self._snapshot()
         if self._baseline is not None and DS.same(snap, self._baseline):
             return
@@ -2009,6 +2223,7 @@ class DevelopTab(QtWidgets.QWidget):
     def flush_settings(self):
         """Save the current photo's edit now (before switching photos, saving, closing)."""
         self.autosave_timer.stop()
+        self._commit_edit()
         self._autosave()
 
     def busy_tasks(self):
@@ -2044,7 +2259,7 @@ class DevelopTab(QtWidgets.QWidget):
         if not self._clip_settings or self.src is None:
             self.status.emit("Copy settings from a photo first.")
             return
-        self._take_settings(self._clip_settings)
+        self._take_settings(self._clip_settings, what=f"Pasted from {self._clip_name}")
         core.alog(f"Develop: pasted settings onto {self.src_info.get('path')}")
         self.autosave_timer.start()
 
@@ -2057,13 +2272,13 @@ class DevelopTab(QtWidgets.QWidget):
         if d.exec() != QtWidgets.QDialog.Accepted or self.src is None:
             return
         new, left = EC.merge(self._snapshot(), self._clip_settings, d.parts())
-        self._take_settings(new)
+        self._take_settings(new, what=f"Pasted part of {self._clip_name}")
         self.autosave_timer.start()
         core.alog(f"Develop: pasted {', '.join(d.parts())} onto {self.src_info.get('path')}")
         self.status.emit("Pasted." if not left else "Pasted, except the " + " and ".join(left) +
                          ": they are placed for a photo of another size.")
 
-    def _take_settings(self, settings, path=None):
+    def _take_settings(self, settings, path=None, what=""):
         """Give the open photo another edit, as one step that can be undone."""
         self._commit_edit()
         before = self._raw_settings()
@@ -2075,7 +2290,7 @@ class DevelopTab(QtWidgets.QWidget):
             self.canvas.set_tool(None)
         if self.crop_mode:
             self._crop_edit = list(self.params.get("crop") or [0, 0, 1, 1])
-        self._commit_edit()
+        self._commit_edit(what)
         p = self.src_info.get("path")
         if p and H.is_raw(Path(p)) and before != self._raw_settings():
             self.load(p, keep_view=True)           # RAW white balance / engine changed: develop again
@@ -2099,7 +2314,7 @@ class DevelopTab(QtWidgets.QWidget):
                 from . import edit_copy as EC
                 s = EC.fresh(p, LB.tags().get(p))
             if not DS.same({k: s.get(k) for k in self._snapshot()}, self._snapshot()):
-                self._take_settings(s, p)
+                self._take_settings(s, p, "Changed in the Library")
             self.autosave_timer.stop()             # it is saved already
             self._baseline = self._snapshot()
             self.remember_lbl.setText(f"{Path(p).name} was given another edit in the Library.")
@@ -2510,6 +2725,8 @@ class DevelopTab(QtWidgets.QWidget):
             cleaned = self._cleaned_video(path)
             if cleaned is not None:              # develop the hot-pixel-cleaned copy, not the original
                 swapped, path = path, cleaned
+        if not keep_view:
+            self._commit_edit()                       # the last change to the photo being left is a step too
         self.loading = True
         self._loading_name = path.name
         self.status.emit(f"Loading {path.name}..." +
@@ -2694,9 +2911,7 @@ class DevelopTab(QtWidgets.QWidget):
             self._baseline = self._snapshot() if not rs else {k: rs.get(k) for k in self._snapshot()}
             self.remember_lbl.setText(f"Opened with your saved settings ({DS.describe(rs)})." if rs else
                                       "Changes to this photo are remembered.")
-            self._undo, self._redo = [], []                          # undo is for the photo on screen
-            self._committed = self._snapshot()
-            self._undo_buttons()
+            self._open_history(rs)
         self._suspend_autosave = False
         if self._late_settings:
             late, self._late_settings = self._late_settings, {}
@@ -4726,7 +4941,8 @@ class DevelopTab(QtWidgets.QWidget):
         else:
             act = {Qt.Key_L: lambda: self.show_tool("look"), Qt.Key_E: lambda: self.show_tool("adjust"),
                    Qt.Key_C: lambda: self.show_tool("crop"), Qt.Key_S: lambda: self.show_tool("retouch"),
-                   Qt.Key_M: lambda: self.show_tool("masks"), Qt.Key_Y: self.split_chk.toggle,
+                   Qt.Key_M: lambda: self.show_tool("masks"), Qt.Key_H: lambda: self.show_tool("history"),
+                   Qt.Key_Y: self.split_chk.toggle,
                    Qt.Key_J: self.clip_chk.toggle, Qt.Key_W: self.toggle_pick, Qt.Key_F: self.canvas.fit,
                    Qt.Key_1: lambda: self.canvas.set_zoom(1.0), Qt.Key_Left: lambda: self.film.step(-1),
                    Qt.Key_Right: lambda: self.film.step(1), Qt.Key_F11: self.view_large}.get(k)
