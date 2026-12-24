@@ -232,6 +232,158 @@ def _():
     assert len(KW.of_photo([g])) == 62 and LB.read_sidecar(g)[0] == 5
 
 
+@check("keywords from other programs: inside JPEG, PNG and TIFF, and in DSC_0001.xmp; taking one away leaves those files alone")
+def _():
+    import struct
+    import xml.etree.ElementTree as ET
+    import ir_export as E
+    import ir_xmp as X
+    from unveil import keywords as KW
+    from unveil import library as LB
+    d = TMP / "kwother"
+    d.mkdir()
+    base = cv2.imencode(".jpg", scene(300, 200, 3))[1].tobytes()
+
+    def iptc(*words, enc="utf-8"):
+        d_ = b"".join(struct.pack(">BBBH", 0x1C, 2, 25, len(w.encode(enc))) + w.encode(enc) for w in words)
+        d_ = b"Photoshop 3.0\0" + b"8BIM\x04\x25\0\0\0\0\0\x03abc\0" + b"8BIM\x04\x04\0\0" + struct.pack(">I", len(d_)) + d_
+        return b"\xff\xed" + struct.pack(">H", len(d_) + 2) + d_
+    f = d / "a.jpg"
+    f.write_bytes(base[:2] + iptc("Zo\u00eb", "sea") + base[2:])
+    assert KW.inside(f) == ["Zo\u00eb", "sea"]
+    f.write_bytes(base[:2] + iptc("Zo\u00eb", enc="latin-1") + base[2:])
+    assert KW.inside(f) == ["Zo\u00eb"], "read again after the file changed, also in the old alphabet"
+    win = "lake;two words\0".encode("utf-16-le")
+    E.embed(f, exif=E.exif_block([(0x9C9E, 1, len(win), win)], []))
+    assert X.read(f)["windows"] == ["lake", "two words"] and KW.inside(f) == ["Zo\u00eb"]
+    words = ["R&D <x>", "\u6d77", "forest", "a\x01b\nc"]
+    E.embed(f, xmp=X.packet(words))
+    want = ["R&D <x>", "\u6d77", "forest", "a b c"]
+    assert KW.inside(f) == want, KW.inside(f)
+    ET.fromstring(X.packet(words))
+    png, tif = d / "b.png", d / "c.tif"
+    cv2.imwrite(str(png), scene(300, 200, 4))
+    E.embed(png, xmp=X.packet(words))
+    C.save_result(tif, scene(300, 200, 5), xmp=X.packet(words))
+    assert KW.inside(png) == KW.inside(tif) == want
+    assert cv2.imread(str(png)) is not None and cv2.imread(str(tif), cv2.IMREAD_UNCHANGED) is not None
+    assert len(X.packet(["\u6d77" * 100] * 1000)) < 65000 and X.packet([]) == b""
+    # cut off or damaged anywhere: no error
+    for p in (f, png, tif):
+        whole = p.read_bytes()
+        q = d / ("cut" + p.suffix)
+        rng = np.random.default_rng(1)
+        for n in range(0, min(len(whole), 1500), 7):
+            q.write_bytes(whole[:n])
+            X.read(q)
+            bad = bytearray(whole)
+            for i in rng.integers(0, min(len(bad), 1500), 6):
+                bad[i] = rng.integers(0, 256)
+            q.write_bytes(bad)
+            X.read(q)
+        q.unlink()
+    # Adobe's sidecar: for the RAW, not for the JPEG beside it, unless it says so
+    raw, jpg, adobe = d / "DSC_1.NEF", d / "DSC_1.JPG", d / "DSC_1.xmp"
+    raw.write_bytes(b"raw")
+    jpg.write_bytes(base)
+
+    def lightroom(ext=""):
+        return ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+                '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" '
+                'xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"' + ext + '><dc:subject><rdf:Bag><rdf:li>Iceland'
+                '</rdf:li><rdf:li>Paris, France</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>')
+    adobe.write_text(lightroom())
+    assert KW.of_photo([raw]) == ["Iceland", "Paris, France"] and KW.of_photo([jpg]) == []
+    adobe.write_text(lightroom(' photoshop:SidecarForExtension="JPG"'))
+    assert KW.of_photo([raw]) == [] and KW.of_photo([jpg]) == ["Iceland", "Paris, France"]
+    adobe.write_text(lightroom(' photoshop:SidecarForExtension="NEF"'))
+    assert KW.of_photo([raw]) == ["Iceland", "Paris, France"] and KW.of_photo([jpg]) == []
+    alone = d / "alone.jpg"
+    alone.write_bytes(base)
+    (d / "alone.xmp").write_text(lightroom())
+    assert KW.of_photo([alone]) == ["Iceland", "Paris, France"]
+    # changing them: everything goes in Unveil's sidecar, the other places stay as they are
+    keep = {p: p.read_bytes() for p in (raw, jpg, adobe, f)}
+    KW.edit(raw, ["ICELAND"])
+    assert not LB.sidecar(raw).exists(), "there already: nothing to save"
+    KW.edit(raw, ["snow"], ["iceland"])
+    t = LB.sidecar(raw).read_bytes().decode()
+    ET.fromstring(t)
+    assert KW.read(t) == ["Paris, France", "snow"] == KW.of_photo([raw]), t
+    KW.edit(raw, (), ["snow", "paris, france"])
+    assert KW.of_photo([raw]) == [], "a keyword taken away came back"
+    KW.edit(raw, ["Iceland"])
+    assert KW.of_photo([raw]) == ["Iceland"]
+    KW.edit(raw, (), ["Iceland"])
+    assert KW.of_photo([raw]) == []
+    LB.write_sidecar(raw, rating=2)
+    assert KW.of_photo([raw]) == [] and LB.read_sidecar(raw)[0] == 2
+    now, failed = KW.edit_many([[f]], (), ["forest"])          # only taking away, no sidecar yet
+    assert not failed and now[str(f)] == ["R&D <x>", "\u6d77", "a b c"], now
+    adobe.write_text(lightroom().replace("Iceland", "added later"))
+    assert KW.of_photo([raw]) == ["added later"]
+    keep.pop(adobe)
+    assert all(p.read_bytes() == b for p, b in keep.items()), "a photo was changed"
+
+
+@check("keywords in saved photos: JPEG, PNG and TIFF, only when wanted; nothing changes for a photo without any")
+def _():
+    from unveil import batch as BT, export_opts as EO, keywords as KW
+    from unveil import library as LB
+    import ir_export as E
+    import ir_xmp as X
+    d = TMP / "kwexport"
+    d.mkdir()
+    src, plain = d / "p.jpg", d / "q.jpg"
+    for p in (src, plain):
+        cv2.imwrite(str(p), scene(400, 300, 6))
+    E.embed(src, xmp=X.packet(["secret", "forest"]))
+    KW.edit(src, ["snow"], ["secret"])
+    cur = {"params": C.default_params(), "steps": [], "look": "Test"}
+    exiftool = list(H._EXIFTOOL)
+    kinds = [None] + ([H._exiftool()] if H._exiftool() else [])
+    try:
+        for tool in kinds:
+            H._EXIFTOOL[:] = [tool]
+            for ext in (".jpg", ".png", ".tif"):
+                def saved(p, **o):
+                    out = d / f"out{ext}"
+                    return BT.develop_one(p, cur, out, options=EO.clean(o) if o else None)
+
+                def pixels(p):
+                    return cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
+                a = pixels(saved(plain))
+                for o in ({}, {"meta": "camera", "keywords": True}, {"meta": "copyright", "keywords": True, "author": "Me"},
+                          {"space": "srgb_icc"}):
+                    out = saved(src, **o)
+                    assert KW.inside(out) == ["forest", "snow"], (tool, ext, o, KW.inside(out))
+                    assert np.array_equal(pixels(out), a), "the picture itself changed"
+                for o in ({"keywords": False}, {"meta": "none"}, {"meta": "camera"}):
+                    out = saved(src, **o)
+                    assert KW.inside(out) == [] and b"secret" not in out.read_bytes(), (tool, ext, o)
+            H._EXIFTOOL[:] = [None]
+            C.save_result(d / "before.jpg", scene(400, 300, 7), None)
+            EO.save_photo(d / "now.jpg", scene(400, 300, 7), plain)
+            assert (d / "before.jpg").read_bytes() == (d / "now.jpg").read_bytes()
+    finally:
+        H._EXIFTOOL[:] = exiftool
+    # a RAW and its JPEG share theirs; a cleaned copy gets those of its photo
+    raw = d / "p.NEF"
+    raw.write_bytes(b"raw")
+    KW.edit(raw, ["night"])
+    assert KW.for_export(raw) == KW.for_export(src) == ["night", "forest", "snow"], KW.for_export(raw)
+    copy_ = d / "p_clean.tif"
+    C.save_result(copy_, scene(400, 300, 6), xmp=X.packet(["secret"]))
+    KW.note_cleaned([copy_], [raw, src])
+    KW.edit(copy_, ["mine"])
+    assert KW.for_export(copy_)[:3] == ["night", "forest", "snow"] and "mine" in KW.for_export(copy_)
+    # choices saved by an earlier version keep saying no more than they did
+    assert EO.clean({"meta": "camera"})["keywords"] is False and EO.clean({})["keywords"] is True
+    assert "with keywords" in EO.describe(EO.clean({"meta": "camera", "keywords": True}))
+    assert EO.describe(EO.clean({"keywords": False})) == "without keywords" and EO.plain(EO.DEFAULTS)
+    return "also with ExifTool" if len(kinds) > 1 else "ExifTool not installed: copying with it not tested"
+
+
 @check("Library search: every word must be found, in names, keywords, filter and subfolder")
 def _():
     from unveil import keywords as KW

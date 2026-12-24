@@ -50,7 +50,8 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [x] Keywords on one or many photos, and text search in the Library (M)
 - [x] Albums (M)
 - [x] Batch rename (M)
-- [ ] Keywords that other programs saved inside a JPEG or in `DSC_0001.xmp`, and keywords in exported files (S-M)
+- [x] Keywords that other programs saved inside a JPEG or in `DSC_0001.xmp`, and keywords in exported files (S-M)
+- [ ] Keywords inside CR3 and HEIC files, and star ratings that other programs saved inside a photo or in `DSC_0001.xmp` (S)
 - [x] Export: colour space, sharpening, watermark and metadata choices (M)
 - [x] Customisable shortcuts (S-M)
 
