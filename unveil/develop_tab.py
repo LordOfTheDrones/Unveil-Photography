@@ -45,7 +45,7 @@ PANEL_MIN = 300                  # the settings on the right are at least this w
 SAVE_FORMATS = {"TIFF (16-bit)": ".tif", "JPEG": ".jpg", "PNG (16-bit)": ".png",
                 "Layers for GIMP / Krita (.ora)": ".ora"}
 RETOUCH = ("spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local")   # this photo's own
-PER_PHOTO = ("wb", "temp", "tint", "exposure") + RETOUCH          # kept when a look is applied
+PER_PHOTO = ("wb", "wb_axes", "temp", "tint", "exposure") + RETOUCH          # kept when a look is applied
 LOOK_DETAIL = ("nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze",
                "tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail")
 CAMERA = ("auto_dust", "lens_on", "lens_name", "lens_dist", "lens_tca", "lens_vig", "flat", "flat_strength",
@@ -554,7 +554,8 @@ class DevelopTab(QtWidgets.QWidget):
         self.rawwb_box.activated.connect(lambda _: self._raw_wb_changed())
         self.rawwb_box.setToolTip("White balance RAW files are developed with, before anything else")
         s.row(self.rawwb_box, label="RAW files")
-        wide = "Beyond 100 the slider gets stronger quickly, for infrared filters far from daylight."
+        wide = "Beyond 100 the slider gets stronger quickly, for infrared filters far from daylight. " \
+               "With a channel swap on, it follows the colours you see."
         _tip(self._slider(s, "Temperature", "temp", -200, 200), wide)
         _tip(self._slider(s, "Tint", "tint", -200, 200), wide)
         self._slider(s, "Exposure", "exposure", -3, 3, "{:+.2f} EV", 0.0)
@@ -1064,6 +1065,7 @@ class DevelopTab(QtWidgets.QWidget):
 
     def sync_controls(self):
         """Move every control to the current parameters (after a look or reset)."""
+        C.follow_swap(self.params, self.action_steps)
         for key, row in self.sliders.items():
             try:
                 row.set_value(float(_get(self.params, key)))
@@ -1094,6 +1096,12 @@ class DevelopTab(QtWidgets.QWidget):
         self._update_range_hint()
         self._update_mix_label()
         self._mark_sections()
+
+    def _follow_swap(self):
+        """Temperature and Tint show the colours as seen after the swap that is on now."""
+        if C.follow_swap(self.params, self.action_steps):
+            for key in ("temp", "tint"):
+                self.sliders[key].set_value(float(self.params[key]))
 
     def _show_changed_range(self):
         used = [n for n in C.RANGES if any(self.params["ranges"][n].values())]
@@ -1215,7 +1223,7 @@ class DevelopTab(QtWidgets.QWidget):
                 or not self.looks.isVisible():
             return
         base = C.default_params()
-        base.update({k: copy.deepcopy(self.params[k]) for k in ("wb", "temp", "tint", "exposure", "gamut", "tone_curve",
+        base.update({k: copy.deepcopy(self.params[k]) for k in ("wb", "wb_axes", "temp", "tint", "exposure", "gamut", "tone_curve",
                                                                 "tm_contrast", "tm_white_ev", "tm_preserve")})
         key = json.dumps([self.src_ver, base, self.dt_ev, [k["name"] for k in self.looks.looks]], default=str)
         if key == self._looks_key:
@@ -3616,6 +3624,8 @@ class DevelopTab(QtWidgets.QWidget):
         follows when it stops."""
         if self.src is None:
             return
+        if full:
+            self._follow_swap()
         z, ox, oy, cw, ch = self.canvas.view()
         _, params, steps = self._trying or (None, self.params, self.action_steps)
         with self.req_lock:

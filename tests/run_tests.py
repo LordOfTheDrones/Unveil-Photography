@@ -3348,6 +3348,83 @@ def _():
     assert abs((C.wb_stops(100.1) - C.wb_stops(99.9)) / 0.2 - 0.006) < 1e-4, "no jump at 100"
 
 
+@check("white balance: Temperature / Tint follow the colours after a swap; the photo doesn't change")
+def _():
+    rng = np.random.default_rng(3)
+    swaps = {(2, 1, 0): C.SWAP_RB, (1, 0, 2): [[0, 100, 0], [100, 0, 0], [0, 0, 100]],
+             (0, 2, 1): [[100, 0, 0], [0, 0, 100], [0, 100, 0]], (1, 2, 0): [[0, 100, 0], [0, 0, 100], [100, 0, 0]],
+             (2, 0, 1): [[0, 0, 100], [100, 0, 0], [0, 100, 0]]}
+    for v in (-200, -150, -100, -40, 0, 7, 100, 101, 200):
+        assert abs(C.wb_slider(C.wb_stops(v)) - v) < 1e-6, v
+    # an edit from before has no axes: exactly the same white balance
+    old = {"wb": [0.7, 1, 1.4], "temp": 60, "tint": -30, "mixer": C.SWAP_RB}
+    assert np.allclose(C.wb_gains(C.merge_params(old)), np.array(old["wb"]) * 2 ** (0.6 * np.array([.6, .3, -.6])))
+    for want, m in swaps.items():
+        p = C.merge_params({"mixer": m})
+        assert C.seen_channels(p) == list(want) and C.seen_channels({}, [{"op": "mixer", "rows": m}]) == list(want)
+        for _i in range(20):
+            p = C.merge_params({"wb": rng.uniform(0.4, 2.5, 3).tolist(), "temp": float(rng.uniform(-200, 200)),
+                                "tint": float(rng.uniform(-200, 200)), "mixer": m})
+            g, first = C.wb_gains(p), (p["temp"], p["tint"])
+            assert C.follow_swap(p) and np.allclose(C.wb_gains(p), g), "the swap changed the white balance"
+            assert not C.follow_swap(p), "only once"
+            assert max(abs(p["temp"]), abs(p["tint"])) <= 200
+            if want == (2, 1, 0):
+                assert np.allclose((p["temp"], p["tint"]), (-first[0], first[1]))
+            p["mixer"] = C.default_params()["mixer"]
+            assert C.follow_swap(p) and np.allclose(C.wb_gains(p), g), "nor did taking it off"
+        # warmer is warmer and magenta is magenta in the photo you see
+        grey = np.full((4, 4, 3), 0.4, np.float32)
+        for key, up, down in (("temp", 0, 2), ("tint", 0, 1)):
+            p = C.merge_params({"mixer": m})
+            C.follow_swap(p)
+            p[key] = 60
+            out = C.run_steps(grey.copy(), C.build_steps(p), {})[0, 0]
+            assert out[up] > out[down] + 0.02, (want, key, out)
+    assert C.seen_channels({"mono": True}) is None
+    assert C.seen_channels({"mixer": [[40, 40, 20]] * 3}) == [0, 1, 2]
+    assert C.seen_channels({"mixer": C.SWAP_RB, "swap_amount": 40}) == [0, 1, 2]
+    aero = next(p for p in C.BUILTIN_PRESETS if p["name"].startswith("Aerochrome by white balance"))
+    p, steps, _n = C.lift_to_params(aero["steps"], None)
+    assert C.seen_channels(p, steps) == [2, 1, 0], "a look that swaps in its own step"
+
+
+@check("Develop: a swap turns the Temperature reading over, not the photo; undo brings it back")
+def _():
+    from PySide6 import QtWidgets
+    from unveil import develop_store as DS
+    from unveil import develop_tab as DV
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    f = TMP / "swap_axes.tif"
+    cv2.imwrite(str(f), scene(300, 200)[..., ::-1])
+    dv = DV.DevelopTab(Main())
+    try:
+        dv.load(f)
+        t0 = time.time()
+        while (dv.loading or dv.src is None) and time.time() - t0 < 20:
+            app.processEvents()
+            time.sleep(0.01)
+        dv._slider_moved("temp", 50, False)
+        dv._commit_edit()
+        g = C.wb_gains(dv.params)
+        dv.set_mixer(C.SWAP_RB, "Red <> Blue")
+        dv._commit_edit()
+        assert abs(dv.params["temp"] + 50) < 1e-6 and np.allclose(C.wb_gains(dv.params), g)
+        assert abs(dv.sliders["temp"].value() + 50) < 1e-6, dv.sliders["temp"].value()
+        dv.undo()
+        assert dv.params["temp"] == 50 and dv.params["wb_axes"] == [0, 1, 2]
+        # the same with a look that swaps in a step of its own
+        dv.apply_preset(next(p["name"] for p in C.BUILTIN_PRESETS if p["name"].startswith("Aerochrome by white")))
+        assert dv.params["wb_axes"] == [2, 1, 0] and np.allclose(C.wb_gains(dv.params), g)
+    finally:
+        DS.forget(f)
+        dv.close()
+
+
 def _drag(w, x0, xs, y=None):
     """Press at x0, move over xs and let go, with real mouse events."""
     from PySide6 import QtCore, QtTest, QtWidgets

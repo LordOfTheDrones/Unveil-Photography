@@ -742,6 +742,8 @@ def op_auto_levels(img, stats):
 def default_params():
     return {
         "wb": [1.0, 1.0, 1.0], "temp": 0, "tint": 0, "exposure": 0.0,
+        # which camera channel Temperature / Tint treat as red, green and blue (see follow_swap)
+        "wb_axes": [0, 1, 2],
         "mixer": [[100, 0, 0], [0, 100, 0], [0, 0, 100]], "const": [0, 0, 0],
         "swap_amount": 100, "mono": False, "gray": [40, 40, 20],
         "auto_levels": False, "auto_color": False, "black": 0, "white": 255, "gamma": 1.0,
@@ -795,8 +797,65 @@ def wb_gains(p):
     """White-balance gains: picked neutral x temperature/tint sliders."""
     g = np.array(p.get("wb", [1, 1, 1]), np.float64)
     t, ti = wb_stops(p.get("temp", 0)), wb_stops(p.get("tint", 0))
-    g = g * np.array([2 ** t, 2 ** -ti, 2 ** -t])
+    g[list(p.get("wb_axes") or (0, 1, 2))] *= np.array([2 ** t, 2 ** -ti, 2 ** -t])
     return g
+
+
+def wb_slider(stops):
+    """The Temperature / Tint value that gives this many stops (the reverse of wb_stops)."""
+    s = min(abs(float(stops)) / 0.6, 5.0)
+    a = s if s <= 1 else 1 + (math.sqrt(1 + 12 * (s - 1)) - 1) / 6           # s = a + 3 (a - 1)^2
+    return math.copysign(100 * a, float(stops))
+
+
+def seen_channels(params, steps=()):
+    """The camera channel that ends up as red, green and blue in the photo you see:
+    [0, 1, 2] without a swap, [2, 1, 0] after red <-> blue. A mix with no clear channel
+    for each colour counts as no swap; None in black and white (no colours to follow)."""
+    def matrix(rows, amount):
+        a = float(amount) / 100
+        return np.eye(3) * (1 - a) + np.array(rows, np.float64) / 100 * a
+
+    p = params or {}
+    if p.get("mono"):
+        return None
+    m, late = np.eye(3), np.eye(3)
+    for s in steps or ():
+        if s.get("op") == "mixer" and _plain(s) and s.get("rows"):
+            if s.get("mono"):
+                return None
+            one = matrix(s["rows"], s.get("amount", 100))
+            if s.get("stage") == "after_color":
+                late = one @ late
+            else:
+                m = one @ m
+    if p.get("mixer"):
+        m = matrix(p["mixer"], p.get("swap_amount", 100)) @ m
+    m = late @ m
+    top = [int(np.argmax(r)) for r in m]
+    if sorted(top) != [0, 1, 2] or any(m[i, c] <= 0.45 for i, c in enumerate(top)):
+        return [0, 1, 2]
+    return top
+
+
+def follow_swap(params, steps=()):
+    """Make Temperature and Tint work on the colours you see after a channel swap: the
+    slider values are rewritten for the swap that is on now, without changing the photo
+    (what the sliders can't express goes into the picked white balance "wb"). Changes
+    params; returns True if it did."""
+    new = seen_channels(params, steps)
+    old = list(params.get("wb_axes") or (0, 1, 2))
+    if new is None or new == old:
+        return False
+    want = wb_gains(params)
+    params["wb_axes"] = new
+    if params.get("temp") or params.get("tint"):
+        wb = np.array(params.get("wb", [1, 1, 1]), np.float64)
+        r, g, b = np.log2(want / wb)[new]
+        params["temp"] = wb_slider((r - b) / 2)
+        params["tint"] = wb_slider((r + b) / 2 - g)
+        params["wb"] = (wb * want / wb_gains(params)).tolist()
+    return True
 
 
 def build_steps(params, action_steps=(), headroom=1.0):
