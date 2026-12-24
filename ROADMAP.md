@@ -11,35 +11,37 @@ Stages go in order, one pull request per item. "Beyond" marks items Lightcraft I
 
 ## Stage 1: Finish infrared colour
 
-- [ ] Temperature and Tint follow the colours you see after a channel swap. Saved edits keep their look. (S-M)
-- [ ] Save your own RAW white balance per camera and filter, from a grey card or foliage, and use it when a photo is tagged. Today the filter values come from a Nikon D90 only. (M)
-- [ ] Clean and Combine keep strong colours the way Develop does. (M)
+- [x] Temperature and Tint follow the colours you see after a channel swap. Saved edits keep their look. (S-M)
+- [x] Save your own RAW white balance per camera and filter, from a grey card or foliage, and use it when a photo is tagged. Today the filter values come from a Nikon D90 only. (M)
+- [x] Clean and Combine keep strong colours the way Develop does. (M)
 
 Needs: RAW files per camera and filter, ideally with a grey card shot.
 
 ## Stage 2: See infrared colour while browsing
 
-- [ ] Thumbnails in the Library, Review and filmstrip show your edit, or a quick look for the filter tag, instead of the camera's red JPEG. (M, beyond)
-- [ ] Compare two or more photos side by side with linked zoom, and a full-screen view. (M)
+- [x] Thumbnails in the Library, Review and filmstrip show your edit, or a quick look for the filter tag, instead of the camera's red JPEG. (M, beyond)
+- [x] Compare two or more photos side by side with linked zoom, and a full-screen view. (M)
 
 Needs: a folder of mixed infrared RAWs, some edited.
 
 ## Stage 3: Hotspots
 
 - [ ] Pick the flat field automatically from camera, lens, aperture and filter tag. (S)
-- [ ] Manual hotspot correction for photos without calibration shots: size, brightness and colour. (M, beyond)
+- [x] Manual hotspot correction for photos without calibration shots: size, brightness and colour, with a button that measures the colour from the photo. (M, beyond)
+- [ ] Hotspot checker: tell from test shots at several apertures how strong a lens and filter's hotspot is, and from which aperture. (M, beyond)
+- [ ] Infrared light leaks in the camera or lens: find and reduce them. (M, beyond)
 
-Needs: RAWs with a visible hotspot, ideally the same lens at several apertures, and a flat-field set for one of them.
+Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 and f/22 with one lens, zoom setting and filter; for light leaks, a photo that shows one and a lens-cap shot at the same exposure.
 
 ## Stage 4: Missing editing controls
 
-- [ ] Point curve and per-channel curves (M)
-- [ ] Colour grading wheels, and picking a single colour to adjust (M)
-- [ ] Vignette, defringe, and grain and halation as sliders (S-M)
-- [ ] Amount slider for looks (S)
-- [ ] Aerochrome: skin protection and separate foliage control (M)
-- [ ] Black and white straight from the sensor data, for more detail in monochrome infrared (L)
-- [ ] Paint over an area to fill it from its surroundings, without AI (M-L)
+- [x] Point curve and per-channel curves (M)
+- [x] Colour grading wheels, and picking a single colour to adjust (M)
+- [x] Vignette, defringe, and grain and halation as sliders (S-M)
+- [x] Amount slider for looks (S)
+- [x] Aerochrome: skin protection and separate foliage control (M)
+- [x] Black and white straight from the sensor data, for more detail in monochrome infrared (L)
+- [x] Paint over an area to fill it from its surroundings, without AI (M-L)
 
 ## Stage 5: Workflow
 

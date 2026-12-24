@@ -696,3 +696,40 @@ class BrushTool:
                 p.drawEllipse(QtCore.QPointF(X, Y), r * z * k_, r * z * k_)
                 p.setPen(_pen("#4da3ff" if erase else "#ffffff", 1.4, style))
                 p.drawEllipse(QtCore.QPointF(X, Y), r * z * k_, r * z * k_)
+
+
+class FillTool(BrushTool):
+    """Paint over something to remove it: the area is filled from its surroundings when the
+    button is let go. Right-click takes a filled area back; [ and ] change the brush size."""
+
+    def __init__(self, tab, owner):
+        super().__init__(owner)    # the brush's size and what to do with a stroke
+        self.tab = tab             # DevelopTab: fill_view(), delete_spot(), undo(), redo()
+        self.busy = None           # a stroke being filled in: stays on screen until then
+
+    def press(self, ix, iy, e):
+        if e.button() == Qt.RightButton:
+            hit = [i for i, x, y, r in self.tab.fill_view() if math.hypot(ix - x, iy - y) <= max(r, 8 / self.tab.canvas.zoom)]
+            if hit:
+                self.tab.delete_spot(hit[-1])
+            return True
+        return super().press(ix, iy, e)
+
+    def release(self, ix, iy, e):
+        if self.pts is not None:
+            self.busy = list(self.pts)
+        super().release(ix, iy, e)
+
+    def key(self, e):
+        return False if e.key() == Qt.Key_X else super().key(e)
+
+    def paint(self, p, canvas):
+        for _i, x, y, r in self.tab.fill_view():
+            X, Y = canvas.to_screen(x, y)
+            _ring(p, X, Y, max(4.0, min(r * canvas.zoom, 9.0)), "#ffffff", 1.2)
+        if self.pts is None and self.busy:
+            self.pts = self.busy
+            super().paint(p, canvas)
+            self.pts = None
+        else:
+            super().paint(p, canvas)

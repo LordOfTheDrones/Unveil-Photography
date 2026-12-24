@@ -3709,6 +3709,299 @@ def _():
         LB.tags().set([b], "")
 
 
+def _fake_raw(flip=0, w=1240, h=840):
+    """A stand-in for ir_hotpixel_fix.RawFrame: a smooth coloured scene on a GRBG sensor."""
+    class Raw:
+        color_desc, white_level = b"RGBG", 16383
+        black_level_per_channel = [512, 510, 514, 511]
+        camera_whitebalance = np.array([2.0, 1.0, 1.5, 1.0])
+        daylight_whitebalance = np.array([2.0, 1.0, 1.5, 1.0])
+        rgb_xyz_matrix = np.array([[0.9, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.1, 0.2, 0.6], [0, 0, 0]])
+
+        def __init__(self):
+            y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+            x, y = x / w, y / h
+            img = np.dstack([0.1 + 0.3 * x, 0.15 + 0.25 * y, 0.3 - 0.2 * x * y])
+            # (a soft edge: auto levels would take its limits from the pixels along a hard one)
+            soft = 1 / (1 + np.exp(-40 * (x - 0.6))) / (1 + np.exp(40 * (y - 0.4)))
+            img += soft[..., None] * (np.array([0.08, 0.2, 0.3], np.float32) - img)
+            cols = np.tile(np.array([[1, 0], [2, 3]]), (h // 2, w // 2))
+            v = np.take_along_axis(img, np.array([0, 1, 2, 1])[cols][..., None], 2)[..., 0]
+            self.raw_image_visible = (v * 12000 + np.array(self.black_level_per_channel)[cols]).astype(np.uint16)
+            self.raw_colors_visible = cols
+            self.sizes = type("S", (), {"flip": flip})
+    raw = Raw()
+
+    class Frame:
+        bayer, key = True, "fake"
+        mosaic, black, white = raw.raw_image_visible, 512.0, 16383.0
+
+        def __init__(self, _path=None):
+            self.raw = raw
+
+        def close(self):
+            pass
+    return Frame
+
+
+@check("infrared thumbnails: same colours as the full photo, with crop, tilt and looks")
+def _():
+    import ir_hotpixel_fix as H
+    from unveil import batch as BT
+    from unveil import ir_thumbs as IT
+    assert all(n in IT._PRESETS for n in IT.QUICK_LOOKS.values())
+    f = TMP / "small.NEF"
+    f.write_bytes(b"x")
+    swap = IT._PRESETS[IT.SWAP]["params"]
+    real, clean = H.RawFrame, C.clean_raw_frame
+    C.clean_raw_frame = lambda *a: 0
+    worst = 0.0
+    try:
+        for flip in (0, 3, 5, 6):
+            H.RawFrame = _fake_raw(flip)
+            full, _i = C.load_photo(f, headroom=C.RAW_HEADROOM, denoise=False)
+            small, w, h = IT.small_raw(f, "as-shot", 200)
+            assert (w, h) == (full.shape[1], full.shape[0]), (flip, w, h, full.shape)
+            assert 200 <= max(small.shape[:2]) < 420 and (small.shape[1] > small.shape[0]) == (w > h)
+            for p in ({}, swap, dict(swap, crop=[0.1, 0.1, 0.6, 0.7], angle=4, exposure=0.5, persp_v=8),
+                      {"spots_ref": [w, h], "saturation": 30, "gamut": "soft"}):
+                s = {"params": p, "raw_wb": "As shot (camera)"}
+                a = IT.draw(f, s, 200).astype(np.float32)
+                b = BT.render(full if p.get("gamut") != "soft" else
+                              C.load_photo(f, headroom=C.RAW_HEADROOM, denoise=False, soft_gamut=True)[0],
+                              C.merge_params(p), [], f, C.RAW_HEADROOM)
+                assert abs(a.shape[1] / a.shape[0] - b.shape[1] / b.shape[0]) < 0.02, (flip, p, a.shape, b.shape)
+                b = cv2.resize(np.clip(b, 0, 1).astype(np.float32), a.shape[1::-1], interpolation=cv2.INTER_AREA) * 255
+                worst = max(worst, float(np.abs(a - b).mean()))
+                assert np.abs(a - b).mean() < 1.0, (flip, p, np.abs(a - b).mean())
+        # an ordinary photo: the same, and never enlarged
+        j = TMP / "small.jpg"
+        cv2.imwrite(str(j), scene(640, 420))
+        got = IT.draw(j, {"params": {"exposure": 1.0}}, 200)
+        assert max(got.shape[:2]) == 200 and got.mean() > IT.draw(j, {"params": {}}, 200).mean() + 5
+    finally:
+        H.RawFrame, C.clean_raw_frame = real, clean
+    return f"largest mean difference {worst:.2f} of 255"
+
+
+@check("infrared thumbnails: an edit, else the filter's quick look, else the camera's picture")
+def _():
+    from unveil import core
+    from unveil import develop_store as DS
+    from unveil import ir_thumbs as IT
+    from unveil import library as LB
+    raw, jpg = TMP / "rec.NEF", TMP / "rec.JPG"
+    for x in (raw, jpg):
+        x.write_bytes(b"x")
+    try:
+        assert IT.recipe(raw) is None
+        LB.tags().set([raw, jpg], "720")
+        src, s = IT.recipe(raw)
+        assert src == str(raw) and s["raw_wb"] == "Hoya R72 infrared" and s["params"]["mixer"] == C.SWAP_RB
+        assert IT.recipe(jpg) is None, "a tagged JPEG may be a finished picture"
+        for t in ("full", "vis", "none", "ha"):
+            LB.tags().set([raw], t)
+            assert IT.recipe(raw) is None, t
+        LB.tags().set([raw], "720")
+        one = IT._cache_file(IT.recipe(raw), TMP)
+        DS.put(jpg, {"params": {"exposure": 1.0}})
+        assert IT.recipe(raw)[1]["raw_wb"] and IT.recipe(raw, [jpg])[0] == str(jpg), "an edit on the twin counts"
+        DS.put(raw, {"params": {"exposure": 0.5}, "raw_wb": "As shot (camera)"})
+        two = IT._cache_file(IT.recipe(raw, [jpg]), TMP)
+        assert IT.recipe(raw, [jpg])[0] == str(raw) and one != two
+        DS.put(raw, {"params": {"exposure": 0.6}, "raw_wb": "As shot (camera)"})
+        assert IT._cache_file(IT.recipe(raw), TMP) != two
+        core.save_state({"infrared_thumbs": False})
+        assert IT.recipe(raw) is None
+    finally:
+        core.save_state({"infrared_thumbs": True})
+        LB.tags().set([raw, jpg], "")
+        DS.forget(raw)
+        DS.forget(jpg)
+
+
+@check("thumbnail loader: camera's picture first, then infrared; edits and tags replace it")
+def _():
+    import threading
+    from PySide6 import QtWidgets
+    from unveil import ir_thumbs as IT
+    from unveil import review_util as RU
+    from unveil import widgets as UW
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    state = {"look": 1, "fail": False}
+    hold = threading.Event()
+    hold.set()
+    started = threading.Event()
+    flat = lambda v: np.full((20, 30, 3), v, np.uint8)
+    made = {}
+
+    def draw(got, _dir):
+        started.set()
+        hold.wait(10)
+        if state["fail"]:
+            raise ValueError("broken")
+        made[got[1]] = flat(100 + got[1])
+        return made[got[1]]
+    old = IT.recipe, IT.cached, IT.thumbnail, RU.thumbnail
+    IT.recipe = lambda p, others=(): (p, state["look"]) if state["look"] else None
+    IT.cached = lambda got, _dir: made.get(got[1])
+    IT.thumbnail, RU.thumbnail = draw, lambda p, _dir: flat(10)
+    cache = UW.ThumbCache(3)
+    ld = UW.ThumbLoader(cache, 2)
+    seen = []
+
+    def ready(p, img):
+        seen.append(img.pixelColor(5, 5).red())
+        cache.put(p, img)
+    ld.ready.connect(ready)
+    ld.again.connect(lambda: ld.want("a"))
+
+    def settle():
+        t0 = time.time()
+        while time.time() - t0 < 10:
+            app.processEvents()
+            if not ld.pending and not cache.stale:
+                return
+            time.sleep(0.005)
+        raise AssertionError((ld.pending, cache.stale, seen))
+    try:
+        ld.want("a")
+        ld.want("a")
+        settle()
+        assert seen == [10, 101], seen
+        ld.want("a")
+        assert not ld.pending, "nothing to do"
+        state["look"] = 2                                       # edited: straight to the new picture
+        UW.photo_hub().looksChanged.emit(["a"])
+        settle()
+        assert seen[2:] == [102], seen
+        UW.photo_hub().looksChanged.emit(["other"])
+        assert not ld.pending and not cache.stale
+        # edited again while the picture is being made: the last edit wins
+        hold.clear()
+        started.clear()
+        state["look"] = 3
+        UW.photo_hub().looksChanged.emit(["a"])
+        assert started.wait(5)
+        state["look"] = 4
+        UW.photo_hub().looksChanged.emit(None)
+        hold.set()
+        settle()
+        assert seen[-1] == 104 and 103 not in seen, seen
+        state["look"] = 0                                       # no edit or tag any more
+        UW.photo_hub().looksChanged.emit(["a"])
+        settle()
+        assert seen[-1] == 10
+        state.update(look=5, fail=True)
+        UW.photo_hub().looksChanged.emit(["a"])
+        settle()
+        assert seen[-1] == 10, "the camera's picture if the infrared one can't be made"
+    finally:
+        hold.set()
+        IT.recipe, IT.cached, IT.thumbnail, RU.thumbnail = old
+        ld.close()
+
+
+@check("compare: linked zoom across photo sizes, full size only when needed, ratings, stepping")
+def _():
+    from PySide6 import QtCore, QtTest, QtWidgets
+    from unveil import compare as CP
+    from unveil import ir_thumbs as IT
+    from unveil import widgets as UW
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    sizes = {"a": (3000, 2000), "b": (1500, 1000), "c": (2000, 3000), "bad": None}
+    full, rated = [], []
+
+    def sized(p, others=(), long_side=0):
+        w, h = sizes[p]
+        k = 600 / max(w, h)
+        return np.full((round(h * k), round(w * k), 3), 90, np.uint8), (w, h)
+
+    def full_picture(p, others=()):
+        full.append(p)
+        w, h = sizes[p]
+        return np.full((h - 4, w - 4, 3), 200, np.uint8)      # a few pixels off the estimate
+    old = IT.sized, IT.full_picture
+    IT.sized, IT.full_picture = sized, full_picture
+    es = [{"path": k, "rating": 0} for k in sizes]
+    K = QtCore.Qt
+    v = None
+
+    def until(what):
+        t0 = time.time()
+        while not what() and time.time() - t0 < 15:
+            app.processEvents()
+            time.sleep(0.005)
+        assert what()
+
+    def rate(entries, n):
+        rated.append((entries[0]["path"], n))
+        entries[0]["rating"] = n
+    try:
+        v = CP.Viewer(es[:3], es, rate)
+        v.resize(1200, 700)
+        v.show()
+        a, b, c = (x.pane for x in v.cards)
+        until(lambda: a.size_img and b.size_img and c.size_img)
+        assert a.fit_mode and b.fit_mode and not full, "fitted photos need no full size"
+        a.set_zoom(1.0)
+        a.ox, a.oy = 1700.0, 900.0
+        a.viewChanged.emit(False)
+        near = lambda p, q: all(abs(x - y) < 0.01 for x, y in zip(p.centre(), q.centre()))
+        assert near(a, b) and abs(a.zoom * 3000 - b.zoom * 1500) < 1, (a.centre(), b.centre(), b.zoom)
+        until(lambda: a.full is not None and b.full is not None)
+        assert a.size_img == (2996, 1996) and near(a, b) and abs(b.zoom - 2.0) < 0.02 and a.badge == ""
+        # unlinked: line one up, link again: it keeps its place
+        v.link_chk.setChecked(False)
+        at = a.centre()
+        b.ox -= 60
+        b.viewChanged.emit(False)
+        assert a.centre() == at
+        gap = b.centre()[0] - at[0]
+        assert gap < -0.03
+        v.link_chk.setChecked(True)
+        a.ox -= 200
+        a.viewChanged.emit(False)
+        assert abs(b.centre()[0] - a.centre()[0] - gap) < 0.005
+        # keys: the active photo is rated, taken out; F fits all
+        QtTest.QTest.keyClick(v, K.Key_Right)
+        QtTest.QTest.keyClick(v, K.Key_3)
+        QtTest.QTest.keyClick(v, K.Key_R)
+        assert rated == [("b", 3), ("b", -1)] and es[1]["rating"] == -1
+        QtTest.QTest.keyClick(v, K.Key_F)
+        assert a.fit_mode and b.fit_mode and c.fit_mode
+        QtTest.QTest.keyClick(v, K.Key_Delete)
+        assert [x.entry["path"] for x in v.cards] == ["a", "c"]
+        n = len(v.cards)
+        UW.photo_hub().looksChanged.emit(["a"])                # edited meanwhile: loaded again
+        until(lambda: a.full is None and len(v.cards) == n)
+        QtTest.QTest.keyClick(v, K.Key_Delete)
+        assert len(v.cards) == 1
+        QtTest.QTest.keyClick(v, K.Key_Delete)
+        assert len(v.cards) == 1, "the last one stays"
+        # one photo: Left / Right go through the folder, and stop at its ends
+        v.close()
+        v = CP.Viewer(es[:1], es, None)
+        v.show()
+        QtTest.QTest.keyClick(v, K.Key_Left)
+        assert v.cards[0].entry["path"] == "a"
+        for want in ("b", "c"):
+            QtTest.QTest.keyClick(v, K.Key_Right)
+            assert v.cards[0].entry["path"] == want
+            until(lambda: v.cards[0].pane.size_img == sizes[want])
+        QtTest.QTest.keyClick(v, K.Key_Right)
+        until(lambda: v.cards[0].pane.message.startswith("Couldn't open"))
+        QtTest.QTest.keyClick(v, K.Key_Right)
+        assert v.cards[0].entry["path"] == "bad"
+        QtTest.QTest.keyClick(v, K.Key_Escape)
+        assert v.closed
+        v = None
+    finally:
+        IT.sized, IT.full_picture = old
+        if v is not None:
+            v.close()
+
+
 @check("Develop: strong colours - new photos keep gradients, old edits and NDVI don't; ticking it develops again")
 def _():
     from PySide6 import QtWidgets
@@ -3792,6 +4085,653 @@ def _():
     (TMP / "hist" / "fp_clean.dng").write_bytes(b"y")
     h.record(f, TMP / "hist" / "fp_clean.dng")
     assert h.is_done(f, ".dng") and [p.name for p in H.History(TMP / "hist").outputs_of(f)] == ["fp_clean.dng"]
+
+
+def _hot_scene(size=0.9, blue=0.3, green=0.15, h=400, w=600, seed=3):
+    """A plain sky-like photo (with some darker trees) and the same with a hotspot, uint16."""
+    import ir_lens as L
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    lin = (0.30 + 0.10 * yy / h + 0.05 * xx / w)[..., None] * np.array([1.0, 0.8, 0.7], np.float32)
+    lin[300:, 60:200] *= 0.3
+    lin = lin * (1 + 0.01 * rng.standard_normal(lin.shape).astype(np.float32))
+    m = L.hotspot_map(w, h, {"hot_size": 100 * size, "hot_blue": 100 * blue, "hot_green": 100 * green})
+    hot = lin if m is None else lin * cv2.resize(m, (w, h), interpolation=cv2.INTER_CUBIC)
+    return tuple((C.to_gamma(np.clip(a, 0, 1)) * 65535 + 0.5).astype(np.uint16) for a in (lin, hot))
+
+
+@check("infrared hotspot: found in the photo, removed, and left alone where there is none")
+def _():
+    import ir_lens as L
+    for size, blue, green in ((0.9, 0.30, 0.15), (1.2, 0.40, 0.18), (0.6, 0.18, 0.08)):
+        clean, hot = _hot_scene(size, blue, green)
+        for turn in (0, 1):
+            a, b = (np.ascontiguousarray(np.rot90(x, turn)) for x in (clean, hot))
+            got = L.find_hotspot(b)
+            assert got and got["even"], (size, got)
+            assert abs(got["blue"] - 100 * blue) <= 4 and abs(got["green"] - 100 * green) <= 4 \
+                and abs(got["size"] - 100 * size) <= 20, (size, blue, green, got)
+            out = C.prepare(b, {"hot_size": got["size"], "hot_blue": got["blue"], "hot_green": got["green"]})
+            assert out.dtype == b.dtype and out.shape == b.shape
+            err = np.abs(out.astype(float) - a).mean() / 65535
+            assert err < 0.25 * np.abs(b.astype(float) - a).mean() / 65535, (size, err)
+        assert L.find_hotspot(clean) is None
+    assert L.find_hotspot(np.zeros((300, 400, 3), np.uint16)) is None
+    assert L.find_hotspot(np.full((300, 400, 3), 65535, np.uint16)) is None
+    assert L.find_hotspot(np.random.default_rng(1).integers(0, 65535, (300, 400, 3)).astype(np.uint16)) is None
+    # off = the same photo; brightness darkens the middle and not the corners
+    assert L.hotspot_map(600, 400, {"hot_size": 50}) is None and C.prepare(hot, {"hot_size": 50}) is hot
+    out = C.prepare(hot, {"hot_bright": 50, "hot_size": 80})
+    assert out[200, 300].mean() < 0.9 * hot[200, 300].mean() and abs(int(out[2, 2, 0]) - int(hot[2, 2, 0])) < 40
+
+
+@check("Develop: Find hotspot sets the sliders, Clear and undo work, a late answer is dropped")
+def _():
+    from PySide6 import QtWidgets
+    from unveil import develop_store as DS
+    from unveil import develop_tab as DV
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    clean, hot = _hot_scene()
+    f, f2 = TMP / "hot.png", TMP / "plain.png"
+    for x, im in ((f, hot), (f2, clean)):
+        cv2.imwrite(str(x), im[..., ::-1])
+    dv = DV.DevelopTab(Main())
+    said = []
+    dv.status.connect(said.append)
+
+    def wait(done):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 20:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), said[-3:]
+
+    def blueness():
+        a = C.to_float(dv.src)
+        h, w = a.shape[:2]
+        mid, edge = a[h // 2 - 10:h // 2 + 10, w // 2 - 10:w // 2 + 10], a[5:25, 5:25]
+        return (mid[..., 2] / mid[..., 0]).mean() / (edge[..., 2] / edge[..., 0]).mean()
+    try:
+        dv.show()
+        dv.find_hotspot()
+        assert dv.hot_btn.isEnabled()
+        dv.load(f)
+        wait(lambda: not dv.loading and dv.base is not None)
+        was = blueness()
+        dv.find_hotspot()
+        wait(dv.hot_btn.isEnabled)
+        assert abs(dv.params["hot_blue"] - 30) <= 4 and dv.sliders["hot_blue"].value() == dv.params["hot_blue"]
+        wait(lambda: blueness() < 1.02)
+        assert was > 1.08, was
+        dv.clear_hotspot()
+        assert dv.params["hot_blue"] == 0 and dv.params["hot_size"] == 100
+        wait(lambda: abs(blueness() - was) < 0.005)
+        # another photo is opened before the answer comes
+        old = dv.base
+        dv.find_hotspot()
+        token = dv._hot_token
+        dv.load(f2)
+        wait(lambda: not dv.loading and dv.base is not old and dv.hot_btn.isEnabled())
+        dv._hotspot_done(token, old, {"size": 90, "blue": 30, "green": 15, "even": True})
+        assert not dv.params["hot_blue"]
+        dv.find_hotspot()
+        wait(dv.hot_btn.isEnabled)
+        assert not dv.params["hot_blue"] and "No clear hotspot" in said[-1]
+    finally:
+        dv.close()
+        DS.forget(f)
+        DS.forget(f2)
+
+
+def _colour_scene(w=640, h=430):
+    """Blue sky, orange leaves, a grey wall and a dark post, with a little noise (float RGB)."""
+    a = np.empty((h, w, 3), np.float32)
+    a[:] = (0.25, 0.42, 0.70)
+    a[h // 2:, :w // 2] = (0.85, 0.62, 0.30)
+    a[h // 2:, w // 2:] = (0.45, 0.45, 0.45)
+    a[:, 300:312] = (0.08, 0.07, 0.07)
+    a = cv2.GaussianBlur(a, (0, 0), 1.0)
+    return np.clip(a + np.random.default_rng(4).normal(0, 0.01, a.shape).astype(np.float32), 0, 1)
+
+
+@check("curves, grading, single colours, vignette, defringe: each does its own thing only")
+def _():
+    import ir_grade as G
+    a = _colour_scene()
+    h, w = a.shape[:2]
+    sky, leaf, wall = (slice(20, 120), slice(20, 250)), (slice(h - 100, h - 20), slice(20, 250)), \
+        (slice(h - 100, h - 20), slice(400, 600))
+    # nothing set: no steps, also with every key there
+    assert C.build_steps({}) == [] and C.build_steps(C.default_params()) == []
+    assert C.build_steps({"look_amount": 40}) == []
+    # curves: through the points, and never turning between them
+    for pts in ([[0, 0], [64, 20], [128, 160], [255, 255]], [[0, 0], [100, 100], [104, 200], [255, 210]],
+                [[20, 40], [255, 200]], [[0, 255], [255, 0]]):
+        t = G.curve_table(pts)
+        for x, y in pts:
+            assert abs(t[round(x / 255 * (len(t) - 1))] * 255 - y) < 0.6, (pts, x, y)
+        d = np.diff([p[1] for p in pts])
+        assert (np.diff(t) >= -1e-6).all() if (d > 0).all() else (np.diff(t) <= 1e-6).all()
+    assert G.curves_in_use({"rgb": [[0, 0], [255, 255]], "r": [[0, 10], [255, 255]], "g": []}) == \
+        {"r": [[0.0, 10.0], [255.0, 255.0]]}
+    out = G.op_curve(a, {"r": [[0, 0], [128, 200], [255, 255]]})
+    assert np.abs(out[..., 1:] - a[..., 1:]).max() < 1e-3 and out[..., 0].mean() > a[..., 0].mean() + 0.05
+    ramp = np.repeat(np.linspace(0, 1, 65536, dtype=np.float32).reshape(256, 256, 1), 3, 2)
+    assert len(np.unique(G.op_curve(ramp, {"rgb": [[0, 0], [128, 150], [255, 255]]})[..., 0])) > 10000, "banding"
+    # grading: shadows only touch the dark, highlights only the bright; brightness stays with a tint
+    g = np.repeat(np.linspace(0, 1, 400, dtype=np.float32)[None, :, None], 3, 2).repeat(20, 0)
+    s = G.op_grade(g, {"shadows": [220, 60, 0]})
+    assert np.abs(s[:, 220:] - g[:, 220:]).max() < 1e-4 and s[0, 80, 2] > s[0, 80, 0] + 0.05
+    assert np.abs((s - g) @ np.array([0.299, 0.587, 0.114]))[:, 60:].max() < 0.004
+    s = G.op_grade(g, {"high": [40, 60, 30]})
+    assert np.abs(s[:, :180] - g[:, :180]).max() < 1e-4 and s[0, 320].mean() > g[0, 320].mean() + 0.03
+    assert np.abs(G.op_grade(g, {"all": [40, 100, 0]})[0, [0, -1]] - g[0, [0, -1]]).max() < 0.15
+    # a single colour: the sky turns, leaves and wall stay
+    p = {"color": (np.median(a[sky].reshape(-1, 3), 0) * 255).tolist(), "range": 50, "hue": 60, "sat": 0, "light": 0}
+    out = G.op_points(a, [p])
+    assert np.abs(out[sky] - a[sky]).mean() > 0.05
+    assert np.abs(out[leaf] - a[leaf]).mean() < 0.002 and np.abs(out[wall] - a[wall]).mean() < 0.002
+    grey = G.op_points(a, [dict(p, hue=0, sat=-100)])[sky]
+    assert (grey.max(-1) - grey.min(-1)).mean() < 0.08
+    # vignette: the middle stays; the corners change, and it follows the photo's shape
+    v = G.op_vignette(a, {}, -60)
+    assert np.abs(v[h // 2 - 20:h // 2 + 20, w // 2 - 20:w // 2 + 20] - a[h // 2 - 20:h // 2 + 20, w // 2 - 20:w // 2 + 20]).max() < 1e-6
+    assert v[2, 2].mean() < 0.7 * a[2, 2].mean() and G.op_vignette(a, {}, 60)[2, 2].mean() > a[2, 2].mean()
+    # defringe: a purple line along the post goes, the big areas stay
+    f = a.copy()
+    f[:h // 2 - 5, 312:315] = (0.75, 0.25, 0.85)
+    d = G.op_defringe(f, 100, 3.0)
+    ref = a[60:150, 330:345].reshape(-1, 3).mean(0)
+
+    def cast(x):
+        c = x[60:150, 312:315].reshape(-1, 3).mean(0)
+        return float(np.linalg.norm((c - c.mean()) - (ref - ref.mean())))
+    assert cast(d) < 0.45 * cast(f), (cast(d), cast(f))
+    for area in (sky, leaf, wall):
+        assert np.abs(d[area] - f[area]).mean() < 0.002
+
+
+@check("curves, grading, look strength: preview, crop and saved photo agree")
+def _():
+    a = _colour_scene(900, 620)
+    u = (a * 65535 + 0.5).astype(np.uint16)
+    a = C.to_float(u)
+    p = {"mixer": C.SWAP_RB, "auto_levels": True, "saturation": 20, "curves": {"rgb": [[0, 0], [90, 70], [255, 250]]},
+         "grade": {"shadows": [220, 40, 10], "high": [40, 30, 0]}, "defringe": 80, "vignette": -50, "halation": 40,
+         "grain": 40, "points": [{"color": [178, 107, 64], "range": 60, "hue": 30, "sat": 10, "light": -10}]}
+    extra = [{"op": "auto_levels", "per_channel": False}, {"op": "hue_map", "points": [(30, 60, 1, 1)]}]
+    small = cv2.resize(a, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+    for amount in (100, 45, 130):
+        steps = C.build_steps(dict(p, look_amount=amount), extra)
+        assert any(s["op"] == "group" for s in steps) == (amount != 100)
+        ctx = C.measure(steps, small, 900)
+        full = C.run_steps(a.copy(), steps, dict(ctx, scale=1.0, full_width=900, origin=(0, 0)))
+        for rows, workers in ((100, 1), (220, 3)):
+            got = C.render_full(u, steps, ctx, rows=rows, workers=workers)
+            assert np.abs(got - full).max() < 2e-3, (amount, rows, float(np.abs(got - full).max()))
+        m = C.step_margin(steps, 900, 1.0)
+        x0, y0, x1, y1 = 400, 260, 560, 380
+        ax, ay = max(0, x0 - m), max(0, y0 - m)
+        part = C.run_steps(a[ay:y1 + m, ax:x1 + m].copy(), steps, dict(ctx, scale=1.0, full_width=900, origin=(ax, ay)))
+        assert np.abs(part[y0 - ay:y1 - ay, x0 - ax:x1 - ax] - full[y0:y1, x0:x1]).max() < 2e-3, amount
+    # strength: 0% is the plain swap, between is between
+    q = {k: v for k, v in p.items() if k not in ("vignette", "grain", "halation")}
+
+    def look(q, more=()):
+        st = C.build_steps(q, more)
+        return C.run_steps(a.copy(), st, dict(C.measure(st, a, 900), scale=1.0, full_width=900, origin=(0, 0)))
+    none, half, whole = (look(dict(q, look_amount=v)) for v in (0, 50, 100))
+    assert np.abs(none - look({"mixer": C.SWAP_RB, "auto_levels": True})).max() < 1e-5
+    assert np.abs(half - (none + whole) / 2).max() < 1e-4
+    # the settings of a look are never changed by editing the photo
+    src = {"points": [{"color": [1, 2, 3], "hue": 5}], "curves": {"r": [[0, 0], [255, 200]]}, "grade": {"mid": [10, 20, 0]}}
+    m = C.merge_params(src)
+    m["points"][0]["hue"] = 9
+    m["curves"]["r"][0][1] = 50
+    m["grade"]["mid"][0] = 99
+    assert src["points"][0]["hue"] == 5 and src["curves"]["r"][0][1] == 0 and src["grade"]["mid"][0] == 10
+    assert m["grade"]["shadows"] == [0, 0, 0]
+
+
+@check("Develop: curve editor, colour wheels and picked colours with the mouse; undo; saved")
+def _():
+    from PySide6 import QtCore, QtGui, QtWidgets
+    from unveil import develop_store as DS
+    from unveil import develop_tab as DV
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    Qt = QtCore.Qt
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    f = TMP / "grade.png"
+    cv2.imwrite(str(f), (_colour_scene() * 65535).astype(np.uint16)[..., ::-1])
+    dv = DV.DevelopTab(Main())
+    dv.resize(1300, 900)
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 20:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+
+    def mouse(w, kind, x, y, button=Qt.LeftButton):
+        down = Qt.NoButton if kind == "Release" else button
+        e = QtGui.QMouseEvent(getattr(QtCore.QEvent, "MouseMove" if kind == "Move" else f"MouseButton{kind}"),
+                              QtCore.QPointF(x, y), w.mapToGlobal(QtCore.QPointF(x, y)),
+                              Qt.NoButton if kind == "Move" else button, down, Qt.NoModifier)
+        app.sendEvent(w, e)
+
+    def drag(w, a, b):
+        mouse(w, "Press", a.x(), a.y())
+        for t in (0.3, 0.7, 1.0):
+            mouse(w, "Move", a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t)
+        mouse(w, "Release", b.x(), b.y())
+    try:
+        dv.show()
+        dv.show_tool("adjust")
+        for s in dv.sections:
+            s._open = True
+            s._apply()
+        dv.load(f)
+        wait(lambda: not dv.loading and dv.src is not None)
+        app.processEvents()
+        # curve: a click adds a point, dragging moves it
+        c = dv.curve
+        drag(c, c._at(128, 128), c._at(128, 180))
+        pts = dv.params["curves"]["rgb"]
+        assert len(pts) == 3 and abs(pts[1][0] - 128) < 3 and abs(pts[1][1] - 180) < 3, pts
+        drag(c, c._at(128, 180), c._at(400, 90))                    # not past its neighbour
+        pts = dv.params["curves"]["rgb"]
+        assert len(pts) == 3 and pts[1][0] <= 253 and abs(pts[1][1] - 90) < 3, pts
+        dv._commit_edit()
+        q = c._at(*pts[1])
+        mouse(c, "Press", q.x(), q.y(), Qt.RightButton)
+        assert dv.params["curves"] == {}
+        dv._commit_edit()
+        dv.undo()
+        assert dv.params["curves"]["rgb"] == pts and c.points() == pts
+        dv.curve_btns["b"].click()
+        assert c.channel == "b" and c.points() == [[0, 0], [255, 255]]
+        # wheel: dragging right = red, strong at the rim; its sliders follow
+        w = dv.wheels["high"]
+        mid, r = w._circle()
+        drag(w, mid, QtCore.QPointF(mid.x() + r * 0.8, mid.y()))
+        hue, strength, _l = dv.params["grade"]["high"]
+        assert min(hue, 360 - hue) < 4 and abs(strength - 80) < 5, dv.params["grade"]
+        assert not dv.zone_rows["high"][0].box.isHidden() and dv.zone_rows["shadows"][0].box.isHidden()
+        assert abs(dv.sliders["grade.high.1"].value() - strength) < 1
+        dv.sliders["grade.high.1"].reset()
+        assert w.strength == 0 and dv.params["grade"]["high"][1] == 0
+        mouse(w, "Press", mid.x() + 20, mid.y())
+        mouse(w, "Release", mid.x() + 20, mid.y())
+        assert dv.params["grade"]["high"][1] == 0, "a click only chooses the wheel"
+        # pick the sky, turn it: only the sky changes
+        dv.toggle_point_pick()
+        assert dv.canvas.picking
+        dv._picked(100, 60)
+        p, = dv.params["points"]
+        assert dv.point_box.count() == 1 and dv.point_del.isEnabled() and not dv.canvas.picking
+        assert np.abs(np.array(p["color"]) / 255 - C.run_steps(C.to_float(dv.src), C.build_steps(
+            dict(dv.params, curves={}, points=[])), {})[60, 100]).max() < 0.05, p
+        dv.point_rows["hue"].set_value(50, quiet=False)
+        assert dv.params["points"][0]["hue"] == 50
+        dv.toggle_point_pick()                                       # stopped by a second click on the button
+        dv.toggle_point_pick()
+        assert not dv.canvas.picking and dv.point_btn.text() == "Pick a colour"
+        dv.toggle_point_pick()
+        dv._end_pick()
+        dv.toggle_pick()                                             # the white balance pick isn't a colour pick
+        dv._picked(500, 380)
+        assert len(dv.params["points"]) == 1 and dv.params["wb"] != [1.0, 1.0, 1.0]
+        # remembered with the photo
+        dv.flush_settings()
+        got = DS.get(f)["params"]
+        assert got["points"][0]["hue"] == 50 and got["curves"]["rgb"] == pts
+        dv.remove_point()
+        assert dv.params["points"] == [] and not dv.point_del.isEnabled()
+        # a new look starts without them, and at full strength
+        dv.sliders["look_amount"].set_value(60, quiet=False)
+        dv.apply_preset(next(n for n in dv._all_looks() if "erochrome" in n))
+        assert dv.params["curves"] == {} and dv.params["look_amount"] == 100 and c.points() == [[0, 0], [255, 255]]
+        wait(lambda: not dv.req_event.is_set())
+    finally:
+        dv.close()
+        DS.forget(f)
+
+
+@check("foliage and skin: only plants change, picked skin stays pale; preview, crop and export agree")
+def _():
+    import ir_grade as G
+    h, w = 420, 640
+    lin = np.empty((h, w, 3), np.float32)
+    lin[:] = (0.30, 0.12, 0.06)                                       # sky: little infrared
+    lin[200:, :260] = (0.30, 0.36, 0.44)                              # plants
+    lin[200:, 260:420] = (0.42, 0.30, 0.26)                           # skin
+    lin[200:, 420:] = (0.25, 0.16, 0.11)                              # ground
+    a = C.to_gamma(lin * np.random.default_rng(3).normal(1, 0.03, (h, w, 1)).astype(np.float32)).astype(np.float32)
+    plants, skin, sky = ((slice(230, 400), slice(20, 230)), (slice(230, 400), slice(290, 390)),
+                         (slice(20, 170), slice(20, 600)))
+    aero = next(p for p in C.BUILTIN_PRESETS if any(s.get("op") == "aero" for s in p.get("steps") or []))
+    pick = [float(np.median(v[skin])) for v in G._ratios(a)]
+
+    def run(**kw):
+        st = C.build_steps(dict(aero.get("params") or {}, **kw), aero["steps"])
+        return st, C.measure(st, a, w), C.run_steps(a.copy(), st, dict(C.measure(st, a, w), scale=1.0, full_width=w, origin=(0, 0)))
+    assert C.build_steps({"skin": pick, "skin_amount": 0}) == [] and C.build_steps({"foliage_size": 20}) == []
+    look = run()[2]
+    hue = run(foliage_hue=60)[2]
+    assert np.abs(hue[plants] - look[plants]).mean() > 0.08
+    assert np.abs(hue[sky] - look[sky]).mean() < 0.004
+    assert np.abs(run(foliage_hue=60, foliage_size=5)[2][skin] - look[skin]).mean() < 0.004
+    a_, b_ = run(skin=pick)[2], run(skin=pick, foliage_hue=60)[2]
+    assert np.abs(a_[skin] - b_[skin]).mean() < 0.004 and np.abs(a_[plants] - b_[plants]).mean() > 0.08
+
+    def colour(x, area):
+        return float((x[area].max(-1) - x[area].min(-1)).mean())
+    st, ctx, kept = run(skin=pick, foliage_sat=-40)
+    m = np.median(kept[skin].reshape(-1, 3), 0)
+    assert m[0] > m[1] > m[2] and m[0] - m[2] < 0.24, (m, np.median(look[skin].reshape(-1, 3), 0))      # pale and warm
+    assert np.abs(kept[sky] - look[sky]).mean() < 0.004
+    assert colour(kept, plants) < 0.8 * colour(look, plants)
+    # the pick follows white balance and exposure
+    g = np.array([1.5, 1.0, 0.7], np.float32)
+    st2 = C.build_steps(dict(wb=g.tolist(), exposure=0.5, skin=pick, foliage_hue=1))
+    gains = C.wb_gains(C.merge_params({"wb": g.tolist()}))
+    at = next(s for s in st2 if s["op"] == "foliage")["skin"]
+    assert abs(at[0] - pick[0] - np.log(gains[0] / gains[1])) < 1e-6 and abs(at[2] - pick[2] - 0.5) < 1e-6
+    # bands and crops as the whole photo, also at half strength
+    u = (a * 65535 + 0.5).astype(np.uint16)
+    for amount in (100, 50):
+        st, ctx, _x = run(skin=pick, foliage_hue=30, foliage_light=20, look_amount=amount, sharpen=30)
+        full = C.run_steps(C.to_float(u), st, dict(ctx, scale=1.0, full_width=w, origin=(0, 0)))
+        assert np.abs(C.render_full(u, st, ctx, rows=90, workers=2) - full).max() < 2e-3, amount
+        mg = C.step_margin(st, w, 1.0)
+        part = C.run_steps(C.to_float(u)[200 - mg:320 + mg, 200 - mg:330 + mg], st,
+                           dict(ctx, scale=1.0, full_width=w, origin=(200 - mg, 200 - mg)))
+        assert np.abs(part[mg:-mg, mg:-mg] - full[200:320, 200:330]).max() < 2e-3, amount
+    # its sliders, and later steps, don't change what was measured (so dragging them is quick)
+    A, B = (C.build_steps(dict(aero.get("params") or {}, **k), aero["steps"]) for k in (
+        {"foliage_hue": 30}, {"foliage_hue": 50, "skin": pick, "contrast": 0, "sharpen": 40}))
+    assert C.measured_part(A) == C.measured_part(B) and A != B
+    assert C.measure(A, a, w)["stats"] == C.measure(B, a, w)["stats"]
+    assert C.measured_part(A) != C.measured_part(C.build_steps(dict(foliage_hue=30)))
+    # nothing to tell apart (a grey card): nothing is called foliage
+    assert G.foliage_stats(np.full((60, 80, 3), 0.4, np.float32))["on"] == 0
+
+
+@check("black and white from the sensor: finer than the colour route, no checkerboard, same brightness")
+def _():
+    import types
+    rng = np.random.default_rng(1)
+
+    def raw(cam):
+        h, w = cam.shape[:2]
+        c = np.zeros((h, w), np.uint8)
+        c[0::2, 1::2] = c[1::2, 0::2] = 1
+        c[1::2, 1::2] = 2
+        m = np.take_along_axis(cam, c[..., None].astype(int), 2)[..., 0]
+        m = np.clip(m + rng.normal(0, 0.002, m.shape), 0, 1)
+        return types.SimpleNamespace(
+            raw_image_visible=(m * 16383).astype(np.uint16), raw_colors_visible=c, black_level_per_channel=[0] * 4,
+            white_level=16383, color_desc=b"RGBG", camera_whitebalance=[1, 1.8, 1.6, 1.8], rgb_xyz_matrix=np.zeros((4, 3)),
+            sizes=types.SimpleNamespace(flip=0))
+    h = w = 400
+    t = cv2.resize(rng.random((800, 800)).astype(np.float32), (w, h), interpolation=cv2.INTER_AREA)
+    t = 0.1 + 0.6 * (t - t.min()) / np.ptp(t)
+    resp = np.array([1, 0.55, 0.62], np.float32)
+    wb = [1, 1.8, 1.6]
+    r = raw(t[..., None] * resp)
+    truth = t * float((resp * wb).mean())
+    colour = (H.demosaic_u16(r) / 65535.0 * wb).mean(2)
+    got = H.mono_camera(r, wb)
+
+    def err(x):
+        return float(np.sqrt(np.mean((np.clip(x, 0, 1) - np.clip(truth, 0, 1))[20:-20, 20:-20] ** 2)))
+    e = err(got), err(colour)
+    assert e[0] < 0.75 * e[1], e
+    # two flat colours next to each other, one of them clipped: smooth, and as bright as the colour route
+    two = np.empty((h, w, 3), np.float32)
+    two[:, :200], two[:, 200:] = (0.4, 0.1, 0.05), (0.98, 1.2, 0.7)
+    r = raw(two)
+    got = H.mono_camera(r, wb, headroom=2.0) * 2
+    ref = (H.demosaic_u16(r) / 65535.0 * wb).mean(2)
+    phase = [got[i::2, j::2][20:-20, 5:90].mean() for i in (0, 1) for j in (0, 1)]
+    assert max(phase) - min(phase) < 0.003, phase
+    assert np.abs(cv2.blur(got - ref, (9, 9)))[:, 5:-5].max() < 0.02
+    out = H.render_mono(r, 16, wb, 2.0)
+    assert out.dtype == np.uint16 and out.shape == (h, w, 3) and (out[..., 0] == out[..., 2]).all()
+    return f"error {e[0]:.3f}, colour route {e[1]:.3f}"
+
+
+@check("black and white from the sensor: thumbnail matches, reloads, batch, undo")
+def _():
+    from PySide6 import QtWidgets
+    import ir_hotpixel_fix as H_
+    from unveil import develop_store as DS
+    from unveil import develop_tab as DV
+    from unveil import ir_thumbs as IT
+    f = TMP / "monosensor.NEF"
+    f.write_bytes(b"x" * 100)
+    real, clean = H_.RawFrame, C.clean_raw_frame
+    C.clean_raw_frame = lambda *a: 0
+    H_.RawFrame = _fake_raw(6)
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    try:
+        full, info = C.load_photo(f, headroom=C.RAW_HEADROOM, denoise=False, mono=True)
+        assert info["mono"] and (full[..., 0] == full[..., 1]).all()
+        small, w, h = IT.small_raw(f, "as-shot", 200, mono=True)
+        assert (h, w) == full.shape[:2]
+        ref = cv2.resize(full, (small.shape[1], small.shape[0]), interpolation=cv2.INTER_AREA)
+        assert np.abs(ref.astype(float) - small)[5:-5, 5:-5].mean() < 700
+    finally:
+        H_.RawFrame, C.clean_raw_frame = real, clean
+    calls = []
+
+    def fake(path, mp=None, raw_wb="as-shot", headroom=1.0, soft_gamut=False, mono=False, **k):
+        calls.append(mono)
+        return (scene(300, 200).astype(np.uint16) * 60), {"path": str(path), "name": Path(path).name, "kind": "raw",
+                                                          "headroom": headroom, "soft_gamut": soft_gamut, "mono": mono}
+    load, C.load_photo = C.load_photo, fake
+    dv = DV.DevelopTab(Main())
+
+    def wait():
+        t0 = time.time()
+        while dv.loading and time.time() - t0 < 20:
+            app.processEvents()
+            time.sleep(0.01)
+        assert not dv.loading
+    try:
+        dv.load(f)
+        wait()
+        assert calls == [False] and not dv.sensor_chk.isChecked()
+        dv.sensor_chk.click()
+        wait()
+        assert calls == [False, True] and dv.src_info["mono"]
+        dv._commit_edit()
+        dv.undo()
+        wait()
+        assert calls[2:] == [False] and not dv.sensor_chk.isChecked(), calls
+        dv.redo()
+        wait()
+        assert calls[3:] == [True], calls
+        dv.apply_preset(next(p["name"] for p in C.BUILTIN_PRESETS if p["name"].startswith("Red/blue swap")))
+        assert dv.params["mono_raw"] and not dv.loading
+        dv.flush_settings()
+        assert DS.get(f)["params"]["mono_raw"] and dv._predict_decoding(f)[1]
+        dv.reset_all()
+        wait()
+        assert calls[4:] == [False] and not dv.params["mono_raw"], calls
+        got = []
+        C.load_photo = lambda *a, **k: got.append(k.get("mono")) or (scene(300, 200).astype(np.uint16) * 60, {})
+        from unveil import batch as BT
+        BT.develop_one(f, {"params": {"mono_raw": True}}, TMP / "monosensor.png")
+        assert got == [True]
+    finally:
+        C.load_photo = load
+        DS.forget(f)
+        dv.close()
+
+
+@check("fill an area: from the surroundings, real pixels, repeatable, any size")
+def _():
+    import ir_fill as FL
+    import ir_retouch as R
+    rng = np.random.default_rng(5)
+    h, w = 500, 700
+    y, x = np.mgrid[:h, :w].astype(np.float32)
+    stripes = 0.45 + 0.15 * np.sin(2 * np.pi * (x + y) / 24)
+    a = np.dstack([stripes, 0.8 * stripes, 0.3 + 0.2 * y / h]).astype(np.float32)
+    a += rng.normal(0, 0.01, a.shape).astype(np.float32)
+    hole = np.zeros((h, w), bool)
+    hole[200:290, 300:390] = True
+    b = a.copy()
+    b[hole] = (0.05, 0.9, 0.05)
+    out = FL.fill(b, hole)
+    assert np.array_equal(out[~hole], b[~hole]) and np.array_equal(out, FL.fill(b, hole))
+    e = float(np.sqrt(np.mean((out[hole] - a[hole]) ** 2)))
+    flat = float(np.sqrt(np.mean((a[hole].mean(0) - a[hole]) ** 2)))
+    assert e < 0.6 * flat, (e, flat)                                  # the stripes go on through it
+    noise = out[hole].reshape(90, 90, 3)
+    assert (noise - cv2.GaussianBlur(noise, (0, 0), 1.2)).std() > 0.5 * 0.008      # with their grain
+    assert not np.array_equal(out, FL.fill(b, hole, 1))
+    # a smooth sky getting darker: no step at the border
+    sky = np.repeat((0.7 - 0.4 * x / w)[..., None], 3, 2) + rng.normal(0, 0.003, a.shape).astype(np.float32)
+    s2 = sky.copy()
+    s2[hole] = 0
+    assert np.abs(cv2.blur(FL.fill(s2, hole) - sky, (15, 15)))[hole].max() < 0.02
+    # degenerate: at the corner, nearly everything, tiny photo
+    for box in ((0, 60, 0, 60), (0, 499, 0, 699), (240, 243, 0, 700)):
+        m = np.zeros((h, w), bool)
+        m[box[0]:box[1], box[2]:box[3]] = True
+        assert np.isfinite(FL.fill(b, m)).all()
+    m = np.zeros((14, 14), bool)
+    m[5:8, 5:8] = True
+    assert np.isfinite(FL.fill(b[:14, :14], m)).all()
+    # as a spot: full size (16-bit) and a half-size copy, moved with its place
+    u = (np.clip(b, 0, 1) * 65535).astype(np.uint16)
+    sp = {"kind": "fill", "x": -5.0, "y": -5.0, "r": 45, "strokes": [{"pts": [[-20, -20], [20, -20], [20, 20], [-20, 20]], "r": 36}]}
+    got = R.apply_spots(u, [sp], (w, h))
+    assert got.dtype == np.uint16 and np.abs(got[hole].astype(float) / 65535 - a[hole]).mean() < 0.12
+    assert np.array_equal(got[:100], u[:100])
+    n = len(FL._KEPT)
+    assert np.array_equal(got, R.apply_spots(u, [sp], (w, h))) and len(FL._KEPT) == n, "remembered"
+    half = R.apply_spots(cv2.resize(u, (w // 2, h // 2), interpolation=cv2.INTER_AREA), [sp], (w, h))
+    assert half[105:140, 155:190, 1].max() < 0.75 * 65535, "the green is gone there too"
+    return f"error {e:.3f} (flat: {flat:.3f})"
+
+
+@check("Develop: paint to fill, try again, take back; pick skin with the mouse")
+def _():
+    from PySide6 import QtCore, QtGui, QtWidgets
+    from unveil import develop_store as DS
+    from unveil import develop_tab as DV
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    Qt = QtCore.Qt
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    f = TMP / "fillme.png"
+    a = _colour_scene()
+    a[60:80, 100:120] = (0.9, 0.1, 0.9)
+    cv2.imwrite(str(f), (a * 65535).astype(np.uint16)[..., ::-1])
+    dv = DV.DevelopTab(Main())
+    dv.resize(1300, 900)
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+
+    def mouse(kind, ix, iy, button=Qt.LeftButton):
+        c = dv.canvas
+        X, Y = c.to_screen(ix, iy)
+        e = QtGui.QMouseEvent(getattr(QtCore.QEvent, "MouseMove" if kind == "Move" else f"MouseButton{kind}"),
+                              QtCore.QPointF(X, Y), c.mapToGlobal(QtCore.QPointF(X, Y)),
+                              Qt.NoButton if kind == "Move" else button,
+                              Qt.NoButton if kind == "Release" else button, Qt.NoModifier)
+        app.sendEvent(c, e)
+
+    def stroke(*pts):
+        ver = dv.src_ver
+        mouse("Press", *pts[0])
+        for p in pts[1:]:
+            mouse("Move", *p)
+        mouse("Release", *pts[-1])
+        wait(lambda: dv.src_ver > ver, "filled")
+
+    def magenta():
+        p = C.to_float(dv.src)[62:78, 102:118]
+        return float((p[..., 0] - p[..., 1]).mean())
+    try:
+        dv.show()
+        dv.load(f)
+        wait(lambda: not dv.loading and dv.src is not None)
+        dv.show_tool("retouch")
+        app.processEvents()
+        assert dv.canvas.tool is dv.spot_tool
+        dv.fill_btn.click()
+        assert dv.canvas.tool is dv.fill_tool and not dv.spot_btn.isChecked()
+        dv.fill_size_row.set_value(1.5)
+        assert magenta() > 0.6
+        stroke((104, 70), (110, 70), (116, 70))
+        sp, = dv.params["spots"]
+        assert sp["kind"] == "fill" and len(sp["strokes"]) == 1
+        stroke((100, 60), (120, 60), (120, 80), (100, 80))            # touching: the same area
+        assert len(dv.params["spots"]) == 1 and len(sp["strokes"]) == 2 and magenta() < 0.05, magenta()
+        assert dv.fill_tool.busy is None
+        stroke((400, 40), (420, 40))
+        assert len(dv.params["spots"]) == 2
+        dv.canvas.repaint()
+        mouse("Press", *dv.fill_view()[1][1:3], Qt.RightButton)
+        assert len(dv.params["spots"]) == 1
+        ver = dv.src_ver
+        dv.fill_again()
+        assert dv.params["spots"][0]["try"] == 1
+        wait(lambda: dv.src_ver > ver)
+        dv._commit_edit()
+        dv.undo()
+        assert "try" not in dv.params["spots"][0]
+        dv.spot_btn.click()                                           # among the ordinary spots: moves, keeps its size
+        dv.select_spot(0)
+        dv.change_spot_size(2)
+        assert dv.canvas.tool is dv.spot_tool and not dv.fill_btn.isChecked()
+        assert dv.params["spots"][0]["kind"] == "fill" and dv.params["spots"][0]["r"] == sp["r"]
+        dv.fill_btn.click()
+        dv.keyPressEvent(QtGui.QKeyEvent(QtCore.QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+        assert dv.canvas.tool is None and not dv.fill_btn.isChecked()
+        # skin
+        dv.show_tool("adjust")
+        assert not dv.skin_del.isEnabled()
+        dv.skin_btn.click()
+        assert dv.canvas.picking
+        dv._picked(120, 330)
+        assert len(dv.params["skin"]) == 3 and dv.skin_del.isEnabled() and dv.skin_btn.text() == "Pick skin"
+        keep = list(dv.params["skin"])
+        dv.apply_preset(next(n for n in dv._all_looks() if "erochrome" in n))
+        assert dv.params["skin"] == keep, "stays with the photo"
+        dv.sliders["foliage_hue"].set_value(30, quiet=False)
+        dv.flush_settings()
+        got = DS.get(f)["params"]
+        assert got["skin"] == keep and got["foliage_hue"] == 30 and got["spots"][0]["kind"] == "fill"
+        dv.remove_skin()
+        assert dv.params["skin"] is None
+        wait(lambda: not dv.req_event.is_set())
+    finally:
+        dv.close()
+        DS.forget(f)
 
 
 def main():

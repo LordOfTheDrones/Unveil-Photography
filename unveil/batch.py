@@ -18,7 +18,8 @@ SIZES = {"Full size": 0, "Long edge 6000 px": 6000, "Long edge 4000 px": 4000, "
          "Long edge 2048 px (web)": 2048, "Long edge 1600 px": 1600, "Long edge 1080 px (social)": 1080}
 DT_BASE_EV = 1.0                  # same as Develop: Darktable's plain render is ~1 stop darker
 PER_PHOTO = ("wb", "wb_axes", "temp", "tint", "exposure",      # belong to one photo, not to a look
-             "spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local")
+             "spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local",
+             "skin", "skin_amount", "skin_size")
 
 # where each photo's settings come from
 OWN_ELSE_CURRENT = "own_else_current"   # its own saved settings, otherwise the current Develop settings
@@ -138,7 +139,7 @@ def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quali
         params["exposure"] = 0.0                       # Darktable applied it already
     else:
         img, _ = C.load_photo(src, hotpixel_map, raw_wb=raw_wb, headroom=headroom,
-                              soft_gamut=params["gamut"] == "soft")
+                              soft_gamut=params["gamut"] == "soft", mono=params["mono_raw"])
     info = {}
     result = render(img, params, settings.get("steps") or [], src, headroom, info=info)
     result = resize_long(result, long_edge)

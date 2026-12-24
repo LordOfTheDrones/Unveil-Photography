@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 from pathlib import Path
 
 import cv2
@@ -116,19 +117,33 @@ def thumb_path(src, thumb_dir):
     return Path(thumb_dir) / (hashlib.md5(key.encode("utf-8")).hexdigest() + ".jpg")
 
 
+def read_thumb(f):
+    """A cached thumbnail (uint8 RGB), or None."""
+    try:
+        bgr = cv2.imdecode(np.fromfile(str(f), np.uint8), cv2.IMREAD_COLOR) if f.exists() else None
+    except (OSError, cv2.error):
+        return None
+    return None if bgr is None else cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+
+def write_thumb(f, rgb):
+    """Written under another name first: another tab may be reading it."""
+    ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
+    if ok:
+        tmp = f.with_suffix(f".{threading.get_ident()}.tmp")
+        try:
+            buf.tofile(str(tmp))
+            tmp.replace(f)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+
+
 def thumbnail(src, thumb_dir):
-    """A photo's or video's thumbnail (uint8 RGB), from the disk cache when it's there."""
+    """The camera's own picture of a photo or video (uint8 RGB), from the disk cache when it's there."""
     cp = thumb_path(src, thumb_dir)
-    if cp is not None and cp.exists():
-        bgr = cv2.imdecode(np.fromfile(str(cp), np.uint8), cv2.IMREAD_COLOR)
-        if bgr is not None:
-            return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-    rgb = fit(load_rgb(src, max(TW, TH) * 2), TW, TH)
-    if cp is not None:
-        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
-        if ok:
-            try:
-                buf.tofile(str(cp))
-            except Exception:
-                pass
+    rgb = read_thumb(cp) if cp is not None else None
+    if rgb is None:
+        rgb = fit(load_rgb(src, max(TW, TH) * 2), TW, TH)
+        if cp is not None:
+            write_thumb(cp, rgb)
     return rgb

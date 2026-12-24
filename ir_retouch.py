@@ -23,7 +23,7 @@ from contextlib import contextmanager
 import cv2
 import numpy as np
 
-SPOT_KINDS = ("heal", "clone", "dust")
+SPOT_KINDS = ("heal", "clone", "dust", "fill")
 
 
 # ================================================================ helpers
@@ -340,7 +340,8 @@ def _heal_box(h, w, cx, cy, r, sx, sy, feather=0.5):
 def apply_spots(img, spots, ref, dust_spots=(), dust_min=0.004):
     """Return a copy of img (uint8/uint16/float RGB) with the spots removed.
     spots: [{"x","y" (pixels from the centre), "r" (pixels), "kind",
-    "sx","sy" (source, from the centre)}] made on a photo of size ref=(W, H).
+    "sx","sy" (source, from the centre)}] made on a photo of size ref=(W, H). Kind "fill": a
+    painted area {"strokes": [{"pts": [[x, y] from the spot's place], "r"}], "try"} (ir_fill).
     dust_spots: [(x, y, r[, strength])] in this image's own pixels (from a dust map).
     Only the windows around the spots are worked on (in floating point)."""
     if not spots and not dust_spots:
@@ -376,6 +377,12 @@ def apply_spots(img, spots, ref, dust_spots=(), dust_min=0.004):
         cx, cy, k = p
         r = max(1.0, float(s.get("r", 10)) * k)
         kind = s.get("kind", "heal")
+        if kind == "fill":
+            import ir_fill as FL
+            got = FL.area(s.get("strokes"), w, h, lambda x, y, cx=cx, cy=cy, k=k: (cx + x * k, cy + y * k), k)
+            if got is not None:
+                on(got[0], lambda f, x0, y0, m=got[1], n=int(s.get("try", 0)): np.copyto(f, FL.fill_kept(f, m, n)))
+            continue
         if kind == "dust":
             on(_window(h, w, cx, cy, r * 1.5 * 1.6 + 3),
                lambda f, x0, y0, cx=cx, cy=cy, r=r: dust(f, cx - x0, cy - y0, r))

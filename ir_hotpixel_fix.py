@@ -469,6 +469,70 @@ def render_bayer(raw, bps, auto_bright=False, bright=1.0, wb=None, headroom=1.0,
                              soft_gamut=soft_gamut)
 
 
+def mono_camera(raw, wb=None, u16=None, headroom=1.0):
+    """Black and white straight from the photosites (float 0..1 / headroom, sensor orientation).
+    A colour photo guesses two of three colours at every photosite, which costs fine detail. In
+    infrared all of them see nearly the same picture, only brighter or darker by filter colour: each
+    photosite is brought to the local brightness of the three colours together and used as it is.
+    Where that doesn't hold (edges between strong colours, and clipped photosites) the ordinary
+    colour conversion's grey takes over, so there is no checkerboard."""
+    u16 = bayer_u16(raw) if u16 is None else u16
+    gain = (wb_gains(raw, wb) / 65535.0).astype(np.float32)
+    cam = cv2.transform(demosaic_u16(raw, u16).astype(np.float32), gain.reshape(1, 3) / 3)
+    desc = raw.color_desc.decode() if isinstance(raw.color_desc, bytes) else str(raw.color_desc)
+    cols = np.asarray(raw.raw_colors_visible)[:2, :2]
+    idx = np.array([["RGB".index(desc[int(c)]) for c in r] for r in cols])
+    h, w = u16.shape
+    m = cv2.copyMakeBorder(u16, 32, 32, 32, 32, cv2.BORDER_REFLECT_101).astype(np.float32)
+    clipped = cv2.dilate((m >= 64000).astype(np.uint8), np.ones((5, 5), np.uint8))
+    for i in (0, 1):
+        for j in (0, 1):
+            m[i::2, j::2] *= gain[idx[i, j]]
+
+    def means(sigma):                                   # local brightness of each colour
+        k = int(np.ceil(3.5 * sigma)) * 2 + 1
+        out = []
+        for c in range(3):
+            v, n = np.zeros_like(m), np.zeros((128, 128), np.float32)
+            for i in (0, 1):
+                for j in (0, 1):
+                    if idx[i, j] == c:
+                        v[i::2, j::2] = m[i::2, j::2]
+                        n[i::2, j::2] = 1
+            v = cv2.GaussianBlur(v, (k, k), sigma, borderType=cv2.BORDER_REFLECT_101)
+            n = cv2.GaussianBlur(n, (k, k), sigma, borderType=cv2.BORDER_REFLECT_101)[62:64, 62:64]
+            for i in (0, 1):                            # (only the 2x2 position matters)
+                for j in (0, 1):
+                    v[i::2, j::2] /= n[i, j]
+            out.append(np.maximum(v, 1e-6))
+        return out
+    near, wide = means(2.2), means(4.4)
+    grey, grey_w = (near[0] + near[1] + near[2]) / 3, (wide[0] + wide[1] + wide[2]) / 3
+    out, off = np.empty_like(m), np.zeros_like(m)
+    for c in range(3):                                  # do the colours change here? (then they can't be matched)
+        off = np.maximum(off, np.abs(near[c] / grey - wide[c] / grey_w))
+    for i in (0, 1):
+        for j in (0, 1):
+            at = (slice(i, None, 2), slice(j, None, 2))
+            out[at] = m[at] * grey[at] / near[idx[i, j]][at]
+    keep = np.clip(1.5 - cv2.GaussianBlur(off, (0, 0), 1.0) * 22, 0, 1) * (clipped == 0)
+    keep = cv2.GaussianBlur(keep, (0, 0), 1.0)[32:32 + h, 32:32 + w]
+    out = cam + (out[32:32 + h, 32:32 + w] - cam) * keep
+    return np.clip(out / float(headroom), 0, 1)
+
+
+def render_mono(raw, bps, wb=None, headroom=1.0, orient=True):
+    """mono_camera as a finished photo (three equal channels), as bright as render_bayer's."""
+    return finish_mono(mono_camera(raw, wb, headroom=headroom), raw, bps, orient)
+
+
+def finish_mono(g, raw, bps, orient=True):
+    """Brightness as light (0..1) -> grey sRGB photo (BT.709 curve), upright."""
+    out = _bt709_lut(bps)[(g * 65535 + 0.5).astype(np.uint16)]
+    out = cv2.merge([out, out, out])
+    return orient_like_camera(out, raw) if orient else np.ascontiguousarray(out)
+
+
 def detect_raw(frame, sigma=8.0, min_frac=0.01, max_blob=2, iso_ratio=0.25):
     """Hot photosites: much brighter than their same-colour neighbours, while
     the adjacent photosites of *other* colours are normal. Real point lights

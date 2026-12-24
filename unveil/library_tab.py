@@ -9,7 +9,6 @@ next to them ("DSC_0001.NEF.xmp"); filter tags live in Unveil's data folder.
 from __future__ import annotations
 
 import os
-import queue
 import threading
 import time
 from pathlib import Path
@@ -17,13 +16,15 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import batch as BT
+from . import compare as CP
 from . import core
 from . import develop_store as DS
+from . import ir_thumbs as IT
 from . import library as LB
 from . import review_util as RU
 from .core import F, H
-from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, accent, bar, button, even, flat, hbox,
-                      hint, np_to_qimage, photo_grid, scroll_panel)
+from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, button,
+                      even, flat, hbox, hint, np_to_qimage, photo_grid, photo_hub, scroll_panel)
 
 Qt = QtCore.Qt
 TW, TH = RU.TW, RU.TH
@@ -46,17 +47,11 @@ class LibraryTab(QtWidgets.QWidget):
         self.thumbs = ThumbCache()
         self.items = {}
         self.view = []
-        self.wanted = set()
-        self.thumb_q = queue.LifoQueue()
         self.folder = None
-        self.thumb_dir = core.data_dir() / "thumbs"
-        try:
-            self.thumb_dir.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            self.thumb_dir = None
         self.import_stop = threading.Event()
         self.sim = {}                   # path -> (group number, sharpest?) from the last similar-photo search
         self.sim_groups = []
+        self._big_for = self._big_entry = None     # the photo in the panel on the right
         self._sigs = {}                 # path|size|mtime -> signature, for this session
         self.sim_busy = False
         self._exif = {}                 # path -> EXIF fields read for the details panel
@@ -64,8 +59,9 @@ class LibraryTab(QtWidgets.QWidget):
         self.batch_left = 0             # photos still to develop in a batch
         self.batch_stop = threading.Event()
         self._build()
-        for i in range(2):
-            threading.Thread(target=self._thumb_worker, daemon=True, name=f"library-thumbs-{i}").start()
+        self.loader = ThumbLoader(self.thumbs, 2, name="library-thumbs")
+        self.loader.ready.connect(self._thumb_ready)
+        self.loader.again.connect(self._thumbs_again)
         QtCore.QTimer.singleShot(0, self._restore)
 
     # ================================================================ layout
@@ -84,6 +80,12 @@ class LibraryTab(QtWidgets.QWidget):
         self.pair_chk.setChecked(bool(core.load_state().get("library_pairs", True)))
         self.pair_chk.setToolTip("A RAW and the JPEG the camera saved with it show as one photo; tags, "
                                  "ratings and labels go to both")
+        self.ir_chk = QtWidgets.QCheckBox("Infrared thumbnails")
+        self.ir_chk.setChecked(IT.enabled())
+        self.ir_chk.setToolTip("Show photos the way you edited them, or in a quick look for their filter tag, "
+                               "here, in Review and in Develop's filmstrip. Off: the camera's own picture.")
+        self.ir_chk.toggled.connect(lambda on: (core.save_state({"infrared_thumbs": on}),
+                                                photo_hub().looksChanged.emit(None)))
         self.sub_chk = QtWidgets.QCheckBox("Include subfolders")
         self.show_box.activated.connect(lambda _=0: self.refresh())
         self.pair_chk.toggled.connect(lambda on: (core.save_state({"library_pairs": on}), self.load_folder()))
@@ -99,7 +101,7 @@ class LibraryTab(QtWidgets.QWidget):
              button("Refresh", self._refresh_now, "Read the folders and photos again from disk (Ctrl+R)"),
              accent(button("Import from card...", self.import_dialog,
                            "Copy new photos from a memory card into your photo folder"))],
-            [hint("Show", wrap=False), self.show_box, 6, self.pair_chk, 6, self.sub_chk, 10, self.count_lbl]))
+            [hint("Show", wrap=False), self.show_box, 6, self.pair_chk, 6, self.sub_chk, 6, self.ir_chk, 10, self.count_lbl]))
 
         split = QtWidgets.QSplitter(Qt.Horizontal)
         from .foldertree import FolderTree
@@ -149,6 +151,9 @@ class LibraryTab(QtWidgets.QWidget):
         self.batch_stop_btn = button("Stop developing", self._batch_stop, "Stop after the photo being developed")
         self.batch_stop_btn.setEnabled(False)
         s.row(accent(button("Open in Develop", self.open_develop)))
+        s.row(even(2, button("Compare", self.compare, "Look at the selected photos side by side with linked zoom (C)"),
+                   button("Full screen", lambda: self.view_large(True),
+                          "The selected photo on the whole screen; Left / Right for the others (F11)")))
         s.row(even(2, button("Clean selected...", self.clean_selected), self.batch_btn,
                    button("Send to GIMP", self.send_gimp), button("Show in folder", self.show_in_folder),
                    (self.batch_stop_btn, 2)))
@@ -246,6 +251,7 @@ class LibraryTab(QtWidgets.QWidget):
 
         keys = [(Qt.Key_0 + n, lambda n=n: self.rate(n)) for n in range(6)] + [(Qt.Key_R, lambda: self.rate(-1))]
         keys += [(Qt.Key_F1 + i, lambda lab=lab: self.toggle_label(lab)) for i, lab in enumerate(LB.LABELS)]
+        keys += [(Qt.Key_C, self.compare), (Qt.Key_F11, lambda: self.view_large(True))]
         for key, fn in keys:
             sc = QtGui.QShortcut(QtGui.QKeySequence(key), self)
             sc.setContext(Qt.WidgetWithChildrenShortcut)
@@ -603,8 +609,8 @@ class LibraryTab(QtWidgets.QWidget):
             b.setChecked(lab in e["labels"])
         self._show_rating(e.get("rating") or 0)
         icon = self.thumbs.get(str(e["path"]))
-        self._big_for = str(e["path"])
-        threading.Thread(target=self._load_big, args=(e["path"],), daemon=True).start()
+        self._big_for, self._big_entry = str(e["path"]), e
+        threading.Thread(target=self._load_big, args=(e,), daemon=True).start()
         if icon is not None:
             self.big.set_image(icon.pixmap(TW, TH))
 
@@ -622,9 +628,13 @@ class LibraryTab(QtWidgets.QWidget):
             ex = {}
         self.bridge.message.emit("exif", (str(path), ex))
 
-    def _load_big(self, path):
+    def _load_big(self, e):
+        path = e["path"]
+        time.sleep(0.1)
+        if self._big_for != str(path):                # arrowing past it
+            return
         try:
-            rgb = RU.load_rgb(path, 700)
+            rgb = IT.picture(path, [o for o in (e["twin"], *e["outputs"]) if o], 700)
             self.bridge.message.emit("big", (str(path), np_to_qimage(rgb)))
         except Exception:
             pass
@@ -649,37 +659,34 @@ class LibraryTab(QtWidgets.QWidget):
                 if idx.isValid():
                     rows.add(idx.row())
         for row in sorted(rows, reverse=True):
-            p = str(self._entry(g.item(row))["path"])
-            if p in self.thumbs:
-                self.thumbs.touch(p)
-                continue
-            if p in self.wanted:
-                continue
-            self.wanted.add(p)
-            self.thumb_q.put(p)
+            e = self._entry(g.item(row))
+            self.loader.want(str(e["path"]), (e["twin"], *e["outputs"]))
 
-    def _thumb_worker(self):
-        while True:
-            src = self.thumb_q.get()
-            try:
-                self.bridge.message.emit("thumb", (src, np_to_qimage(RU.thumbnail(src, self.thumb_dir))))
-            except Exception as e:
-                core.alog(f"Library: thumbnail failed for {src}: {e}", "warning")
-            finally:
-                self.wanted.discard(src)
+    def _thumb_ready(self, src, img):
+        icon = QtGui.QIcon(QtGui.QPixmap.fromImage(img))
+        for gone in self.thumbs.put(src, icon):
+            old = self.items.get(gone)
+            if old is not None:
+                old.setIcon(self.thumbs.placeholder())
+        it = self.items.get(src)
+        if it is not None:
+            it.setIcon(icon)
+
+    def _thumbs_again(self):
+        """Some photos look different now (edited, tagged): their pictures are made again."""
+        if not self.isVisible():
+            return                                    # showEvent asks for them
+        self.want_timer.start()
+        e = self._big_entry
+        if e is not None and str(e["path"]) in self.thumbs.stale:
+            threading.Thread(target=self._load_big, args=(e,), daemon=True).start()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._thumbs_again()
 
     def _on_message(self, kind, payload):
-        if kind == "thumb":
-            src, img = payload
-            icon = QtGui.QIcon(QtGui.QPixmap.fromImage(img))
-            for gone in self.thumbs.put(src, icon):
-                old = self.items.get(gone)
-                if old is not None:
-                    old.setIcon(self.thumbs.placeholder())
-            it = self.items.get(src)
-            if it is not None:
-                it.setIcon(icon)
-        elif kind == "big":
+        if kind == "big":
             src, img = payload
             if src == getattr(self, "_big_for", None):
                 pm = QtGui.QPixmap.fromImage(img)
@@ -769,6 +776,7 @@ class LibraryTab(QtWidgets.QWidget):
             return
         tag = tag or ""
         LB.tags().set(self._all_files(sel), tag)
+        photo_hub().looksChanged.emit(self._all_files(sel))
         for e in sel:
             e["tag"] = tag
         self._update_items(sel)
@@ -785,7 +793,9 @@ class LibraryTab(QtWidgets.QWidget):
         self._update_items(hit)
 
     def rate(self, n):
-        sel = self._selected()
+        self.rate_entries(self._selected(), n)
+
+    def rate_entries(self, sel, n):
         if not sel:
             return
         for e in sel:
@@ -904,6 +914,25 @@ class LibraryTab(QtWidgets.QWidget):
         core.alog(f"Library: rejected {len(losers)} similar photos")
 
     # ================================================================ hand-offs
+    def compare(self):
+        n = len(self._selected())
+        if n < 2:
+            self.status.emit("Select two or more photos to compare (Ctrl+click or Shift+click).")
+            return
+        self.view_large()
+        if n > CP.MOST:
+            self.status.emit(f"Comparing the first {CP.MOST} of the {n} selected photos.")
+
+    def view_large(self, full_screen=False):
+        """The selected photos in a window of their own: one, or side by side."""
+        sel = self._selected()
+        if not sel:
+            self.status.emit("Select a photo first.")
+            return
+        order = {id(e): i for i, e in enumerate(self.view)}
+        sel.sort(key=lambda e: order.get(id(e), 0))
+        self.viewer = CP.open_viewer(self, sel, self.view, self.rate_entries, self.openInDevelop.emit, full_screen)
+
     def open_develop(self):
         sel = self._selected()
         if sel:
@@ -1195,6 +1224,7 @@ class LibraryTab(QtWidgets.QWidget):
         core.alog(f"Library: imported {len(done)} files into {dest} ({ndup} duplicates skipped)")
         if tag:
             LB.tags().set(done, tag)
+            photo_hub().looksChanged.emit(done)
         msg = f"Imported {len(done)} photo{'s' if len(done) != 1 else ''} ({ndup} already there skipped)."
         self.notice.emit("Card import finished", msg, time.time() - getattr(self, "_import_t0", time.time()), False)
         if queue_it and done:
