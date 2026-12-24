@@ -380,12 +380,49 @@ def wb_gains(raw, wb=None):
     return wb / wb.min() if np.all(wb > 0) else np.ones(3)
 
 
+# Soft gamut: how far a colour is from grey, d = (largest channel - channel) / largest
+# channel, is 0 for grey, 1 at the edge of sRGB and more than 1 outside (that channel is
+# negative). Up to GAMUT_START nothing changes; from there on d is squeezed smoothly so
+# that GAMUT_LIMIT lands on the edge. The curve is the one of the ACES 1.3 Reference
+# Gamut Compression (a published algorithm).
+GAMUT_START, GAMUT_LIMIT, GAMUT_POWER = 0.8, 2.2, 1.2
+_GAMUT_SCALE = (GAMUT_LIMIT - GAMUT_START) / (
+    ((1 - GAMUT_START) / (GAMUT_LIMIT - GAMUT_START)) ** -GAMUT_POWER - 1) ** (1 / GAMUT_POWER)
+
+
+def compress_gamut(rgb, rows=256):
+    """Bring colours outside sRGB (negative channels) inside smoothly, so a very saturated
+    infrared sky keeps its gradient instead of being cut off at 0. rgb: float32 (h, w, 3),
+    changed in place and returned. Pixels closer to grey than GAMUT_START stay as they are."""
+    def squeeze(y):
+        band = rgb[y:y + rows]
+        top = band.max(-1)
+        hit = (top > 0) & (band.min(-1) < (1 - GAMUT_START) * top)
+        if not hit.any():
+            return
+        c, m = band[hit], top[hit][:, None]
+        d = (m - c) / m
+        n = np.maximum(d - GAMUT_START, 0) / _GAMUT_SCALE
+        squeezed = GAMUT_START + _GAMUT_SCALE * n / (1 + n ** GAMUT_POWER) ** (1 / GAMUT_POWER)
+        band[hit] = np.where(d > GAMUT_START, m * (1 - squeezed), c).astype(np.float32)
+
+    starts = range(0, rgb.shape[0], rows)
+    if len(starts) < 2:
+        for y in starts:
+            squeeze(y)
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max(1, min(4, os.cpu_count() or 1))) as ex:
+            list(ex.map(squeeze, starts))
+    return rgb
+
+
 def finish_camera_rgb(cam, raw, bps, wb=None, headroom=1.0, auto_bright=False, bright=1.0, orient=True,
-                      in_scale=None):
+                      in_scale=None, soft_gamut=False):
     """Camera RGB (uint16 from demosaic_u16, or float 0..1) -> white balance -> camera
     colour matrix -> sRGB (BT.709 curve) -> orientation. raw: anything with the
     rawpy colour fields (camera_whitebalance, daylight_whitebalance, rgb_xyz_matrix,
-    sizes.flip)."""
+    sizes.flip). soft_gamut: see compress_gamut (otherwise negative channels are cut at 0)."""
     if in_scale is None:
         in_scale = 1 / 65535.0 if cam.dtype == np.uint16 else 1.0
     gain = wb_gains(raw, wb)
@@ -399,6 +436,8 @@ def finish_camera_rgb(cam, raw, bps, wb=None, headroom=1.0, auto_bright=False, b
         cam_rgb = cam_xyz @ _XYZ_SRGB
         cam_rgb /= cam_rgb.sum(axis=1, keepdims=True)
         rgb = cv2.transform(rgb, np.linalg.inv(cam_rgb).astype(np.float32))
+        if soft_gamut:
+            rgb = compress_gamut(rgb)
 
     if auto_bright:                                   # like LibRaw: let 1% of pixels clip
         rgb /= max(float(np.percentile(rgb[::4, ::4], 99)), 1e-6)
@@ -421,12 +460,13 @@ def orient_like_camera(img, raw):
     return np.ascontiguousarray(img)
 
 
-def render_bayer(raw, bps, auto_bright=False, bright=1.0, wb=None, headroom=1.0, orient=True):
+def render_bayer(raw, bps, auto_bright=False, bright=1.0, wb=None, headroom=1.0, orient=True, soft_gamut=False):
     """Self-contained raw conversion (rawpy is used only to read the data), so
     the output is the same on every computer and every LibRaw version:
     black level -> camera white balance -> edge-aware demosaic -> camera colour
     matrix -> sRGB (BT.709 curve, as LibRaw) -> camera orientation."""
-    return finish_camera_rgb(demosaic_u16(raw), raw, bps, wb, headroom, auto_bright, bright, orient)
+    return finish_camera_rgb(demosaic_u16(raw), raw, bps, wb, headroom, auto_bright, bright, orient,
+                             soft_gamut=soft_gamut)
 
 
 def detect_raw(frame, sigma=8.0, min_frac=0.01, max_blob=2, iso_ratio=0.25):

@@ -82,14 +82,16 @@ def clean_raw_frame(fr, hotpixel_map=None):
     return int(mask.sum())
 
 
-def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0, denoise=True):
+def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0, denoise=True,
+               soft_gamut=False):
     """Load a photo for colour work. Returns (image as uint16 or uint8 RGB, info).
     RAW files (NEF/DNG/CR3...) are cleaned with the hot-pixel map first and rendered
     at 16 bits, exactly as the Clean tab's TIFF output - or, with headroom > 1, that
     many times darker so colours white balance pushes above white survive for the
     tone curve (info["headroom"]; build_steps brings the brightness back).
     denoise=False: RAW files without noise reduction (for stacking: averaging the
-    frames does it better, and noise reduction first would blur what they add)."""
+    frames does it better, and noise reduction first would blur what they add).
+    soft_gamut=True: colours too saturated for sRGB keep their gradients (RAW files)."""
     path = Path(path)
     import ir_hotpixel_fix as H
     info = {"path": str(path), "name": path.name}
@@ -103,8 +105,9 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
                     pass
                 info["repaired"] = clean_raw_frame(fr, hotpixel_map)
             wb = H.resolve_wb(fr.raw, H.parse_raw_wb(raw_wb))
-            out = H.render_bayer(fr.raw, 16, wb=wb, headroom=headroom)
+            out = H.render_bayer(fr.raw, 16, wb=wb, headroom=headroom, soft_gamut=soft_gamut)
             info["headroom"] = float(headroom)
+            info["soft_gamut"] = bool(soft_gamut)
             if wb is not None:
                 info["raw_wb"] = [round(float(x), 3) for x in wb]
         finally:
@@ -351,8 +354,9 @@ def _clip(x):
     return np.clip(x, 0.0, 1.0, out=x)
 
 
-def op_mixer(img, rows, const=(0, 0, 0), mono=False, gray=(40, 40, 20), gray_const=0, amount=100):
-    """Channel mixer, Photoshop style: rows = output R, G, B; values in percent."""
+def op_mixer(img, rows, const=(0, 0, 0), mono=False, gray=(40, 40, 20), gray_const=0, amount=100, soft=False):
+    """Channel mixer, Photoshop style: rows = output R, G, B; values in percent.
+    soft: a mix that subtracts channels keeps its gradients where one would go below 0."""
     if mono:
         g = np.array(gray, np.float32) / 100
         y = img @ g + gray_const / 100
@@ -364,6 +368,9 @@ def op_mixer(img, rows, const=(0, 0, 0), mono=False, gray=(40, 40, 20), gray_con
             m = np.eye(3, dtype=np.float32) + (m - np.eye(3, dtype=np.float32)) * a
         k = np.array(const, np.float32)[:, None] / 100 * float(amount) / 100
         out = cv2.transform(np.ascontiguousarray(img, np.float32), np.hstack([m, k]))
+        if soft and (m < 0).any():
+            import ir_hotpixel_fix as H
+            out = H.compress_gamut(out)
     return _clip(out)
 
 
@@ -759,6 +766,9 @@ def default_params():
         # lens (ir_lens): lensfun profile and / or a flat field
         "lens_on": False, "lens_name": "", "lens_dist": True, "lens_tca": False, "lens_vig": True,
         "flat": "", "flat_strength": 100,
+        # colours too saturated for sRGB: "soft" keeps their gradients, "clip" cuts them off (edits
+        # from before 1.7.5 have no value and stay "clip"; Develop starts new photos with "soft")
+        "gamut": "clip",
     }
 
 
@@ -774,12 +784,18 @@ def merge_params(p):
     return d
 
 
+def wb_stops(v):
+    """Temperature / Tint slider (-200..200) -> stops. Up to 100 it is 0.6 stops per 100 (as
+    before 1.7.5); beyond, it speeds up smoothly to 3 stops at 200, for infrared filters."""
+    a = abs(float(v)) / 100
+    return math.copysign(0.6 * (a + 3 * max(a - 1, 0.0) ** 2), float(v))
+
+
 def wb_gains(p):
     """White-balance gains: picked neutral x temperature/tint sliders."""
     g = np.array(p.get("wb", [1, 1, 1]), np.float64)
-    t = float(p.get("temp", 0)) / 100
-    ti = float(p.get("tint", 0)) / 100
-    g = g * np.array([2 ** (0.6 * t), 2 ** (-0.6 * ti), 2 ** (-0.6 * t)])
+    t, ti = wb_stops(p.get("temp", 0)), wb_stops(p.get("tint", 0))
+    g = g * np.array([2 ** t, 2 ** -ti, 2 ** -t])
     return g
 
 
@@ -816,7 +832,7 @@ def build_steps(params, action_steps=(), headroom=1.0):
     ident = [[100, 0, 0], [0, 100, 0], [0, 0, 100]]
     if p["mono"] or p["mixer"] != ident or any(p["const"]):
         steps.append({"op": "mixer", "rows": p["mixer"], "const": p["const"], "mono": p["mono"],
-                      "gray": p["gray"], "amount": p["swap_amount"]})
+                      "gray": p["gray"], "amount": p["swap_amount"], "soft": p["gamut"] == "soft"})
     if p["auto_levels"] or p.get("auto_color"):
         steps.append({"op": "auto_levels", "per_channel": True, "neutral_mid": bool(p.get("auto_color"))})
     if p["black"] or p["white"] != 255 or abs(float(p["gamma"]) - 1) > 1e-3:
@@ -1174,7 +1190,8 @@ def run_step(img, s, ctx, i):
         out = op_white_balance(img, s.get("gains", (1, 1, 1)), s.get("ev", 0), bool(s.get("exact")))
     elif op == "mixer":
         out = op_mixer(img, s.get("rows"), s.get("const", (0, 0, 0)), s.get("mono", False),
-                       s.get("gray", (40, 40, 20)), s.get("gray_const", 0), s.get("amount", 100))
+                       s.get("gray", (40, 40, 20)), s.get("gray_const", 0), s.get("amount", 100),
+                       bool(s.get("soft")))
     elif op == "hsl":
         out = op_hsl(img, s.get("master", (0, 0, 0)),
                      [(tuple(r[0]), r[1], r[2], r[3]) for r in s.get("ranges", [])],

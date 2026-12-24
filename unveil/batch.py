@@ -136,7 +136,8 @@ def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quali
                             - math.log2(headroom), highlights=hl)
         params["exposure"] = 0.0                       # Darktable applied it already
     else:
-        img, _ = C.load_photo(src, hotpixel_map, raw_wb=raw_wb, headroom=headroom)
+        img, _ = C.load_photo(src, hotpixel_map, raw_wb=raw_wb, headroom=headroom,
+                              soft_gamut=params["gamut"] == "soft")
     info = {}
     result = render(img, params, settings.get("steps") or [], src, headroom, info=info)
     result = resize_long(result, long_edge)

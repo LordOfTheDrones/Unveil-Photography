@@ -18,6 +18,16 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.7.5
+  - Strong infrared colours keep their gradients: colours too saturated for a normal
+    photo used to be cut off while a RAW file was developed, which could turn a sky into
+    one flat colour. They are now squeezed in smoothly, also in channel mixes that
+    subtract a channel. Develop > White balance and exposure > "Keep gradients in very
+    strong colours". On for photos you open from now on; edits you already saved keep
+    looking the same until you tick it, and it stays off for NDVI.
+  - Temperature and Tint go to 200: beyond 100 they get stronger quickly (3 stops at
+    200, was 0.6 at most). Settings up to 100 do exactly what they did.
+
 New in 1.7.4
   - Two new filter tags in the Library: 470nm (hyper color: near-natural colour with an
     infrared tint) and 850nm (deep infrared, black and white), each with its own looks.
