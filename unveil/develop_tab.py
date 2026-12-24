@@ -31,7 +31,8 @@ from . import lenses as LN
 from .core import C, F, H, R
 from . import batch as BT
 from .develop_panels import Filmstrip, LookBrowser, ToolStrip
-from .widgets import (Section, SliderRow, FillSlider, Bridge, ElideLabel, PhotoCanvas, accent, button, choose_wb, even, flat,
+from .widgets import (Section, SliderRow, FillSlider, Bridge, ElideLabel, PhotoCanvas, Toast, WrapBar, accent, button, choose_wb,
+                      even, flat,
                       hbox, hint, np_to_qimage, scroll_panel, title, tool_button, COLORS)
 
 Qt = QtCore.Qt
@@ -41,6 +42,7 @@ SWAPS = [("Red <> Blue", C.SWAP_RB), ("Red <> Green", [[0, 100, 0], [100, 0, 0],
          ("R>G>B>R", [[0, 100, 0], [0, 0, 100], [100, 0, 0]]),
          ("R>B>G>R", [[0, 0, 100], [100, 0, 0], [0, 100, 0]]),
          ("No swap", [[100, 0, 0], [0, 100, 0], [0, 0, 100]])]
+PANEL_MIN = 300                  # the settings on the right are at least this wide
 SAVE_FORMATS = {"TIFF (16-bit)": ".tif", "JPEG": ".jpg", "PNG (16-bit)": ".png",
                 "Layers for GIMP / Krita (.ora)": ".ora"}
 RETOUCH = ("spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local")   # this photo's own
@@ -277,13 +279,13 @@ class DevelopTab(QtWidgets.QWidget):
         ll.setSpacing(0)
         self.canvas = PhotoCanvas()
         self.canvas.fit_margin = 16
+        self.toast = Toast(self.canvas)
+        self._toast_next = None                 # what to say when the RAW file has been developed again
         self.canvas.viewChanged.connect(lambda quick: self.request(not quick))
         self.canvas.picked.connect(self._picked)
         ll.addWidget(self.canvas, 1)
         # --- videos: which frame is shown (the look is applied to every frame when saving)
-        self.vid_row = QtWidgets.QWidget()
-        vl = QtWidgets.QHBoxLayout(self.vid_row)
-        vl.setContentsMargins(16, 4, 16, 4)
+        self.vid_row = vl = WrapBar((16, 4, 16, 4))
         vl.addWidget(QtWidgets.QLabel("Frame"))
         self.vid_slider = FillSlider()
         self.vid_slider.setAccessibleName("Frame")
@@ -305,11 +307,8 @@ class DevelopTab(QtWidgets.QWidget):
         self.vid_row.setVisible(False)
         ll.addWidget(self.vid_row)
 
-        bar = QtWidgets.QHBoxLayout()
-        bar.setContentsMargins(16, 4, 16, 10)
-        bar.setSpacing(6)
+        bar = WrapBar((16, 4, 16, 10))
         bar.addWidget(button("Open...", self.open_dialog, "Open a photo or video"))
-        bar.addSpacing(6)
         self.info_lbl = ElideLabel()
         bar.addWidget(self.info_lbl, 1)
 
@@ -325,7 +324,6 @@ class DevelopTab(QtWidgets.QWidget):
                                 "Double-click it to centre it; Shift+Left / Right moves it.")
         self.clip_chk = toggle("Clipping", "Show where the photo's channels are clipped before colouring (J): clipped "
                                "channels in their own colour, all three white, pure black dark blue")
-        bar.addSpacing(6)
         bar.addWidget(button("Fit", lambda: self.canvas.fit(), "The whole photo (F, or double-click the photo)"))
         bar.addWidget(button("100%", lambda: self.canvas.set_zoom(1.0),
                              "Every pixel (1, or double-click the photo). Ctrl+wheel zooms, drag to pan."))
@@ -333,7 +331,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.zoom_lbl.setMinimumWidth(44)
         self.zoom_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         bar.addWidget(self.zoom_lbl)
-        ll.addLayout(bar)
+        ll.addWidget(bar)
         self.film = Filmstrip()
         self.film.picked.connect(self._open_from_film)
         ll.addWidget(self.film)
@@ -354,7 +352,7 @@ class DevelopTab(QtWidgets.QWidget):
         side = QtWidgets.QWidget()
         side.setObjectName("panel")
         side.setAttribute(Qt.WA_StyledBackground, True)
-        side.setMinimumWidth(340)
+        side.setMinimumWidth(PANEL_MIN)
         sl = QtWidgets.QVBoxLayout(side)
         sl.setContentsMargins(0, 0, 0, 0)
         sl.setSpacing(0)
@@ -375,7 +373,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.stack = QtWidgets.QStackedWidget()
         self.pages, self.page_areas = {}, {}
         for key, *_ in TOOLS:
-            area, self.pages[key] = scroll_panel(340)
+            area, self.pages[key] = scroll_panel(PANEL_MIN)
             self.page_areas[key] = area
             self.stack.addWidget(area)
         self.panel = self.pages["adjust"]
@@ -408,6 +406,11 @@ class DevelopTab(QtWidgets.QWidget):
         self._build_controls()
         for lay_ in self.pages.values():
             lay_.addStretch(1)
+        # as narrow as it goes without cutting anything off (letters are wider on some computers)
+        need = max(a.widget().minimumSizeHint().width() + a.verticalScrollBar().sizeHint().width()
+                   for a in self.page_areas.values())
+        for w in (side, *self.page_areas.values()):
+            w.setMinimumWidth(max(PANEL_MIN, need))
         t = st.get("develop_tool", "look")
         self.show_tool(t if t in TITLES else "look", start=False)
         self._undo_buttons()
@@ -1588,6 +1591,8 @@ class DevelopTab(QtWidgets.QWidget):
         self._undo_buttons()
         p = self.src_info.get("path")
         if H.is_raw(Path(p)) and before != self._raw_settings():
+            if before[0] != self.rawwb_box.currentText():
+                self._wb_busy()
             self.load(p, keep_view=True)
             return
         if any(was.get(k) != self.params.get(k) for k in PREPARED):
@@ -1717,13 +1722,23 @@ class DevelopTab(QtWidgets.QWidget):
         if p and H.is_raw(Path(p)) and not self._dt_active():
             self.load(p, keep_view=True)
 
-    def _raw_wb_changed(self):
+    def _raw_wb_changed(self, title="White balance changed", text=""):
+        """Develop the RAW file again with the white balance now chosen, and say so on the photo."""
         core.alog(f"Develop: RAW white balance -> {self.rawwb_box.currentText()}")
         p = self.src_info.get("path")
         if p and H.is_raw(Path(p)):
+            self._wb_busy(title, text)
             self.load(p, keep_view=True)
         else:
             self.status.emit("RAW white balance applies to NEF/DNG files; for TIFF/JPEG use Pick neutral.")
+
+    def _wb_busy(self, title="White balance changed", text=""):
+        self._toast_next = (title, text or f"Now: {self.rawwb_box.currentText()}")
+        self.toast.say("Changing the white balance...", "Developing the photo again.", "busy")
+
+    def _warn(self, title, text):
+        self.toast.say(title, text, "warn")
+        self.status.emit(f"{title}: {text}" if text else title)
 
     def toggle_pick(self):
         if self.src is None:
@@ -1746,14 +1761,14 @@ class DevelopTab(QtWidgets.QWidget):
         """(path, camera, tag) of the RAW photo on screen, or None after saying what is missing."""
         p = self.src_info.get("path")
         if self.src is None or self.loading or not p or not H.is_raw(Path(p)):
-            self.status.emit("Open the camera's RAW file first (NEF, CR3, DNG...).")
+            self._warn("This needs a RAW file", "Open the camera's own file first (NEF, CR3, DNG...).")
             return None
         tag, camera = LB.tags().get(p), LB.camera_of(p)
         if not tag:
-            self.status.emit("Choose this photo's filter first (Look panel > Filter).")
+            self._warn("Choose the filter first", "Look panel > Filter: the filter this photo was taken with.")
             return None
         if not camera:
-            self.status.emit("This file doesn't say which camera took it.")
+            self._warn("Unknown camera", "This file doesn't say which camera took it.")
             return None
         return p, camera, tag
 
@@ -1790,14 +1805,15 @@ class DevelopTab(QtWidgets.QWidget):
             g = C.measure_raw_wb(path, x / w, y / h, radius)
             name = LB.filter_wb().add(camera, tag, g, path)
         except (ValueError, OSError) as e:
-            self.status.emit(f"White balance not saved: {e}.")
+            self._warn("White balance not saved", f"{str(e)[:1].upper()}{str(e)[1:]}. Click 'Save for this filter' and "
+                       "try another spot.")
             return
         core.alog(f"Develop: white balance for {camera}, {tag} -> {[round(v, 3) for v in g]} from {Path(path).name}")
         choose_wb(self.rawwb_box, name)
         self.reset_wb()                           # a neutral picked before would come on top of it
         self._refresh_wb_lists()
-        self._raw_wb_changed()
-        self.status.emit(f"Saved. {LB.FILTERS[tag][0]} photos from the {camera} now start with this white balance.")
+        self._raw_wb_changed("White balance saved and applied", f"{LB.FILTERS[tag][0]} photos from the {camera} "
+                             "start with it from now on. Photos you have already edited don't change.")
 
     def forget_filter_wb(self):
         got = self._filter_wb_photo()
@@ -1815,8 +1831,9 @@ class DevelopTab(QtWidgets.QWidget):
             return
         core.alog(f"Develop: forgot the white balance for {camera}, {tag}")
         self._refresh_wb_lists()
-        self.status.emit(f"Forgotten: new photos with {what} start with the built-in white balance. "
-                         "This photo hasn't changed.")
+        text = f"New photos with {what} start with the built-in white balance. This photo hasn't changed."
+        self.toast.say("Saved white balance forgotten", text)
+        self.status.emit(f"Forgotten: {text}")
 
     def _show_own_wb(self):
         """Say whether a white balance of your own is saved for this photo's camera and filter."""
@@ -2024,6 +2041,8 @@ class DevelopTab(QtWidgets.QWidget):
         mp = mp if mp and Path(mp).is_file() else None
         restored = None
         if not keep_view:
+            self._toast_next = None
+            self.toast.hide()
             self.flush_settings()                     # the photo being left keeps its edit
             self._suspend_autosave = True
             restored = DS.get(path)
@@ -2229,6 +2248,9 @@ class DevelopTab(QtWidgets.QWidget):
             self._set_info(f"{info['name']}  -  {w} x {h}, {bits}-bit{rep}")
         self._video_mode(info.get("kind") == "video")
         self._show_own_wb()
+        if self._toast_next is not None:
+            self.toast.say(*self._toast_next)
+            self._toast_next = None
         wbtxt = f" with RAW white balance '{self.rawwb_box.currentText()}'" if info.get("raw_wb") else ""
         if info.get("original"):
             wbtxt = f" (the hot-pixel-cleaned copy of {Path(info['original']).name})"
@@ -3992,6 +4014,8 @@ class DevelopTab(QtWidgets.QWidget):
         elif kind == "load_error":
             path, e = payload
             self.loading = False
+            self._toast_next = None
+            self.toast.hide()
             if self._baseline is not None and self._settings_path and str(path) != str(self._settings_path):
                 self._apply_snapshot(self._baseline, self._cur_path())    # back to the photo still on screen
             self._suspend_autosave = False

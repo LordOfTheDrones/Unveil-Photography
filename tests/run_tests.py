@@ -3518,6 +3518,160 @@ def _():
         assert np.allclose(c.unmap_point(*c.map_point(x, y, 6000, 4000), 6000, 4000), (x, y), atol=0.01)
 
 
+def _drag(w, x0, xs, y=None):
+    """Press at x0, move over xs and let go, with real mouse events."""
+    from PySide6 import QtCore, QtTest, QtWidgets
+    y = w.height() // 2 if y is None else y
+    left, P = QtCore.Qt.LeftButton, lambda x: QtCore.QPoint(int(round(x)), y)
+    QtTest.QTest.mousePress(w, left, pos=P(x0))
+    for x in xs:
+        QtTest.QTest.mouseMove(w, P(x))
+        QtWidgets.QApplication.processEvents()
+    QtTest.QTest.mouseRelease(w, left, pos=P(xs[-1]))
+
+
+@check("sliders and the before / after divider can be dragged with the mouse")
+def _():
+    from PySide6 import QtWidgets
+    from unveil import widgets as UW
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    box = QtWidgets.QWidget()
+    row = UW.SliderRow(QtWidgets.QGridLayout(box), "Exposure", -3, 3, 0.0, "{:+.2f} EV", 0.0)
+    box.resize(300, 60)
+    box.show()
+    app.processEvents()
+    moved, done = [], []
+    row.moved.connect(moved.append)
+    row.done.connect(done.append)
+    s = row.slider
+    _drag(s, s._x(0), (180, 210, 240))
+    want = s._value_at(240) / 100
+    assert abs(row.value() - want) < 0.02 and want > 1, (row.value(), want)
+    assert len(moved) >= 3 and done == [row.value()] and not s.isSliderDown(), (moved, done)
+    box.close()
+
+    cv = UW.PhotoCanvas()
+    cv.resize(600, 400)
+    cv.show()
+    cv.set_photo_size(600, 400)
+    cv.img = cv.before = UW.np_to_qimage(scene(600, 400))
+    cv.update()
+    app.processEvents()
+    x = cv.divider_x()
+    _drag(cv, x, (x - 40, x - 100, x - 150), y=30)
+    assert abs(cv.divider_x() - (x - 150)) < 3 and cv._divider_grab is None, (x, cv.divider_x())
+    here = cv.divider
+    _drag(cv, 100, (140,), y=300)
+    assert cv.divider == here, "let go of it"
+    cv.close()
+
+
+@check("Develop: in a half-width window the settings can still be made wider and narrower")
+def _():
+    from PySide6 import QtWidgets
+    from unveil import develop_tab as DV
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    dv = DV.DevelopTab(Main())
+    try:
+        dv.show()
+        for w in (1500, 960, 768):
+            dv.resize(w, 700)
+            for _i in range(5):
+                app.processEvents()
+            got = []
+            for right in (0, w):
+                dv.splitter.setSizes([w - right, right])
+                app.processEvents()
+                got.append(dv.splitter.sizes()[1])
+            assert dv.width() == w and got[1] - got[0] >= 100, (w, dv.width(), got)
+            # nothing below the photo is cut off or on top of something else
+            bar = dv.zoom_lbl.parentWidget()
+            kids = [c for c in bar.findChildren(QtWidgets.QWidget) if c.parentWidget() is bar and c.isVisible()]
+            assert len(kids) >= 7
+            for i, a in enumerate(kids):
+                assert bar.rect().contains(a.geometry()), (w, a.geometry(), bar.rect())
+                assert not any(a.geometry().intersects(b.geometry()) for b in kids[i + 1:])
+        for k, area in dv.page_areas.items():
+            dv.show_tool(k)
+            app.processEvents()
+            assert area.viewport().width() >= area.widget().minimumSizeHint().width(), k
+    finally:
+        dv.close()
+
+
+@check("Develop: a message on the photo says when its RAW white balance has changed")
+def _():
+    from PySide6 import QtWidgets
+    from unveil import develop_store as DS
+    from unveil import develop_tab as DV
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    f, f2 = TMP / "toast.NEF", TMP / "toast2.NEF"
+    for x in (f, f2):
+        x.write_bytes(b"x" * 100)
+    fail = []
+
+    def fake(path, mp=None, raw_wb="as-shot", headroom=1.0, soft_gamut=False, **k):
+        if fail:
+            raise ValueError("broken")
+        return (scene(300, 200).astype(np.uint16) * 60), {"path": str(path), "name": Path(path).name, "kind": "raw",
+                                                          "headroom": headroom, "soft_gamut": soft_gamut}
+    real, C.load_photo = C.load_photo, fake
+    dv = DV.DevelopTab(Main())
+
+    def wait():
+        t0 = time.time()
+        while dv.loading and time.time() - t0 < 20:
+            app.processEvents()
+            time.sleep(0.01)
+        assert not dv.loading
+
+    def shown():
+        return dv.toast.title.text() if not dv.toast.isHidden() else None
+    try:
+        dv.show()
+        dv.load(f)
+        wait()
+        assert shown() is None, "opening a photo says nothing"
+        dv.rawwb_box.setCurrentText("Auto (each photo)")
+        dv._raw_wb_changed()
+        assert shown().startswith("Changing") and not dv.toast.timer.isActive()
+        wait()
+        assert shown() == "White balance changed" and "Auto" in dv.toast.text.text() and dv.toast.timer.isActive()
+        for w in (900, 700):
+            dv.resize(w, 600)
+            app.processEvents()
+            assert dv.canvas.rect().contains(dv.toast.geometry()), (w, dv.toast.geometry(), dv.canvas.rect())
+        _drag(dv.toast, 20, (20,))
+        assert shown() is None, "a click closes it"
+        dv._commit_edit()
+        dv.undo()
+        wait()
+        assert shown() == "White balance changed" and "As shot" in dv.toast.text.text(), dv.toast.text.text()
+        dv.load(f2)
+        assert shown() is None
+        wait()
+        assert shown() is None, "nor does the next photo"
+        dv.toggle_filter_pick()
+        assert shown() == "Choose the filter first" and not dv.canvas.picking
+        fail.append(1)
+        dv._raw_wb_changed()
+        wait()
+        assert shown() is None, "it never says changed when developing failed"
+    finally:
+        C.load_photo = real
+        DS.forget(f)
+        DS.forget(f2)
+        dv.close()
+
+
 @check("Clean and Combine: strong colours keep gradients, except NDVI tags and sets queued before")
 def _():
     from unveil import combine as CB
