@@ -180,9 +180,20 @@ class MasksPart:
     def brush_stroke_done(self, view_pts, erase):
         if self.base is None or not view_pts:
             return
+        stroke = self._stroke(view_pts, erase, self.brush_size_row.value(), self.brush_softness(),
+                              float(self.brush_flow_row.value()) / 100.0)
+        sh = self._brush_shape(create=True)
+        if sh is None:
+            return
+        sh["strokes"].append(stroke)
+        self._show_adj()
+        self.request(True)
+
+    def _stroke(self, view_pts, erase, size, softness, strength=1.0):
+        """A brush stroke on the preview as it is stored. size: radius in % of the photo's width."""
         _, k = self._ref_scale()
         W, _H = self._base_wh()
-        r_store = float(self.brush_size_row.value()) / 100.0 * W / max(k, 1e-9)
+        r_store = float(size) / 100.0 * W / max(k, 1e-9)
         pts = []
         for x, y in view_pts:
             q = self._store_pt(x, y)
@@ -191,13 +202,8 @@ class MasksPart:
         last = self._store_pt(*view_pts[-1])
         if len(view_pts) > 1 and (pts[-1][0], pts[-1][1]) != (round(last[0], 1), round(last[1], 1)):
             pts.append([round(last[0], 1), round(last[1], 1)])
-        sh = self._brush_shape(create=True)
-        if sh is None:
-            return
-        sh["strokes"].append({"pts": pts, "r": round(r_store, 2), "feather": round(self.brush_softness(), 3),
-                              "strength": round(float(self.brush_flow_row.value()) / 100.0, 3), "erase": bool(erase)})
-        self._show_adj()
-        self.request(True)
+        return {"pts": pts, "r": round(r_store, 2), "feather": round(softness, 3), "strength": round(strength, 3),
+                "erase": bool(erase)}
 
     def brush_undo(self, *_):
         sh = self._brush_shape()

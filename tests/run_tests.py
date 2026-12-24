@@ -3115,6 +3115,17 @@ def _():
     assert not left and got["params"]["spots_ref"] == [600, 400] and got["params"]["local"] == []
     got, left = EC.merge(EC.fresh(files[2]), src, ["spots"])
     assert not left and got["params"]["spots_ref"] == [600, 400] and len(got["params"]["spots"]) == 1
+    # a painted skin area is placed in the same way; picked skin goes without it
+    st = {"pts": [[1, 2]], "r": 9, "feather": 0.5, "strength": 1.0, "erase": False}
+    face = EC.fresh(files[0])
+    face["params"].update(skin=[[0.1, 0.2, 0.3]], skin_area=[st], spots_ref=[600, 400])
+    got, left = EC.merge(own, face, ["skin", "skin_area"])
+    assert left == ["skin_area"] and got["params"]["skin"] and not got["params"]["skin_area"]
+    got, left = EC.merge(own, face, ["skin_area", "spots", "masks"])
+    assert not left and got["params"]["skin_area"] == [st] and got["params"]["spots_ref"] == [600, 400]
+    got, left = EC.merge(face, src, ["spots"])
+    assert not left and got["params"]["skin_area"] == [st] and len(got["params"]["spots"]) == 1
+    assert EC.merge(face, dict(src, params=dict(src["params"], spots_ref=[3000, 2000])), ["spots"])[1] == ["spots"]
     assert EC.used(src, "look") and EC.used(src, "crop") and not EC.used(src, "masks") and not EC.used(src, "tone")
     # onto photos: one with an edit, one tagged, one without anything; the edit's own photo is left out
     DS.put(files[0], src)
@@ -5568,6 +5579,51 @@ def _():
     assert np.array_equal(G.skin_weight(ra, one), G.skin_weight(ra, [one]))
     old, new = (C.build_steps({"skin": s}) for s in (pick, [pick]))
     assert old == new
+    # a painted area: protected only there, or (begun by erasing) everywhere but there
+    here = {"base_wh": (w, h), "ref": (w, h)}
+
+    def stroke(x, y, erase=False, r=45):
+        return {"pts": [[x - w / 2, y - h / 2]], "r": r, "feather": 0.3, "strength": 1.0, "erase": erase}
+
+    def painted(ctx, *strokes, **kw):
+        st = C.build_steps(dict(aero.get("params") or {}, skin=pick, skin_area=list(strokes), **kw), aero["steps"])
+        c = C.measure(st, a, w, ctx)
+        return st, c, C.run_steps(a.copy(), st, dict(c, scale=1.0, full_width=w, origin=(0, 0)))
+    face, door = (slice(285, 315), slice(305, 335)), (slice(285, 315), slice(385, 415))
+    everywhere = run(skin=pick)[2]
+
+    def near(x, y, area):
+        return np.abs(x[area] - y[area]).mean()
+    apart = near(everywhere, look, door)
+    assert apart > 0.05
+    _st, _c, only = painted(here, stroke(320, 300))
+    assert near(only, everywhere, face) < 1e-3 and near(only, look, door) < 1e-3
+    _st, _c, but = painted(here, stroke(400, 300, True))
+    assert near(but, everywhere, face) < 1e-3 and near(but, look, door) < 1e-3
+    _st, _c, again = painted(here, stroke(400, 300, True), stroke(400, 300))
+    assert near(again, everywhere, door) < 1e-3
+    # no area: the very same recipe as before 1.19; one from a photo of another shape is left out
+    assert C.build_steps({"skin": pick, "skin_area": []}) == C.build_steps({"skin": pick})
+    assert "skin_area" not in C.build_steps({"skin": pick})[0]
+    assert np.array_equal(painted(dict(here, ref=(h, w)), stroke(320, 300))[2], everywhere)
+    # in bands, in a crop, half size, and straightened and cropped as on the whole photo
+    st, c, _x = painted(here, stroke(320, 300), stroke(350, 330, True, 20))
+    full = C.run_steps(C.to_float(u), st, dict(c, scale=1.0, full_width=w, origin=(0, 0)))
+    assert np.abs(C.render_full(u, st, c, rows=90, workers=2) - full).max() < 2e-3
+    mg = C.step_margin(st, w, 1.0)
+    part = C.run_steps(C.to_float(u)[250 - mg:350 + mg, 270 - mg:400 + mg], st,
+                       dict(c, scale=1.0, full_width=w, origin=(270 - mg, 250 - mg)))
+    assert np.abs(part[mg:-mg, mg:-mg] - full[250:350, 270:400]).max() < 2e-3
+    f = next(s for s in st if s["op"] == "foliage")
+    big = C.skin_shown(a, f, dict(c, scale=1.0, origin=(0, 0)))
+    half = C.skin_shown(cv2.resize(a, (w // 2, h // 2), interpolation=cv2.INTER_AREA), f, dict(c, scale=0.5, origin=(0, 0)))
+    assert big[face].min() > 0.9 and big[door].max() < 0.01
+    assert np.abs(cv2.resize(big, (w // 2, h // 2), interpolation=cv2.INTER_AREA) - half).mean() < 0.01
+    p = dict(C.default_params(), spots_ref=[w, h], angle=4.0, crop=[0.3, 0.4, 0.8, 0.95])
+    cut = C.prepare(a, p)
+    turned = C.skin_shown(cut, f, dict(C.mask_context(p, w, h), scale=1.0, origin=(0, 0)))
+    want = C.prepare(np.dstack([big] * 3), p)[..., 0]
+    assert turned.shape == want.shape and np.abs(turned - want).mean() < 0.01 and want.max() > 0.9
     # nothing to tell apart (a grey card): nothing is called foliage
     assert G.foliage_stats(np.full((60, 80, 3), 0.4, np.float32))["on"] == 0
 
@@ -5836,8 +5892,50 @@ def _():
         dv.flush_settings()
         got = DS.get(f)["params"]
         assert got["skin"] == keep and got["foliage_hue"] == 30 and got["spots"][0]["kind"] == "fill"
+        # the area where it is protected
+        dv.skin_paint_btn.click()
+        assert dv.canvas.tool is dv.skin_tool and dv.skin_paint_btn.isChecked() and not dv.skin_clear_btn.isEnabled()
+
+        def drag(*pts, button=Qt.LeftButton):
+            mouse("Press", *pts[0], button)
+            for q in pts[1:]:
+                mouse("Move", *q, button)
+            mouse("Release", *pts[-1], button)
+        H_, W = dv.src.shape[:2]
+        drag((-400, 30), (-420, 40))                              # beside the photo: nothing
+        assert dv.params["skin_area"] == []
+        drag((100, 300), (140, 330))
+        drag((120, 330), button=Qt.RightButton)
+        one, two = dv.params["skin_area"]
+        assert not one["erase"] and two["erase"] and abs(one["pts"][0][0] - (100 - W / 2)) < 1.5
+        size = dv.skin_brush_row.value()
+        for k in (Qt.Key_BracketRight, Qt.Key_X):
+            app.sendEvent(dv.canvas, QtGui.QKeyEvent(QtCore.QEvent.KeyPress, k, Qt.NoModifier, "]" if k != Qt.Key_X else "x"))
+        assert dv.skin_brush_row.value() > size and dv.skin_erase_chk.isChecked()
+        dv.skin_erase_chk.setChecked(False)
+        dv._commit_edit()
+        assert dv._committed.what == "Protected skin area", dv._committed.what
+        dv.skin_show_chk.setChecked(True)
+        assert dv.req["skin_show"] if dv.req else True
+        dv.keyPressEvent(QtGui.QKeyEvent(QtCore.QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+        assert dv.canvas.tool is None and not dv.skin_paint_btn.isChecked()
+        dv.apply_preset(next(n for n in dv._all_looks() if "erochrome" in n))
+        assert dv.params["skin_area"] == [one, two], "stays with the photo"
+        dv.flush_settings()
+        assert DS.get(f)["params"]["skin_area"] == [one, two]
+        dv.clear_skin_area()
+        assert dv.params["skin_area"] == [] and not dv.skin_clear_btn.isEnabled()
+        dv._commit_edit()
+        dv.undo()
+        assert dv.params["skin_area"] == [one, two]
+        dv.skin_paint_btn.click()
+        dv.show_tool("masks")
+        assert dv.canvas.tool is None and not dv.skin_paint_btn.isChecked() and not dv.skin_show_chk.isChecked()
+        dv.show_tool("adjust")
+        dv.skin_paint_btn.click()
         dv.remove_skin()
         assert dv.params["skin"] is None and dv.skin_btn.text() == "Pick skin"
+        assert dv.params["skin_area"] == [] and dv.canvas.tool is None and not dv.skin_paint_btn.isEnabled()
         wait(lambda: not dv.req_event.is_set())
     finally:
         dv.close()

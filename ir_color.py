@@ -773,6 +773,8 @@ def default_params():
         # photo before white balance
         "foliage_hue": 0, "foliage_sat": 0, "foliage_light": 0, "foliage_size": 50,
         "skin": None, "skin_amount": 100, "skin_size": 50,
+        # where picked skin is protected: brush strokes as in a mask (ir_tone.area_mask); [] = everywhere
+        "skin_area": [],
         # detail (ir_retouch): amounts 0..100 (clarity, texture, dehaze -100..100)
         "nr_lum": 0, "nr_color": 0, "sharpen": 0, "sharpen_radius": 1.0, "sharpen_mask": 0,
         "clarity": 0, "texture": 0, "dehaze": 0,
@@ -944,6 +946,8 @@ def build_steps(params, action_steps=(), headroom=1.0):
         steps[look_from:] = [{"op": "foliage", "steps": _faded(steps[look_from:], share), "hue": p["foliage_hue"],
                               "sat": p["foliage_sat"], "light": p["foliage_light"], "size": p["foliage_size"],
                               "skin": skin, "skin_amount": p["skin_amount"], "skin_size": p["skin_size"]}]
+        if skin and p["skin_area"]:
+            steps[look_from]["skin_area"] = p["skin_area"]
         look_from = len(steps)
     if p["defringe"]:
         steps.append({"op": "defringe", "amount": p["defringe"], "radius": p["defringe_radius"]})
@@ -1326,6 +1330,21 @@ def step_margin(steps, full_width, scale):
     return m
 
 
+def _skin_area(img, s, ctx):
+    if not s.get("skin_area"):
+        return None
+    import ir_tone as T
+    return T.area_mask(s["skin_area"], ctx, *img.shape[:2])
+
+
+def skin_shown(img, s, ctx):
+    """Where a foliage step protects skin (0..1). img: the photo as it reaches that step."""
+    import ir_grade as G
+    if not s.get("skin"):
+        return np.zeros(img.shape[:2], np.float32)
+    return G.skin_protected(G._ratios(img, ctx.get("scale", 1.0)), s["skin"], s["skin_size"], _skin_area(img, s, ctx))
+
+
 def run_step(img, s, ctx, i):
     op = s.get("op")
     if op == "white_balance":
@@ -1417,7 +1436,7 @@ def run_step(img, s, ctx, i):
         if "foliage" not in own:
             own["foliage"] = G.foliage_stats(img, ctx.get("scale", 1.0))
         after = run_steps(img, s.get("steps") or [], dict(ctx, stats=own))
-        return G.op_foliage(img, after, own["foliage"], ctx.get("scale", 1.0),
+        return G.op_foliage(img, after, own["foliage"], ctx.get("scale", 1.0), skin_area=_skin_area(img, s, ctx),
                             **{k: s[k] for k in ("hue", "sat", "light", "size", "skin", "skin_amount", "skin_size")})
     elif op in ("curve", "grade", "points", "vignette", "defringe"):
         import ir_grade as G

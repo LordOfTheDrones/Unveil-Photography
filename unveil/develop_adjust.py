@@ -7,7 +7,7 @@ from . import core
 from . import darktable as DT
 from .core import C
 from .grade_widgets import ColorWheel, CurveEditor
-from .widgets import SliderRow, button, choose_wb, even, flat, hbox, hint
+from .widgets import SliderRow, button, choose_wb, even, flat, hbox, hint, set_tip
 from .develop_common import SWAPS, TONE_CURVES, _tip, GRADE_ZONES, CURVE_NAMES, POINT_SLIDERS, RAW_ENGINES
 
 
@@ -210,7 +210,7 @@ class AdjustPart:
     def _foliage_and_skin_card(self):
         s = self._section("Foliage and skin", "adjust", open_=False,
                           keys=("foliage_hue", "foliage_sat", "foliage_light", "foliage_size", "skin", "skin_amount",
-                                "skin_size"))
+                                "skin_size", "skin_area"))
         for label, key, lo, hi, fmt in (("Foliage hue", "foliage_hue", -180, 180, "{:+.0f}°"),
                                         ("Foliage saturation", "foliage_sat", -100, 100, "{:+.0f}"),
                                         ("Foliage lightness", "foliage_light", -100, 100, "{:+.0f}")):
@@ -222,12 +222,35 @@ class AdjustPart:
                                "Click someone's skin on the photo: the look then leaves it a natural pale tone "
                                "instead of turning it the colour of the plants. Click again to add places in "
                                "other light, such as the face and then a hand")
-        self.skin_del = button("Remove", self.remove_skin, "Forget the picked skin: the look colours it again")
+        self.skin_del = button("Remove", self.remove_skin,
+                               "Forget the picked skin and its painted area: the look colours it again")
         s.row(even(2, self.skin_btn, self.skin_del))
         self.skin_rows = [_tip(self._slider(s, "Protect skin", "skin_amount", 0, 100, "{:.0f}%", 100.0),
                                "How much of the look's colour is taken off the skin"),
                           _tip(self._slider(s, "Skin range", "skin_size", 0, 100, "{:.0f}", 50.0),
                                "How far from the picked place's colour skin may be. Less if other things change too")]
+        self.skin_paint_btn = button("Paint area", self.toggle_skin_paint,
+                                     "Choose where skin is protected, so clothes and doors of nearly the same colour keep "
+                                     "the look. Paint over the skin: only there is it protected. Or begin by erasing over "
+                                     "the clothes: everything else stays protected.\n\nLeft-drag paints, right-drag "
+                                     "erases, {paint.smaller} {paint.larger} size, {paint.erase} erase, {develop.undo} undo, "
+                                     "Esc ends")
+        self.skin_paint_btn.setCheckable(True)
+        self.skin_erase_chk = QtWidgets.QCheckBox("Erase")
+        set_tip(self.skin_erase_chk, "Leave out what you paint over instead (or hold the right mouse button; "
+                                     "{paint.erase} switches)")
+        self.skin_erase_chk.toggled.connect(lambda _: self.canvas.update())
+        self.skin_clear_btn = button("Clear area", self.clear_skin_area, "Protect skin on the whole photo again")
+        s.row(even(3, self.skin_paint_btn, self.skin_erase_chk, self.skin_clear_btn))
+        self.skin_brush_row = _tip(SliderRow(s, "Brush size", 0.2, 25, float(core.load_state().get("skin_brush", 3.0)),
+                                             "{:.1f}%", step=0.1), "Brush radius, in % of the photo's width "
+                                   "({paint.smaller} and {paint.larger} while painting)")
+        self.skin_brush_row.default = 3.0
+        self.skin_brush_row.moved.connect(lambda v: self.canvas.update())
+        self.skin_brush_row.done.connect(lambda v: core.save_state({"skin_brush": float(v)}))
+        self.skin_show_chk = QtWidgets.QCheckBox("Show what is protected (red)")
+        self.skin_show_chk.toggled.connect(lambda _: self.request(True))
+        s.row(self.skin_show_chk)
 
     def _grading_card(self):
         s = self._section("Colour grading", "adjust", open_=False, keys=("grade", "grade_blend", "grade_balance"))

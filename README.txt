@@ -65,6 +65,10 @@ New in 1.19
     there on, except rejected ones. Move the mouse for the controls: the time for each
     photo, fade, shuffle, repeat and names. Space pauses, Left / Right go back and
     on, Esc closes. The screen stays on while it plays.
+  - Paint area (Adjust > Foliage and skin): choose where picked skin is protected, so clothes,
+    doors and walls of nearly the same colour keep the look. Paint over the skin to protect
+    only that, or right-drag over what should be left out. "Show what is protected" marks it
+    in red. Paste part has its own box for it.
 
 New in 1.18.1
   A clean-up version: no new tools, but many problems fixed.

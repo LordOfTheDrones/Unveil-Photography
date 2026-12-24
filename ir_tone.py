@@ -216,16 +216,17 @@ _BRUSH_CACHE = {}
 BRUSH_LAYER_PIXELS = 4_000_000
 
 
-def brush_layer(strokes, ref, bw, bh):
-    """(layer, step): the painted mask over the photo, one layer pixel per `step` photo pixels."""
+def brush_layer(strokes, ref, bw, bh, base=0.0):
+    """(layer, step): the painted mask over the photo, one layer pixel per `step` photo pixels.
+    base: the mask before the first stroke."""
     import json
-    key = json.dumps([strokes, list(ref), bw, bh], sort_keys=True, default=float)
+    key = json.dumps([strokes, list(ref), bw, bh, base], sort_keys=True, default=float)
     hit = _BRUSH_CACHE.get(key)
     if hit is not None:
         return hit
     step = max(1.0, math.sqrt(bw * bh / BRUSH_LAYER_PIXELS))
     W, H = int(math.ceil(bw / step)), int(math.ceil(bh / step))
-    layer = np.zeros((H, W), np.float32)
+    layer = np.full((H, W), base, np.float32)
     for st in strokes:
         pts = []
         k = None
@@ -273,13 +274,13 @@ def brush_layer(strokes, ref, bw, bh):
     return layer, step
 
 
-def brush_sample(strokes, X, Y, ref, bw, bh):
+def brush_sample(strokes, X, Y, ref, bw, bh, base=0.0):
     if not strokes:
         return None
-    layer, step = brush_layer(strokes, ref, bw, bh)
+    layer, step = brush_layer(strokes, ref, bw, bh, base)
     mx = ((np.asarray(X, np.float32) + 0.5) / step - 0.5).astype(np.float32)
     my = ((np.asarray(Y, np.float32) + 0.5) / step - 0.5).astype(np.float32)
-    return cv2.remap(layer, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    return cv2.remap(layer, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=base)
 
 
 def range_mask(img, rng):
@@ -328,6 +329,18 @@ def region_coords(ctx, h, w):
         den = Hi[2, 0] * X + Hi[2, 1] * Y + Hi[2, 2]
         X, Y = (Hi[0, 0] * X + Hi[0, 1] * Y + Hi[0, 2]) / den, (Hi[1, 0] * X + Hi[1, 1] * Y + Hi[1, 2]) / den
     return X.astype(np.float32), Y.astype(np.float32)
+
+
+def area_mask(strokes, ctx, h, w):
+    """Where a painted area lets something work, 0..1 for the region being rendered. Begun by
+    painting: only there. Begun by erasing: everywhere but there. None = everywhere (nothing
+    painted, or painted on a photo of another shape)."""
+    bw, bh = ctx.get("base_wh") or (w, h)
+    ref = ctx.get("ref") or (bw, bh)
+    if not strokes or _place((0, 0), ref, bw, bh) is None:
+        return None
+    X, Y = region_coords(ctx, h, w)
+    return brush_sample(strokes, X, Y, ref, bw, bh, 1.0 if strokes[0].get("erase") else 0.0)
 
 
 def adjustment_mask(adj, img, ctx):

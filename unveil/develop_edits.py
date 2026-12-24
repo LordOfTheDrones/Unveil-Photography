@@ -388,8 +388,9 @@ class EditsPart:
         self._take_settings(new, what=f"Pasted part of {self._clip_name}")
         self.autosave_timer.start()
         core.alog(f"Develop: pasted {', '.join(d.parts())} onto {self.src_info.get('path')}")
-        self.status.emit("Pasted." if not left else "Pasted, except the " + " and ".join(left) +
-                         ": they are placed for a photo of another size.")
+        self.status.emit("Pasted." if not left else "Pasted, except the " + " and ".join(
+                         p[1].lower() for p in EC.PARTS if p[0] in left) +
+                         ": placed for a photo of another size.")
 
     def _take_settings(self, settings, path=None, what=""):
         """Give the open photo another edit, as one step that can be undone."""

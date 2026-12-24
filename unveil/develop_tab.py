@@ -36,7 +36,7 @@ from . import batch as BT
 from .core import C, F, H, R
 from .widgets import Bridge, choose_wb, key_text, np_to_qimage
 from .develop_adjust import AdjustPart
-from .develop_common import (SAVE_FORMATS, RETOUCH, PER_PHOTO, PREPARED, lens_key, REPEATS, FillBrush, analysis_of,
+from .develop_common import (SAVE_FORMATS, RETOUCH, PER_PHOTO, PREPARED, lens_key, REPEATS, FillBrush, SkinBrush, analysis_of,
                              RAW_ENGINES, DT_BASE_EV, _tiff_orientation, spots_in_result)
 from .develop_crop import CropPart
 from .develop_edits import EditsPart
@@ -162,6 +162,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         self.crop_tool = DTL.CropTool(self)
         self.mask_tool = DTL.MaskTool(self)
         self.brush_tool = DTL.BrushTool(self)
+        self.skin_tool = DTL.BrushTool(SkinBrush(self))
         self._shape_preview = None
         self._held_key = None                   # the key that shows the original while it is down
         self._build()
@@ -974,7 +975,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                         "split": self.split_chk.isChecked() and not self.crop_mode, "outclip": self.hist.show_clip,
                         "visualize": self.vis_chk.isChecked(), "an": self.analysis,
                         "headroom": self.headroom, "nlf": self.nlf, "maskctx": self._mask_ctx(),
-                        "mask_show": self._mask_shown(), "mask_index": self.selected_adj or 0}
+                        "mask_show": self._mask_shown(), "mask_index": self.selected_adj or 0,
+                        "skin_show": self.skin_show_chk.isChecked()}
         self.req_event.set()
         if not full:
             self.full_timer.start()
@@ -1069,10 +1071,12 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                 pre = T.op_local(pre, before_adj, ctx)
             reg = pre[sy0 - b0:sy0 - b0 + (sy1 - sy0), sx0 - a0:sx0 - a0 + (sx1 - sx0)]
             mctx = dict(ctx, origin=(sx0, sy0))
-            m = T.mask_preview(r["mask_show"], reg, mctx)
-            if m.shape[1] != dw or m.shape[0] != dh:
-                m = cv2.resize(m, (dw, dh), interpolation=cv2.INTER_LINEAR)
-            out = out * (1 - 0.55 * m[..., None]) + np.array([1.0, 0.1, 0.1], np.float32) * (0.55 * m[..., None])
+            out = self._red_over(out, T.mask_preview(r["mask_show"], reg, mctx))
+        fi = next((i for i, st in enumerate(steps) if st.get("op") == "foliage"), None)
+        if r.get("skin_show") and fi is not None and not r.get("visualize"):
+            pre = self._run_range(C.to_float(lv[b0:b1, a0:a1]), steps, ctx, 0, fi)
+            m = C.skin_shown(pre, steps[fi], ctx)
+            out = self._red_over(out, m[sy0 - b0:sy0 - b0 + (sy1 - sy0), sx0 - a0:sx0 - a0 + (sx1 - sx0)])
         part = lv[sy0:sy1, sx0:sx1]
 
         def finish(img):
@@ -1089,6 +1093,14 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             r["before"] = self._before_cache[1]
         dx, dy = max(0, (cw - dw) // 2), max(0, (ch - dh) // 2)
         return rgb, dx, dy
+
+    @staticmethod
+    def _red_over(out, m):
+        """The view with a mask (0..1) shown on it in red."""
+        h, w = out.shape[:2]
+        if m.shape != (h, w):
+            m = cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR)
+        return out * (1 - 0.55 * m[..., None]) + np.array([1.0, 0.1, 0.1], np.float32) * (0.55 * m[..., None])
 
     @staticmethod
     def _clip_overlay(rgb, src_part, dw, dh, headroom=1.0):
@@ -1254,6 +1266,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                 self.canvas.set_tool(None)
             elif self.canvas.tool is self.brush_tool:
                 self.toggle_brush_tool(False)
+            elif self.canvas.tool is self.skin_tool:
+                self.toggle_skin_paint(False)
             else:
                 self.toggle_spot_tool(False)
             return
