@@ -25,6 +25,7 @@ from . import core
 from . import darktable as DT
 from . import develop_store as DS
 from . import edit_history as EH
+from . import export_opts as EO
 from . import library as LB
 from . import video as V
 from . import develop_tools as DTL
@@ -33,6 +34,7 @@ from . import lenses as LN
 from .core import C, F, H, R
 from . import batch as BT
 from .develop_panels import Filmstrip, LookBrowser, PasteDialog, ToolStrip
+from .export_panel import ExportChoices
 from .grade_widgets import ColorWheel, CurveEditor, Swatch
 from .widgets import (Section, SliderRow, FillSlider, Bridge, ElideLabel, PhotoCanvas, Toast, WrapBar, accent, button, choose_wb,
                       even, flat,
@@ -483,6 +485,9 @@ class DevelopTab(QtWidgets.QWidget):
             self.canvas.setFocus()
         if key == "look":
             self.looks_timer.start()
+        elif key == "export":
+            self.choices.set_options(EO.load())       # (Develop selected may have changed them)
+            self.choices.new_photo()
         elif key == "history":
             self._commit_edit()
             self._fill_history()
@@ -1131,7 +1136,6 @@ class DevelopTab(QtWidgets.QWidget):
         self.brush_flow_row.default = 100.0
         self.brush_flow_row.done.connect(lambda v: core.save_state({"brush_flow": float(v)}))
 
-    # ---- Export
     # ---- History
     def _build_history(self):
         s = self._section("Saved versions", "history")
@@ -1167,6 +1171,7 @@ class DevelopTab(QtWidgets.QWidget):
                                                                        "versions stay")
         s.row(even(1, self.clear_steps_btn))
 
+    # ---- Export
     def _build_export(self):
         s = self._section("Save", "export", collapsible=False)
         self.fmt_box = QtWidgets.QComboBox()
@@ -1180,6 +1185,10 @@ class DevelopTab(QtWidgets.QWidget):
         self.export_size_box.setToolTip("Shrink the saved photo so its long edge has this many pixels "
                                         "(never enlarged)")
         s.row(self.export_size_box, label="Size")
+        self.choices = ExportChoices(self, lambda name: self._section(name, "export", open_=False), self._mark_photo)
+        self.choices.changed.connect(lambda: EO.save(self.choices.options()))
+        s.row(self.choices.space, label="Colour")
+        s.row(self.choices.sharpen_row, label="Sharpen")
         self.save_btn = accent(button("Save as...", self.save_dialog))
         self.save_btn.setMinimumHeight(38)
         s.row(self.save_btn)
@@ -1204,9 +1213,28 @@ class DevelopTab(QtWidgets.QWidget):
         layers = SAVE_FORMATS.get(self.fmt_box.currentText()) == ".ora"
         ok = not self.is_video() and not layers
         self.export_size_box.setEnabled(ok)
+        self.choices.set_allowed(ok, "" if ok else ("Layered files are" if layers else "Videos are") +
+                                 " saved without these")
         self.export_size_box.setToolTip("Shrink the saved photo so its long edge has this many pixels (never "
                                         "enlarged)" if ok else ("Layered files are" if layers else "Videos are") +
                                         " saved at full size")
+
+    def _mark_photo(self):
+        """For the watermark's preview: a function that draws the photo as it is now, small."""
+        if self.src is None or self.analysis is None or self.loading:
+            return None
+        small, width = self.analysis, self.src.shape[1]
+        steps = C.build_steps(self._eff_params(copy.deepcopy(self.params)), copy.deepcopy(self.action_steps),
+                              self.headroom)
+        mask = self._mask_ctx()
+
+        def draw():
+            if not steps:
+                return small
+            ctx = C.measure(steps, small, width, mask)
+            return C.run_steps(small.copy(), steps, dict(ctx, scale=small.shape[1] / max(width, 1), full_width=width,
+                                                         origin=(0, 0)))
+        return draw
 
     def _update_light_label(self, info):
         """Warn when the RAW's own channel balance says the light had little infrared."""
@@ -3046,7 +3074,12 @@ class DevelopTab(QtWidgets.QWidget):
         except OSError:
             out_dir = src.parent
         edge = BT.SIZES.get(self.export_size_box.currentText(), 0) if ext != ".ora" else 0
-        size = f"_{edge}px" if edge else ""
+        opts = self.choices.options() if ext != ".ora" else None
+        if opts and EO.problem(opts):
+            self.choices.mark_section.set_open(True)
+            QtWidgets.QMessageBox.information(self, "Save", EO.problem(opts))
+            return
+        size = (f"_{edge}px" if edge else "") + EO.suffix(opts)
         f, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save photo with this look",
                                                      str(out_dir / f"{stem}_{look}{size}{ext}"),
                                                      f"{fmt} (*{ext});;All files (*)")
@@ -3058,7 +3091,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.save_btn.setEnabled(False)
         self._saving = f
         job = self._save_job()
-        job["long_edge"] = edge
+        job["long_edge"], job["options"] = edge, opts
 
         def work():
             t0 = time.time()
@@ -3309,7 +3342,8 @@ class DevelopTab(QtWidgets.QWidget):
                         job.get("headroom", 1.0), meta=job.get("meta") or {}, dust=job["dust"],
                         progress=progress, extras=extras, info=info)
         if f.suffix.lower() != ".ora":
-            C.save_result(f, BT.resize_long(out, job.get("long_edge", 0)), src)
+            EO.save_photo(f, BT.resize_long(out, job.get("long_edge", 0)), src, job.get("options"),
+                          meta=job.get("meta") or None)
             if job.get("legend", True):
                 BT.save_legends(f, info)
             return
@@ -4835,6 +4869,8 @@ class DevelopTab(QtWidgets.QWidget):
             if not quick:
                 self.zoom_lbl.setText(f"{self.canvas.zoom * 100:.0f}%")
                 self.zoom_lbl.setToolTip(f"Zoom. The preview took {secs * 1000:.0f} ms.")
+                if self.tool == "export":                # another photo, or its edit changed
+                    self.choices.new_photo()
         elif kind == "look_thumb":
             token, name, img = payload
             if token == self._looks_token:

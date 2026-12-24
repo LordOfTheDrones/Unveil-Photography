@@ -1700,8 +1700,10 @@ def _run_banded(cur, steps, c, lo_all, hi_all, rows, progress, workers):
     return cur
 
 
-def save_result(path, img, src_path=None, quality=95):
-    """Save as 16-bit TIFF/PNG or 8-bit JPEG; copy EXIF from the source if exiftool exists."""
+def save_result(path, img, src_path=None, quality=95, icc=b"", tags=None, keep_tags=()):
+    """Save as 16-bit TIFF/PNG or 8-bit JPEG; copy EXIF from the source if exiftool exists.
+    icc: colour profile to put in the file; tags: (main, exposure) tags to write
+    (ir_export.exif_tags); keep_tags: names of tags the copied EXIF must not replace."""
     path = Path(path)
     ext = path.suffix.lower()
     # written under a temporary name and renamed when complete, so an interrupted
@@ -1711,7 +1713,10 @@ def save_result(path, img, src_path=None, quality=95):
         import ir_tiff                              # Deflate on several threads: smaller and quicker
         data = to_u16(img)
         try:
-            ir_tiff.write_rgb16(tmp, data)
+            main, sub = tags or ((), ())
+            if icc:
+                main = [*main, (34675, 7, len(icc), icc)]
+            ir_tiff.write_rgb16(tmp, data, main_tags=main, exif_tags=sub)
             ok = True
         except OSError:
             ok = False
@@ -1725,6 +1730,9 @@ def save_result(path, img, src_path=None, quality=95):
             data = (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)
         ok = cv2.imwrite(str(tmp), cv2.cvtColor(data, cv2.COLOR_RGB2BGR),
                          [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
+    if ok and (icc or tags) and ext not in (".tif", ".tiff"):
+        import ir_export
+        ir_export.embed(tmp, icc, ir_export.exif_block(*tags) if tags else b"")
     if not ok:
         try:
             tmp.unlink()
@@ -1735,7 +1743,7 @@ def save_result(path, img, src_path=None, quality=95):
     if src_path:
         try:
             import ir_hotpixel_fix as H
-            H.copy_metadata(src_path, path)
+            H.copy_metadata(src_path, path, keep_tags=keep_tags)
         except Exception:
             pass
     return path

@@ -21,8 +21,25 @@ def _workers():
     return max(1, min(8, os.cpu_count() or 2))
 
 
-def write_rgb16(path, rgb, level=4, workers=None):
-    """Write an (h, w, 3) uint16 RGB array (or (h, w) grey) as a little-endian TIFF."""
+def pack_ifd(entries, start):
+    """A list of tags as it stands in a file at byte `start` (even), values included.
+    entries: [(tag, type, count, value as little-endian bytes)]."""
+    entries = sorted(entries)
+    at = start + 2 + 12 * len(entries) + 4
+    head, data = struct.pack("<H", len(entries)), b""
+    for tag, typ, count, d in entries:
+        if len(d) <= 4:
+            head += struct.pack("<HHI", tag, typ, count) + d.ljust(4, b"\0")
+        else:
+            head += struct.pack("<HHII", tag, typ, count, at + len(data))
+            data += d + b"\0" * (len(d) % 2)
+    return head + struct.pack("<I", 0) + data
+
+
+def write_rgb16(path, rgb, level=4, workers=None, main_tags=(), exif_tags=()):
+    """Write an (h, w, 3) uint16 RGB array (or (h, w) grey) as a little-endian TIFF.
+    main_tags, exif_tags: more to put in the file (colour profile, camera, copyright...),
+    as [(tag, type, count, value as little-endian bytes)]."""
     a = np.asarray(rgb)
     if a.dtype != np.uint16:
         raise ValueError("write_rgb16 needs uint16 data")
@@ -79,6 +96,13 @@ def write_rgb16(path, rgb, level=4, workers=None):
     tags.append((279, LONG, nst, cnt_pos if cnt_pos is not None else counts[0]))    # StripByteCounts
     tags.append((284, SHORT, 1, 1))                   # PlanarConfiguration: contiguous
     tags.append((317, SHORT, 1, 2))                   # Predictor: horizontal differencing
+    for tag, typ, count, d in main_tags:
+        tags.append((tag, typ, count, extra(d) if len(d) > 4 else int.from_bytes(d, "little")))
+    if exif_tags:
+        if len(out) % 2:
+            out += b"\x00"
+        tags.append((0x8769, LONG, 1, extra(pack_ifd(exif_tags, len(out)))))
+    tags.sort()
     if len(out) % 2:
         out += b"\x00"
     ifd = len(out)

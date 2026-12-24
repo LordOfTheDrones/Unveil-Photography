@@ -191,8 +191,9 @@ def _exiftool():
     return _EXIFTOOL[0]
 
 
-def copy_metadata(src, dst, keep_orientation=False):
-    """Copy EXIF etc. from the RAW file to the output if exiftool exists.
+def copy_metadata(src, dst, keep_orientation=False, keep_tags=()):
+    """Copy EXIF etc. from the RAW file to the output if exiftool exists. keep_tags: names of
+    tags that stay as they are in the output.
     Rendered outputs are already rotated, so their orientation tag is cleared;
     DNG outputs keep it (the raw data is stored unrotated)."""
     exe = _exiftool()
@@ -204,6 +205,7 @@ def copy_metadata(src, dst, keep_orientation=False):
         # stored size would be wrong, so they aren't copied
         extra = ["-Orientation=", "-IFD1:all=", "-PreviewImage=", "-ThumbnailImage=",
                  "-ExifIFD:ExifImageWidth=", "-ExifIFD:ExifImageHeight="]
+    extra += [f"--{t}" for t in keep_tags]
     subprocess.run([exe, "-q", "-q", "-overwrite_original", "-TagsFromFile", str(src),
                     "-all:all", *extra, str(dst)],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_no_window())
