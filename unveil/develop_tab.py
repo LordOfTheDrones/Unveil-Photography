@@ -1248,6 +1248,13 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                 self.toggle_spot_tool(False)
             return
         do = SC.find(key_text(e), "develop", "photo")
+        if do == "develop.original":
+            self._hold_original(e)
+        elif not do or (e.isAutoRepeat() and do not in REPEATS) or not self.run_action(do):
+            super().keyPressEvent(e)
+
+    def run_action(self, do):
+        """Do one of Develop's or the Zoom shortcuts; False if it isn't one, or can't be done now."""
         act = {"look": lambda: self.show_tool("look"), "adjust": lambda: self.show_tool("adjust"),
                "crop": lambda: self.show_tool("crop"), "retouch": lambda: self.show_tool("retouch"),
                "masks": lambda: self.show_tool("masks"), "history": lambda: self.show_tool("history"),
@@ -1257,16 +1264,15 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                "previous": lambda: self.film.step(-1), "next": lambda: self.film.step(1),
                "split_left": lambda: self.canvas.set_divider(self.canvas.divider - 0.02),
                "split_right": lambda: self.canvas.set_divider(self.canvas.divider + 0.02),
-               "original": lambda: self._hold_original(e),
-               }.get(do.partition(".")[2] if do else None)
+               }.get(do.partition(".")[2])
         if do in ("develop.split_left", "develop.split_right") and self.canvas.before is None:
             act = None
-        if do and do.startswith("photo."):
-            act = lambda: self.canvas.zoom_key(do)
-        if act is None or (e.isAutoRepeat() and do not in REPEATS):
-            super().keyPressEvent(e)
-        else:
-            act()
+        if do.startswith("photo."):
+            return self.canvas.zoom_key(do)
+        if act is None:
+            return False
+        act()
+        return True
 
     def _hold_original(self, e):
         """The photo before colouring until this key is let go."""

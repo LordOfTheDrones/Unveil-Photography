@@ -18,6 +18,16 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.19
+  - MIDI controllers (Settings > MIDI controller): move Develop's sliders with real knobs and
+    faders, and give buttons any keyboard shortcut. Click Assign, then turn the knob or press the
+    button. A button given to a slider resets it. The Behringer X-Touch Mini has a ready-made
+    layout; its knob lights follow the sliders.
+    After opening another photo a knob waits until it reaches its slider, so the photo doesn't
+    jump. A whole turn is one step to undo. Nothing extra needs installing.
+    If only every second press of a button works, set the button to "momentary" in the
+    controller's own program.
+
 New in 1.18.1
   A clean-up version: no new tools, but many problems fixed.
   - Broken files: an empty, cut-off or wrongly named photo or video is refused with the

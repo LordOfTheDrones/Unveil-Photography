@@ -87,7 +87,9 @@ class SpotTool:
         self.cursor = None if ix is None else (ix, iy)
 
     def key(self, e):
-        do = SC.find(key_text(e), "paint")
+        return self.run_action(SC.find(key_text(e), "paint"))
+
+    def run_action(self, do):
         if do == "paint.remove" and self.owner.selected_spot is not None:
             self.owner.delete_spot(self.owner.selected_spot)
             return True
@@ -648,7 +650,9 @@ class BrushTool:
         self.cursor = None if ix is None else (ix, iy)
 
     def key(self, e):
-        do = SC.find(key_text(e), "paint")
+        return self.run_action(SC.find(key_text(e), "paint"))
+
+    def run_action(self, do):
         if do in ("paint.smaller", "paint.larger"):
             self.owner.brush_size_change(1.2 if do == "paint.larger" else 1 / 1.2)
             return True
@@ -709,8 +713,8 @@ class FillTool(BrushTool):
             self.busy = list(self.pts)
         super().release(ix, iy, e)
 
-    def key(self, e):
-        return False if SC.find(key_text(e), "paint") == "paint.erase" else super().key(e)
+    def run_action(self, do):
+        return False if do == "paint.erase" else super().run_action(do)
 
     def paint(self, p, canvas):
         for _i, x, y, r in self.tab.fill_view():

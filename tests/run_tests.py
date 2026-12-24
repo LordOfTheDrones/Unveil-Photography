@@ -6378,6 +6378,352 @@ def _():
         app.processEvents()
 
 
+# ================================================================ 1.19: MIDI controllers
+@check("MIDI: messages, telling knobs from buttons, waiting knobs, and a damaged file")
+def _():
+    import ctypes as ct
+    from unveil import midi as M, midi_map as MM, shortcuts as SC
+    assert M.parse(bytes((0xBA, 1, 64))) == ("cc/11/1", 64, 127) and M.parse(bytes((0x9A, 8, 127))) == ("note/11/8", 127, 127)
+    assert M.parse(bytes((0x8A, 8, 64)))[1] == 0 and M.parse(bytes((0xE0, 0, 64))) == ("bend/1/0", 8192, 16383)
+    assert M.parse(bytes((0xC0, 5))) == ("prog/1/5", 127, 127)
+    assert all(M.parse(bytes(x)) is None for x in ((), (0xF8,), (0xFE, 0, 0), (0xD0, 5, 0), (10, 10)))
+    assert M.message("cc/11/1", 1.0) == bytes((0xBA, 1, 127)) and M.message("bend/2/0", 0) == bytes((0xE1, 0, 0))
+    assert M.message("note/1/1", 1) is None
+    assert ct.sizeof(M.InCaps) == 76 and ct.sizeof(M.OutCaps) == 84 and ct.sizeof(M.SeqEvent) == 28
+    assert M.windows_name("2- X-TOUCH MINI") == "X-TOUCH MINI" and \
+        M.windows_name("MIDIIN2 (nano)") == M.windows_name("MIDIOUT2 (nano)") == "nano port 2"
+    assert M.number_doubles(["a", "b", "a"]) == ["a", "b", "a (2)"]
+    # ALSA's own library agrees about how an event is laid out
+    alsa = "no ALSA here"
+    try:
+        a = ct.CDLL("libasound.so.2")
+    except OSError:
+        a = None
+    if a is not None:
+        dev, e = ct.c_void_p(), M.SeqEvent()
+        assert a.snd_midi_event_new(ct.c_size_t(16), ct.byref(dev)) == 0
+        a.snd_midi_event_no_status(dev, 1)
+        for data in ((0xBA, 1, 64), (0x9A, 8, 127), (0x81, 8, 3), (0xE3, 5, 100), (0xC2, 9)):
+            data = bytes(data)
+            ct.memset(ct.byref(e), 0, ct.sizeof(e))
+            assert a.snd_midi_event_encode(dev, data, ct.c_long(len(data)), ct.byref(e)) == len(data)
+            assert M.event_bytes(e) == data, data
+            if data[0] >> 4 in (0xB, 0xE):
+                buf = ct.create_string_buffer(8)
+                n = a.snd_midi_event_decode(dev, buf, ct.c_long(8), ct.byref(M.fill_event(M.SeqEvent(), data)))
+                assert buf.raw[:n] == data, (n, buf.raw)
+        a.snd_midi_event_free(dev)
+        alsa = "ALSA agrees"
+
+    def learn(*msgs, gap=0.05):
+        ln, t = MM.Learner(), 0.0
+        for c, v in msgs:
+            t += gap
+            ln.feed("X|" + c, v, t)
+            got = ln.result(t)
+            if got:
+                return got
+        return ln.result(t + 0.6) or ln.result(t + 1.6)
+    knob = [("cc/1/7", v) for v in (60, 61, 62, 64)]
+    assert learn(*knob) == ("X|cc/1/7", "knob") and learn(("cc/1/7", 60)) == ("X|cc/1/7", "knob")
+    assert learn(("note/1/3", 90), ("note/1/3", 0)) == ("X|note/1/3", "button")
+    assert learn(("cc/1/3", 127), ("cc/1/3", 0)) == ("X|cc/1/3", "button")
+    assert learn(*[("cc/1/7", v) for v in (1, 1, 2, 1)])[1] == "endless"
+    assert learn(*[("cc/1/7", v) for v in (65, 65, 66)])[1] == "endless64"
+    assert learn(("note/1/104", 127), *[("bend/1/0", v) for v in (100, 220, 400)]) == ("X|bend/1/0", "knob")
+    assert learn(*[(c, v) for v in (50, 51, 52) for c in ("cc/1/1", "cc/1/33")])[0] == "X|cc/1/1", "a fine fader"
+    assert MM.Learner().result(5) is None
+    assert [MM.clicks(v, "endless") for v in (1, 3, 127, 125, 65, 67)] == [1, 3, -1, -3, -1, -3]
+    assert [MM.clicks(v, "endless64") for v in (65, 63)] == [1, -1]
+    # the ends and the middle are exact, and what is sent back is where the knob would be
+    for lo, hi in ((-300, 300), (0, 100), (30, 300)):
+        for top in (127, 16383):
+            assert MM.place(0, top, lo, hi) == lo and MM.place(top, top, lo, hi) == hi
+            assert MM.place((top + 1) // 2, top, lo, hi) == round((lo + hi) / 2)
+            assert all(abs(round(MM.part(MM.place(v, top, lo, hi), lo, hi, top) * top) - v) <= top / (hi - lo) + 1
+                       for v in range(0, top + 1, max(1, top // 127)))
+    # a waiting knob takes hold when it passes the slider, also in a quick turn
+    k = MM.Knob()
+    assert k.turn(10, 127, "knob", 0, -100, 100, "wait") is None and k.turn(40, 127, "knob", 0, -100, 100, "wait") is None
+    assert k.turn(80, 127, "knob", 0, -100, 100, "wait") == MM.place(80, 127, -100, 100)
+    at = k.put
+    assert k.turn(127, 127, "knob", at, -100, 100, "wait") == 100, "it has hold: any step is followed"
+    assert k.turn(126, 127, "knob", 0, -100, 100, "wait") is None, "the slider was moved meanwhile"
+    assert MM.Knob().turn(10, 127, "knob", 0, -100, 100, "jump") == MM.place(10, 127, -100, 100)
+    assert MM.Knob().turn(70, 127, "knob", 0, -100, 100, "send") and MM.Knob().turn(70, 127, "knob", 0, -100, 100, "wait") is None
+    assert MM.Knob().turn(2, 127, "endless", 99, -100, 100, "wait") == 100
+
+    keep = core.load_state().get("midi")
+    try:
+        core.save_state({"midi": {}})
+        assert not MM.is_on() and MM.mode() == "wait" and MM.current() == {}
+        MM.assign("X|cc/1/1", "slider.exposure", "knob")
+        MM.assign("X|note/1/1", "slider.exposure", "button")
+        MM.assign("X|note/1/2", "develop.next", "button")
+        assert MM.controls("slider.exposure") == ["X|cc/1/1", "X|note/1/1"]
+        MM.assign("X|cc/1/2", "slider.exposure", "endless")          # another knob: the first is free again
+        MM.assign("X|note/1/1", "develop.next", "button")
+        assert MM.controls("slider.exposure") == ["X|cc/1/2"] and MM.controls("develop.next") == ["X|note/1/1"]
+        MM.set_on(True)
+        core.flush_state()
+        core._STATE["data"] = None
+        assert MM.is_on() and MM.current() == {"X|cc/1/2": ("slider.exposure", "endless"),
+                                               "X|note/1/1": ("develop.next", "button")}
+        MM.remove("develop.next")
+        assert list(MM.current()) == ["X|cc/1/2"]
+        for bad in ("x", [1], {"map": [1], "mode": 5, "on": "yes"}, {"mode": ["wait"], "map": {
+                "X|cc/1/1": 5, "nothing": {"to": "a", "kind": "knob"}, "X|cc/1/\u00b2": {"to": "a", "kind": "knob"},
+                "X|cc/1": {"to": "a", "kind": "knob"}, "X|cc/1/1/1": {"to": "a", "kind": "knob"},
+                "X|cc/1/2": {"to": "a", "kind": []}, "X|cc/1/3": {"to": None, "kind": "knob"}}}):
+            core.save_state({"midi": bad})
+            assert MM.current() == {} and MM.mode() == "wait" and not MM.is_on(), bad
+    finally:
+        core.save_state({"midi": keep or {}})
+    name, many = MM.layout_for("X-TOUCH MINI")
+    assert len(many) == 16 + 16 + 2 + 32 and all(t in SC.BY_ID or t.startswith("slider.") for t, _k in many.values())
+    assert MM.layout_for("nanoKONTROL2") is None
+    return alsa
+
+
+@check("MIDI: knobs and buttons at work in every tab, and the setup window (needs Qt)")
+def _():
+    try:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtCore, QtGui, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 is not installed in this Python")
+    import queue
+    import threading
+    from unveil import compare as CP, develop_store as DS, midi as M, midi_map as MM
+    from unveil.app import MainWindow
+    from unveil.midi_control import MidiControl, action_list
+    from unveil.midi_panel import MidiDialog
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class Fake:
+        """A controller that isn't there."""
+        plugged, sent, inbox = ["X-TOUCH MINI"], [], queue.Queue()
+
+        def __init__(self, deliver):
+            self.deliver, self.event = deliver, threading.Event()
+
+        def refresh(self):
+            return list(self.plugged), {"Other": "in use by another program"}
+
+        def send(self, name, data):
+            self.sent.append((name, data))
+
+        def wait(self, _secs):
+            self.event.wait(0.02)
+            self.event.clear()
+            while not self.inbox.empty():
+                self.deliver("X-TOUCH MINI", self.inbox.get())
+
+        def wake(self):
+            self.event.set()
+
+        def close(self):
+            self.sent.append("closed")
+
+    def until(ok, what, secs=15):
+        end = time.time() + secs
+        while not ok():
+            assert time.time() < end, what
+            app.processEvents()
+            time.sleep(0.005)
+
+    def turn(n, *values):
+        for v in values:
+            m.receive(f"X-TOUCH MINI|cc/11/{n}", v, 127)
+
+    def press(n, v=127):
+        m.receive(f"X-TOUCH MINI|note/11/{n}", v, 127)
+    keep, look = core.load_state().get("midi"), M.LOOK_EVERY
+    core.save_state({"midi": {}})
+    M.LOOK_EVERY = 0.05
+    w = MainWindow()
+    d = v = None
+    f, f2 = TMP / "midi1.jpg", TMP / "midi2.jpg"
+    try:
+        w.midi.stop()
+        m = w.midi = MidiControl(w, Fake)
+        assert m.service is None and m.status() == "Off."
+        w.show()
+        w.activateWindow()
+        dv = w.develop
+        ids = [s.id for s in m.sliders.values()]
+        assert len(ids) == len(set(ids)) and all(not s.group.startswith(":") and s.group[-1] != " " for s in m.sliders.values())
+        names = [(s.group, s.name) for s in m.sliders.values()]
+        assert len(names) == len(set(names)), "two sliders can't be told apart"
+        assert all(t in m.sliders or t in {a.id for a in action_list()} for t, _k in MM.layout_for("X-TOUCH MINI")[1].values())
+        # the window: switching on, the ready-made layout
+        d = MidiDialog(m, w)
+        d.show()
+        d.on_chk.setChecked(True)
+        until(lambda: m.devices == ["X-TOUCH MINI"], "the controller wasn't found")
+        assert "Connected: X-TOUCH MINI." in d.state_lbl.text() and "in use by another program" in d.state_lbl.text()
+        assert not d.layout_btn.isHidden()
+        d.use_layout()
+        assert MM.mode() == "send" and d.layout_btn.isHidden() and d.items["slider.exposure"].text(1) == \
+            "X-TOUCH MINI knob 3, button 2", d.items["slider.exposure"].text(1)
+        until(lambda: ("X-TOUCH MINI", bytes((0xBA, 3, 64))) in Fake.sent, "the slider's value wasn't sent")
+        # moving a control finds it in the list; assigning, through the thread
+        d.search.setText("glow")
+        Fake.inbox.put(bytes((0xBA, 4, 70)))
+        until(lambda: d.picked() == "slider.contrast", "the control wasn't found in the list")
+        assert not d.search.text() and dv.params["contrast"] == 0, "sliders stay while the window is open"
+        d.tree.setCurrentItem(d.items["slider.gamma"])
+        d.assign()
+        assert d.learner is not None and "Midtones" in d.say.text()
+        for x in (30, 31, 32):
+            Fake.inbox.put(bytes((0xBA, 4, x)))
+        until(lambda: d.pending, "the knob wasn't recognised")
+        assert "already used for \u2018Contrast\u2019" in d.say.text() and MM.controls("slider.gamma") == []
+        d._stop()
+        assert MM.current()["X-TOUCH MINI|cc/11/4"][0] == "slider.contrast"
+        d.assign()
+        for x in (30, 31, 32):
+            Fake.inbox.put(bytes((0xBA, 4, x)))
+        until(lambda: d.pending, "the knob wasn't recognised")
+        d.take_btn.click()
+        assert MM.controls("slider.gamma") == ["X-TOUCH MINI|cc/11/4"] and not d.kind_box.isHidden()
+        assert len(MM.controls("slider.contrast")) == 1
+        d.tree.setCurrentItem(d.items["develop.next"])               # a command needs a button
+        d.assign()
+        for x in (30, 31, 32):
+            Fake.inbox.put(bytes((0xBA, 4, x)))
+        until(lambda: "needs a button" in d.say.text(), "a knob was taken for a command")
+        d.clear()
+        assert MM.controls("develop.next") == [] and d.kind_box.isHidden()
+        MM.assign_all(MM.layout_for("X-TOUCH MINI")[1])
+        d.accept()
+        MM.set_mode("wait")
+        m.reload()
+
+        # Develop: a turn is one step to undo
+        for i, p in enumerate((f, f2)):
+            cv2.imwrite(str(p), scene(300, 200, seed=i))
+            DS.forget(p)
+        w.activateWindow()
+        w.tabs.setCurrentWidget(dv)
+        dv.load(f)
+        until(lambda: not dv.loading and dv.src is not None, "the photo didn't open")
+        assert m.place() == {"develop", "paint", "photo"}
+        steps = len(dv._undo)
+        turn(3, 20)
+        assert dv.params["exposure"] == 0 and "turn the knob" in w.status_text()
+        turn(3, 70, 80, 96)
+        assert abs(dv.params["exposure"] - 3 * 32 / 63) < 0.02 and w.status_text().startswith("Exposure: +1.5"), w.status_text()
+        assert dv.sliders["exposure"].slider.isSliderDown()
+        until(lambda: not m.held, "the slider wasn't let go")
+        assert not dv.sliders["exposure"].slider.isSliderDown()
+        dv._commit_edit()
+        assert len(dv._undo) == steps + 1, (steps, len(dv._undo))
+        press(18)                                                     # (develop.undo)
+        assert dv.params["exposure"] == 0, "undo"
+        turn(3, 97)
+        assert dv.params["exposure"] == 0, "after undo the knob waits again"
+        turn(3, 60)
+        assert dv.params["exposure"] < 0
+        press(2)
+        assert dv.params["exposure"] == 0 and not m.held, "pressing the knob resets"
+        # buttons
+        press(10)
+        press(10, 0)
+        assert dv.tool == "crop"
+        dv.toggle_crop(False)
+        press(15)
+        assert dv.orig_chk.isChecked()
+        press(15, 0)
+        assert not dv.orig_chk.isChecked()
+        press(23)
+        assert abs(dv.canvas.zoom - 1) < 1e-6
+        # sliders that can't be used now stay as they are
+        MM.assign("X-TOUCH MINI|cc/11/1", "mask.exposure", "endless")
+        m.reload()
+        turn(1, 1)
+        assert dv.adj_rows["exposure"].value() == 0
+        dv.add_adjustment(None)
+        turn(1, 1, 1)
+        assert abs(dv._cur_adj()["exposure"] - 0.06) < 1e-6, dv._cur_adj()
+        MM.assign("X-TOUCH MINI|note/11/9", "paint.larger", "button")
+        m.reload()
+        press(9)
+        assert "works while painting" in w.status_text()
+        dv.toggle_fill_tool(True) if not dv.fill_btn.isChecked() else None
+        size = dv.fill_size_row.value()
+        press(9)
+        assert dv.fill_size_row.value() > size
+        # many messages at once, through the thread
+        MM.assign("X-TOUCH MINI|cc/11/1", "slider.vibrance", "knob")
+        m.reload()
+        for x in range(0, 128):
+            Fake.inbox.put(bytes((0xBA, 1, x)))
+        until(lambda: dv.params["vibrance"] == 100, "the knob's last position was lost")
+        # the controller is told, but not while its knob is turned
+        MM.set_mode("send")
+        m.reload()
+        until(lambda: not m.held and not m.unsent, "not sent")
+        Fake.sent.clear()
+        dv.sliders["vibrance"].set_value(-100)
+        until(lambda: ("X-TOUCH MINI", bytes((0xBA, 1, 0))) in Fake.sent, "a slider moved elsewhere wasn't sent")
+        # other tabs: the same button does the same there
+        done = []
+        w.review.decide = done.append
+        MM.assign("X-TOUCH MINI|note/11/40", "review.keep", "button")
+        MM.assign("X-TOUCH MINI|note/11/41", "library.rate3", "button")
+        m.reload()
+        w.tabs.setCurrentWidget(w.review)
+        app.processEvents()
+        press(40)
+        press(10)
+        assert done == ["keep"] and "doesn't work here" in w.status_text()
+        before = dv.params["vibrance"]
+        turn(1, 0, 60, 127)
+        assert dv.params["vibrance"] == before and "Develop tab" in w.status_text()
+        w.review.preview.set_photo_size(300, 200)
+        press(23)
+        assert abs(w.review.preview.zoom - 1) < 1e-6
+        e, rated = {"path": f, "name": f.name, "rating": 0}, []
+        v = CP.Viewer([e], [e], lambda es, n: rated.append(n))
+        v.show()
+        v.activateWindow()
+        app.processEvents()
+        press(41)
+        press(23)
+        assert rated == [3], "stars in Compare"
+        # unplugged while a button is down, and off
+        w.activateWindow()
+        w.tabs.setCurrentWidget(dv)
+        app.processEvents()
+        press(15)
+        assert dv.orig_chk.isChecked()
+        Fake.plugged = []
+        until(lambda: not m.devices, "unplugging wasn't noticed")
+        assert not dv.orig_chk.isChecked() and "Other" in m.status()
+        m.set_on(False)
+        assert Fake.sent[-1] == "closed" and m.status() == "Off." and not MM.is_on()
+
+        def broken(_deliver):
+            raise M.MidiError("no luck")
+        m.make = broken
+        m.start()
+        until(lambda: m.problem, "the problem wasn't told")
+        assert m.status() == "MIDI can't be used: no luck."
+    finally:
+        M.LOOK_EVERY = look
+        w.midi.stop()
+        core.save_state({"midi": keep or {}})
+        for x in (d, v):
+            if x is not None:
+                x.close()
+                x.deleteLater()
+        w.develop.flush_settings()
+        w.server.close()
+        w.close()
+    return f"{len(ids)} sliders"
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

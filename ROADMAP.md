@@ -58,7 +58,7 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 
 Not part of the parity goal. Kept here so they aren't lost; no order or date.
 
-- [ ] MIDI controller support
+- [x] MIDI controller support
 - [ ] Slideshow
 - [ ] Maps
 - [ ] Print
