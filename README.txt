@@ -18,6 +18,16 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.16
+  - Export and Develop selected: choose the colour space (sRGB, Display P3, Adobe RGB,
+    ProPhoto RGB; the profile is put in the file) and sharpen for a screen or for glossy or
+    matte paper.
+  - Watermark: your name or a picture such as a logo, with its place, size and opacity and
+    a preview. Your originals and edits stay without it.
+  - Metadata: save everything, only camera details (not the place), only author and
+    copyright, or nothing, and fill in your own author and copyright.
+  - Unless you change these, photos are saved exactly as before.
+
 New in 1.15
   - History (Develop, H): keep several versions of a photo's edit under their own names, and go
     back to any step. Steps and versions, and so Undo, are still there after closing Unveil.

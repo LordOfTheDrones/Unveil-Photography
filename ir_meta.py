@@ -6,7 +6,8 @@
 
 read(path) -> {"make", "model", "camera" (e.g. "NIKON D90", "Canon EOS R6m2"), "iso",
 "fnumber", "focal", "focal35", "exposure", "lens", "lens_range" ((min focal, max focal,
-f at min, f at max) or None), "orientation", "focus_distance" (m) or None}
+f at min, f at max) or None), "orientation", "focus_distance" (m) or None,
+"taken" ("2026:12:24 10:30:00"), "author", "copyright"}
 Missing values are None. Nothing here writes anything.
 """
 from __future__ import annotations
@@ -16,7 +17,8 @@ from pathlib import Path
 
 TAGS = {0x010F: "make", 0x0110: "model", 0x0112: "orientation", 0x829A: "exposure", 0x829D: "fnumber",
         0x8827: "iso", 0x8833: "iso2", 0x920A: "focal", 0xA405: "focal35", 0xA434: "lens",
-        0xA432: "lens_spec", 0xA433: "lens_make", 0x8769: "exif_ifd", 0x927C: "makernote"}
+        0xA432: "lens_spec", 0xA433: "lens_make", 0x8769: "exif_ifd", 0x927C: "makernote",
+        0x9003: "taken", 0x013B: "author", 0x8298: "copyright"}
 _TYPES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4}
 
 
@@ -64,7 +66,11 @@ class _Tiff:
     def _value(self, typ, cnt, vo):
         a = self.base + vo
         if typ == 2:
-            return self.d[a:a + cnt].split(b"\0")[0].decode("latin-1", "ignore").strip()
+            s = self.d[a:a + cnt].split(b"\0")[0]
+            try:
+                return s.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                return s.decode("latin-1").strip()
         if cnt > 64:
             return None
         if typ == 3:
@@ -176,7 +182,7 @@ def _from_cr3(d, meta):
 def read(path):
     path = Path(path)
     meta = {k: None for k in ("make", "model", "iso", "fnumber", "focal", "focal35", "exposure", "lens",
-                              "lens_range", "orientation", "focus_distance")}
+                              "lens_range", "orientation", "focus_distance", "taken", "author", "copyright")}
     try:
         with open(path, "rb") as fh:
             head = fh.read(16)
@@ -225,14 +231,22 @@ def read(path):
     return meta
 
 
+def _utf8(v):
+    """Pillow reads EXIF text as Latin-1; most programs write it as UTF-8."""
+    try:
+        return v.encode("latin-1").decode("utf-8") if isinstance(v, str) else v
+    except UnicodeError:
+        return v
+
+
 def _from_pillow(path, meta):
     from PIL import Image
     with Image.open(path) as im:
         ex = im.getexif()
-        _merge(meta, {k: v for k, v in ex.items() if k in TAGS and not isinstance(v, bytes)})
+        _merge(meta, {k: _utf8(v) for k, v in ex.items() if k in TAGS and not isinstance(v, bytes)})
         try:
             sub = ex.get_ifd(0x8769)
-            _merge(meta, {k: (float(v) if hasattr(v, "numerator") else v) for k, v in sub.items()
+            _merge(meta, {k: (float(v) if hasattr(v, "numerator") else _utf8(v)) for k, v in sub.items()
                           if k in TAGS and not isinstance(v, bytes)})
         except Exception:
             pass

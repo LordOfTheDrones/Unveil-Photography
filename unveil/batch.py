@@ -9,7 +9,7 @@ from pathlib import Path
 
 import cv2
 
-from . import core, darktable as DT, develop_store as DS, library as LB, video as V
+from . import core, darktable as DT, develop_store as DS, export_opts as EO, library as LB, video as V
 from .core import C, H
 
 SAVE_FORMATS = {"TIFF (16-bit)": ".tif", "JPEG": ".jpg", "PNG (16-bit)": ".png"}
@@ -33,11 +33,11 @@ def look_slug(settings):
     return look or "color"
 
 
-def out_path(src, settings, out_dir, ext, long_edge=0):
+def out_path(src, settings, out_dir, ext, long_edge=0, options=None):
     src = Path(src)
     stem = src.stem[:-6] if src.stem.endswith("_clean") else src.stem
     size = f"_{int(long_edge)}px" if long_edge else ""
-    return Path(out_dir) / f"{stem}_{look_slug(settings)}{size}{ext}"
+    return Path(out_dir) / f"{stem}_{look_slug(settings)}{size}{EO.suffix(options)}{ext}"
 
 
 def source_for(entry):
@@ -84,7 +84,7 @@ def settings_for(src, own, current, mode, tag=None, copy_wb=False, tag_wb=True):
 
 
 def plan(entries, current, mode, copy_wb=False, tag_wb=True, out_dir=None, ext=".tif", skip_existing=True,
-         long_edge=0):
+         long_edge=0, options=None):
     """[(src, settings, out)] for the photos that will be developed, and the
     counts of photos left out: {"no_settings": n, "exists": n}."""
     todo, left = [], {"no_settings": 0, "exists": 0}
@@ -96,7 +96,8 @@ def plan(entries, current, mode, copy_wb=False, tag_wb=True, out_dir=None, ext="
             left["no_settings"] += 1
             continue
         vid = V.is_video(src)
-        out = out_path(src, s, out_dir, V.out_suffix(src, V.ffmpeg()) if vid else ext, 0 if vid else long_edge)
+        out = out_path(src, s, out_dir, V.out_suffix(src, V.ffmpeg()) if vid else ext, 0 if vid else long_edge,
+                       None if vid else options)
         if str(out).lower() in seen:
             continue
         seen.add(str(out).lower())
@@ -116,9 +117,10 @@ def resize_long(img, long_edge):
     return cv2.resize(img, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
 
 
-def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quality=95, long_edge=0):
+def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quality=95, long_edge=0, options=None):
     """Load, colour and save one photo (full size unless long_edge is set; JPEG at
-    `quality`). Returns the saved path."""
+    `quality`), with the export choices in options (export_opts; not for videos).
+    Returns the saved path."""
     src, out = Path(src), Path(out)
     if out.resolve() == src.resolve():
         raise ValueError("would overwrite the photo itself")
@@ -144,7 +146,7 @@ def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quali
     result = render(img, params, settings.get("steps") or [], src, headroom, info=info)
     result = resize_long(result, long_edge)
     out.parent.mkdir(parents=True, exist_ok=True)
-    C.save_result(out, result, src, quality=quality)
+    EO.save_photo(out, result, src, options, quality)
     save_legends(out, info)
     return out
 
@@ -188,7 +190,8 @@ def render(base, params, action_steps, src, headroom=1.0, meta=None, dust=None, 
     return C.render_full(work, steps, ctx, progress=progress)
 
 
-def develop_many(todo, hotpixel_map=None, dt=None, stop=None, progress=None, workers=1, quality=95, long_edge=0):
+def develop_many(todo, hotpixel_map=None, dt=None, stop=None, progress=None, workers=1, quality=95, long_edge=0,
+                 options=None):
     """Develop every (src, settings, out), `workers` at a time. progress(i, n, src,
     error_or_None) as each finishes. Returns (done, failed) where failed is
     [(src, error text)], both in the order given."""
@@ -207,7 +210,7 @@ def develop_many(todo, hotpixel_map=None, dt=None, stop=None, progress=None, wor
             return
         err = None
         try:
-            results[i] = (True, develop_one(src, settings, out, hotpixel_map, dt, stop, quality, long_edge))
+            results[i] = (True, develop_one(src, settings, out, hotpixel_map, dt, stop, quality, long_edge, options))
         except Exception as e:                     # one bad photo doesn't stop the rest
             err = str(e) or type(e).__name__
             results[i] = (False, (src, err))

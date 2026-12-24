@@ -19,12 +19,14 @@ from . import batch as BT
 from . import compare as CP
 from . import core
 from . import develop_store as DS
+from . import export_opts as EO
 from . import ir_thumbs as IT
 from . import library as LB
 from . import review_util as RU
 from .core import F, H
+from .export_panel import ExportChoices
 from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, button,
-                      even, flat, hbox, hint, np_to_qimage, photo_grid, photo_hub, scroll_panel)
+                      even, flat, guard_all, hbox, hint, np_to_qimage, photo_grid, photo_hub, scroll_panel)
 
 Qt = QtCore.Qt
 TW, TH = RU.TW, RU.TH
@@ -1183,15 +1185,18 @@ class LibraryTab(QtWidgets.QWidget):
         dev = self.main.develop
         dev.flush_settings()
         current = dev._snapshot()
-        d = BatchDialog(self, len(sel), current, BT.RAW_ENGINES.get(current.get("engine")) == "darktable", mode)
+        d = BatchDialog(self, len(sel), current, BT.RAW_ENGINES.get(current.get("engine")) == "darktable", mode,
+                        dev._mark_photo)
         if d.exec() != QtWidgets.QDialog.Accepted:
             return
         o = d.options()
         core.save_state({"batch_develop": {k: o[k] for k in ("mode", "fmt", "copy_wb", "tag_wb", "skip", "quality",
                                                              "size")}})
+        EO.save(o["export"])
+        dev.choices.set_options(o["export"])
         ext = BT.SAVE_FORMATS[o["fmt"]]
         todo, left = BT.plan(sel, current, o["mode"], o["copy_wb"], o["tag_wb"], o["out_dir"], ext, o["skip"],
-                             BT.SIZES.get(o["size"], 0))
+                             BT.SIZES.get(o["size"], 0), o["export"])
         msg = [f"{len(todo)} photo{'s' if len(todo) != 1 else ''} will be developed into {o['out_dir']}."]
         if left["exists"]:
             msg.append(f"{left['exists']} already saved with that look - skipped.")
@@ -1205,6 +1210,8 @@ class LibraryTab(QtWidgets.QWidget):
         if any(BT.RAW_ENGINES.get(s.get("engine")) == "darktable" for _, s, _ in todo):
             msg.append("Some RAW files use Darktable: about 8 s each"
                        + (f", {o['workers']} at a time." if o["workers"] > 1 else "."))
+        if not EO.plain(o["export"]):
+            msg.append("Saved with: " + EO.describe(o["export"]) + ".")
         msg.append("Original photos are never changed.")
         if QtWidgets.QMessageBox.question(self, "Develop selected", "\n\n".join(msg)) != QtWidgets.QMessageBox.Yes:
             return
@@ -1224,7 +1231,8 @@ class LibraryTab(QtWidgets.QWidget):
             done, failed = BT.develop_many(
                 todo, mp, dt, self.batch_stop,
                 lambda i, n_, src, err: self.bridge.message.emit("batch_progress", (i, n_, str(src), err, n_ - i)),
-                workers=o["workers"], quality=o["quality"], long_edge=BT.SIZES.get(o["size"], 0))
+                workers=o["workers"], quality=o["quality"], long_edge=BT.SIZES.get(o["size"], 0),
+                options=o["export"])
             self.bridge.message.emit("batch_done", (done, failed, n))
         threading.Thread(target=work, daemon=True, name="batch-develop").start()
 
@@ -1399,11 +1407,16 @@ class LibraryTab(QtWidgets.QWidget):
 class BatchDialog(QtWidgets.QDialog):
     """Options for Develop selected."""
 
-    def __init__(self, parent, n, current, dt_used=False, mode=None):
+    def __init__(self, parent, n, current, dt_used=False, mode=None, photo=None):
         super().__init__(parent)
         self.setWindowTitle("Develop selected")
         st = core.load_state().get("batch_develop") or {}
-        lay = QtWidgets.QVBoxLayout(self)
+        outer = QtWidgets.QVBoxLayout(self)
+        cols = QtWidgets.QHBoxLayout()
+        cols.setSpacing(20)
+        outer.addLayout(cols, 1)
+        lay = QtWidgets.QVBoxLayout()
+        cols.addLayout(lay, 1)
         lay.addWidget(QtWidgets.QLabel(f"<b>{n} photo{'s' if n != 1 else ''} selected.</b>"))
         look = current.get("look") or "Original (no changes)"
         lay.addWidget(hint(f"Current Develop settings: <b>{look}</b>" +
@@ -1444,6 +1457,9 @@ class BatchDialog(QtWidgets.QDialog):
         self.size.addItems(list(BT.SIZES))
         self.size.setCurrentText(st.get("size", "Full size"))
         form.addRow("Size", self.size)
+        self.choices = ExportChoices(self, photo=photo)
+        form.addRow("Colour", self.choices.space)
+        form.addRow("Sharpen", self.choices.sharpen_row)
         self.dt_used = dt_used
         out = core.load_settings().get("output")
         self.out = QtWidgets.QLineEdit(str(Path(out) / "Color") if out else "")
@@ -1454,10 +1470,19 @@ class BatchDialog(QtWidgets.QDialog):
         self.skip.setChecked(st.get("skip", True))
         lay.addWidget(self.skip)
         lay.addWidget(hint("Files are named like Develop's Save: DSC_0001_<look>.tif. Originals are never changed."))
+        lay.addStretch(1)
+        area, side = scroll_panel(330)
+        side.addWidget(self.choices.mark_section)
+        side.addWidget(self.choices.meta_section)
+        side.addStretch(1)
+        cols.addWidget(area)
+        guard_all(area)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self._ok)
         bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
+        outer.addWidget(bb)
+        self.resize(900, 700)
+        self.choices.new_photo()
 
     def _browse(self):
         d = QtWidgets.QFileDialog.getExistingDirectory(self, "Save developed photos in", self.out.text())
@@ -1468,13 +1493,17 @@ class BatchDialog(QtWidgets.QDialog):
         if not self.out.text().strip():
             QtWidgets.QMessageBox.information(self, "Develop selected", "Choose a folder to save in.")
             return
+        if EO.problem(self.choices.options()):
+            self.choices.mark_section.set_open(True)
+            QtWidgets.QMessageBox.information(self, "Develop selected", EO.problem(self.choices.options()))
+            return
         self.accept()
 
     def options(self):
         return {"mode": next(k for k, r in self.mode.items() if r.isChecked()), "fmt": self.fmt.currentText(),
                 "out_dir": self.out.text().strip(), "copy_wb": self.copy_wb.isChecked(),
                 "tag_wb": self.tag_wb.isChecked(), "skip": self.skip.isChecked(), "quality": self.quality.value(),
-                "size": self.size.currentText(),
+                "size": self.size.currentText(), "export": self.choices.options(),
                 # Darktable is a separate program: two at once keep the cores busy; Unveil's own
                 # engine already uses every core for one photo
                 "workers": 2 if self.dt_used else 1}

@@ -5163,6 +5163,220 @@ def _():
         DS.forget(f)
 
 
+@check("export choices: colours stay the same in every space, sharpening, watermark, names")
+def _():
+    import io
+    from PIL import Image, ImageCms
+    import ir_export as X
+    from unveil import export_opts as EO
+    img = cv2.GaussianBlur(cv2.cvtColor(scene(600, 400, 3), cv2.COLOR_BGR2RGB), (0, 0), 1).astype(np.float32) / 255
+    img[:4, :4], img[:4, 4:8], img[:4, 8:12] = 0, 1, 0.5
+    srgb = ImageCms.createProfile("sRGB")
+    for space in X.SPACES:                                   # read back by another colour engine
+        out = X.convert(img, space)
+        assert np.ptp(out[2, 10]) < 1e-4 and out[2, 6].min() > 0.9999 and out[2, 2].max() < 1e-6, "greys got a tint"
+        pr = ImageCms.getOpenProfile(io.BytesIO(X.icc_profile(space)))
+        back = ImageCms.profileToProfile(Image.fromarray((out * 255 + 0.5).astype(np.uint8)), pr, srgb, renderingIntent=1)
+        e = np.abs(np.asarray(back, np.float32) - img * 255)
+        assert e.mean() < 1 and np.percentile(e, 99) < 5, (space, e.mean(), np.percentile(e, 99))
+        assert space == "srgb" or np.abs(out - img).mean() > 0.005, space
+    # sharpening: stronger edges, flat areas untouched, no wide halos
+    edge = np.full((60, 60, 3), 0.3, np.float32)
+    edge[:, 30:] = 0.6
+    soft = cv2.GaussianBlur(edge, (0, 0), 1)
+    last = np.abs(np.diff(soft[30, :, 0])).max()
+    for k in EO.STRENGTH:
+        s = X.sharpen(soft, "matte", k)
+        now = np.abs(np.diff(s[30, :, 0])).max()
+        assert now > last and np.allclose(s[:, :20], 0.3, atol=1e-4) and 0.2 < s.min() and s.max() < 0.7, k
+        last = now
+    assert np.array_equal(X.sharpen(img, "off"), img)
+    # watermark: in the right corner, readable on dark and light, never larger than the photo
+    for ground in (0.1, 0.9):
+        flat = np.full((300, 500, 3), ground, np.float32)
+        o = EO.clean({"mark": "text", "mark_text": "\u00a9 Zo\u00eb \u0391\u03b2", "mark_size": 10, "mark_opacity": 100})
+        got = X.watermark(flat.copy(), o["mark_text"], size=10, opacity=100)
+        ys, xs = np.nonzero(np.abs(got - flat).max(2) > 0.4)
+        assert len(ys) and ys.min() > 200 and xs.min() > 250 and ys.max() < 295 and xs.max() < 495, (ys, xs)
+        assert (got.max() > 0.95) if ground < 0.5 else (got.min() < 0.05)
+        for pos in EO.POSITIONS:
+            X.watermark(flat.copy(), "long text " * 20, pos=pos, size=50)
+            X.watermark(np.full((3, 4, 3), 0.5, np.float32), "tiny", pos=pos)
+    logo = np.zeros((20, 40, 4), np.uint8)
+    logo[:, 20:] = (0, 0, 255, 255)                          # BGRA: the right half red, the left half clear
+    f = TMP / "logo.png"
+    cv2.imwrite(str(f), logo)
+    got = X.watermark(np.full((200, 300, 3), 0.5, np.float32), picture=f, pos="tl", size=20, opacity=50)
+    assert np.allclose(got[26, 20], 0.5, atol=0.01) and np.allclose(got[26, 70], (0.75, 0.25, 0.25), atol=0.01), got[26, 70]
+    # what is remembered, and what stops a save
+    assert EO.clean({"space": "x", "mark_size": "9", "mark_opacity": 1e9, "meta": None, "other": 1}) == \
+        dict(EO.DEFAULTS, mark_size=9.0, mark_opacity=100)
+    assert EO.plain(EO.DEFAULTS) and EO.plain(None) and EO.suffix(EO.DEFAULTS) == ""
+    assert not EO.plain(o) and EO.suffix(dict(o, space="p3", sharpen="screen")) == "_P3_screen_mark"
+    assert EO.problem(EO.clean({"mark": "text"})) and EO.problem(EO.clean({"mark": "picture", "mark_file": "no.png"}))
+    assert not EO.problem(o) and not EO.problem(EO.clean({"mark": "picture", "mark_file": str(f)}))
+
+
+@check("export choices: profile and metadata in JPEG, PNG and TIFF; the defaults change nothing")
+def _():
+    import io
+    from PIL import Image, ImageCms
+    import ir_export as X
+    import ir_meta as M
+    from unveil import batch as BT, export_opts as EO, lenses as LN
+    d = TMP / "exportopts"
+    d.mkdir(exist_ok=True)
+    src = d / "IMG_0700.JPG"
+    main, sub = X.exif_tags({"make": "Canon", "model": "Canon EOS R6m2", "lens": "RF 24-105", "iso": 400, "fnumber": 5.6,
+                             "focal": 35, "exposure": 1 / 250, "taken": "2026:05:01 12:00:00", "author": "Camera Owner"})
+    gps = (0x8825, 4, 1, b"\0\0\0\0")
+    cv2.imwrite(str(src), scene(600, 400, 5))
+    X.embed(src, exif=X.exif_block([*main, gps], sub))
+    m = M.read(src)
+    assert (m["camera"], m["iso"], m["fnumber"], m["lens"], m["taken"]) == \
+        ("Canon EOS R6m2", 400, 5.6, "RF 24-105", "2026:05:01 12:00:00") and abs(m["exposure"] - 1 / 250) < 1e-9, m
+    cur = {"params": C.default_params(), "steps": [], "look": "Test"}
+    entry = [{"path": src, "twin": None, "outputs": [], "tag": ""}]
+
+    def pixels(f):
+        return cv2.imread(str(f), cv2.IMREAD_UNCHANGED | cv2.IMREAD_IGNORE_ORIENTATION)
+    exiftool, H._EXIFTOOL[:] = list(H._EXIFTOOL), [None]              # as on a computer without it
+    try:
+        for ext in (".jpg", ".png", ".tif"):
+            LN._META.clear()
+            a = BT.develop_one(src, cur, d / f"a{ext}")
+            b = BT.develop_one(src, cur, d / f"b{ext}", options=dict(EO.DEFAULTS))
+            assert a.read_bytes() == b.read_bytes(), "the defaults changed the file"
+            with Image.open(a) as im:
+                assert "icc_profile" not in im.info and not im.getexif().get(0x0110)
+            o = EO.clean({"space": "srgb_icc", "meta": "camera", "copyright": "2026 Zo\u00eb"})
+            todo, _left = BT.plan(entry, cur, BT.CURRENT_ALL, out_dir=d / "out", ext=ext, options=o)
+            done, failed = BT.develop_many(todo, options=o)
+            assert not failed, failed
+            c = done[0]
+            assert np.array_equal(pixels(a), pixels(c)), "the picture itself changed"
+            with Image.open(c) as im:
+                im.load()
+                assert im.info["icc_profile"] == X.icc_profile("srgb")
+                ex, sub_ = im.getexif(), im.getexif().get_ifd(0x8769)
+                assert ex[0x0110] == "Canon EOS R6m2" and ex[0x013B] == "Camera Owner" and 0x8825 not in ex, dict(ex)
+                assert sub_[0x8827] == 400 and float(sub_[0x829D]) == 5.6 and sub_[0xA001] == 1, sub_
+            got = M.read(c)
+            assert got["copyright"] == "2026 Zo\u00eb" and got["taken"] == m["taken"] and got["lens"] == m["lens"], got
+            o = EO.clean({"space": "adobe", "sharpen": "screen", "mark": "text", "mark_text": "Me", "meta": "copyright",
+                          "author": "Me"})
+            todo, _left = BT.plan(entry, cur, BT.CURRENT_ALL, out_dir=d / "out", ext=ext, options=o)
+            assert todo[0][2].name == f"IMG_0700_Test_AdobeRGB_screen_mark{ext}", todo[0][2]
+            c = BT.develop_many(todo, options=o)[0][0]
+            got = M.read(c)
+            assert got["author"] == "Me" and not got["camera"] and not got["taken"], got
+            with Image.open(c) as im:
+                name = ImageCms.getProfileDescription(ImageCms.getOpenProfile(io.BytesIO(im.info["icc_profile"])))
+            assert "Adobe" in name and not np.array_equal(pixels(a), pixels(c))
+            c = BT.develop_one(src, cur, d / f"none{ext}", options=EO.clean({"meta": "none", "author": "Me"}))
+            with Image.open(c) as im:
+                assert not {0x0110, 0x013B, 0x8769} & set(im.getexif()) and "icc_profile" not in im.info
+    finally:
+        H._EXIFTOOL[:] = exiftool
+    if not H._exiftool():
+        return "ExifTool not installed: copying with it not tested"
+    for ext in (".jpg", ".png", ".tif"):
+        c = BT.develop_one(src, cur, d / f"all{ext}", options=EO.clean({"space": "p3", "author": "Me"}))
+        with Image.open(c) as im:
+            assert im.info["icc_profile"] == X.icc_profile("p3"), "the profile was lost"
+            assert im.getexif().get_ifd(0x8769)[0xA001] == 65535
+        got = M.read(c)
+        assert got["author"] == "Me" and got["camera"] == "Canon EOS R6m2" and got["iso"] == 400, got
+    return "also with ExifTool"
+
+
+@check("export choices: Develop's panel and Develop selected share them; a preview; saving (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from PIL import Image
+    from unveil import develop_store as DS, export_opts as EO
+    from unveil.app import MainWindow
+    from unveil.library_tab import BatchDialog
+
+    def wait(cond, secs=30):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            if cond():
+                return True
+            time.sleep(0.02)
+        return False
+    d = TMP / "exportui"
+    d.mkdir(exist_ok=True)
+    f = d / "IMG_0710.png"
+    cv2.imwrite(str(f), scene(900, 600, 7))
+    kept = core.load_state().get("export")
+    core.save_state({"export": {}})
+    ask, say = QtWidgets.QFileDialog.getSaveFileName, QtWidgets.QMessageBox.information
+    w = MainWindow()
+    try:
+        w.resize(1100, 760)
+        w.show()
+        dv, asked, said = w.develop, [], []
+        w.tabs.setCurrentWidget(dv)
+        dv.load(f)
+        assert wait(lambda: not dv.loading and dv.src is not None)
+        dv.show_tool("export")
+        c = dv.choices
+        assert c.options() == EO.DEFAULTS and c.preview.isHidden() and c.strength.isHidden()
+        c.mark_section.set_open(True)
+        c.meta_section.set_open(True)
+        c.mark.setCurrentIndex(c.mark.findData("text"))
+        assert not c.text.isHidden() and c.file.parentWidget().isHidden() and not c.mark_section.mark.isHidden()
+
+        def name(*a, **k):
+            asked.append(Path(a[2]).name)
+            return str(d / "saved.jpg"), ""
+        QtWidgets.QFileDialog.getSaveFileName = staticmethod(name)
+        QtWidgets.QMessageBox.information = staticmethod(lambda *a, **k: said.append(a[2]))
+        dv.save_dialog()
+        assert said and not asked, "saved without the watermark's text"
+        c.text.setText("Me")
+        c.sharpen.setCurrentIndex(c.sharpen.findData("screen"))
+        c.space.setCurrentIndex(c.space.findData("p3"))
+        assert wait(lambda: c._base is not None and c.preview._pm is not None), "no preview"
+        app.processEvents()
+        area = dv.page_areas["export"]
+        assert area.widget().minimumSizeHint().width() <= area.viewport().width(), "wider than the panel"
+        assert core.load_state()["export"]["mark_text"] == "Me"
+        dv.save_dialog()
+        assert wait(lambda: (d / "saved.jpg").is_file() and not dv._saving)
+        assert asked[0].endswith("_P3_screen_mark.tif"), asked
+        with Image.open(d / "saved.jpg") as im:
+            assert b"Display P3" in im.info["icc_profile"]
+        # layered files and videos are saved without them
+        dv.fmt_box.setCurrentIndex(dv.fmt_box.count() - 1)
+        assert not c.space.isEnabled() and not c.mark_section.isEnabled()
+        dv.fmt_box.setCurrentIndex(0)
+        assert c.space.isEnabled() and c.mark_section.isEnabled()
+        # the same choices in Develop selected
+        dlg = BatchDialog(w.library, 2, dv._snapshot(), photo=dv._mark_photo)
+        o = dlg.options()["export"]
+        assert o == c.options() and o["space"] == "p3" and o["mark_text"] == "Me"
+        dlg.choices._reset(EO.MARK_KEYS)
+        o = dlg.options()["export"]
+        assert o["mark"] == "none" and o["mark_text"] == "" and o["space"] == "p3" and c.options()["mark"] == "text"
+        dlg.close()
+        EO.save(o)
+        dv.show_tool("export")
+        assert c.options() == o and c.mark_section.mark.isHidden()
+    finally:
+        QtWidgets.QFileDialog.getSaveFileName, QtWidgets.QMessageBox.information = ask, say
+        core.save_state({"export": kept or {}})
+        w.develop.close()
+        DS.forget(f)
+        w.close()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]
