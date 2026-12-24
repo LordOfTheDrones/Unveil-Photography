@@ -54,6 +54,6 @@ Ideas and published methods Unveil builds on, with its own code:
 - [Darktable](https://www.darktable.org): the ideas behind the sigmoid tone curve, the tone equalizer and the scopes.
 - [lensfun](https://lensfun.github.io): the lens correction formulas and profile format.
 - Tutorials and actions by Kolari Vision, LifePixel and Rob Shea: the starting points for many of the built-in looks. The looks are Unveil's own recreations.
-- Published work: the guided filter and dark-channel haze removal (He et al.), the blur measure of Crete-Roffet et al. (2007), and the ACES 1.3 Reference Gamut Compression curve.
+- Published work: the guided filter and dark-channel haze removal (He et al.), the blur measure of Crete-Roffet et al. (2007), patch-based filling (Wexler, Shechtman and Irani, 2007) with PatchMatch (Barnes et al., 2009), and the ACES 1.3 Reference Gamut Compression curve.
 
 Unveil is an independent project. It is not affiliated with, sponsored by or endorsed by Kolari Vision, LifePixel, Rob Shea, Adobe or anyone else named here or in the program. Their names only describe which filter, method or style a setting is meant for, and trademarks belong to their owners.
