@@ -16,6 +16,7 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import batch as BT
+from . import compare as CP
 from . import core
 from . import develop_store as DS
 from . import ir_thumbs as IT
@@ -150,6 +151,9 @@ class LibraryTab(QtWidgets.QWidget):
         self.batch_stop_btn = button("Stop developing", self._batch_stop, "Stop after the photo being developed")
         self.batch_stop_btn.setEnabled(False)
         s.row(accent(button("Open in Develop", self.open_develop)))
+        s.row(even(2, button("Compare", self.compare, "Look at the selected photos side by side with linked zoom (C)"),
+                   button("Full screen", lambda: self.view_large(True),
+                          "The selected photo on the whole screen; Left / Right for the others (F11)")))
         s.row(even(2, button("Clean selected...", self.clean_selected), self.batch_btn,
                    button("Send to GIMP", self.send_gimp), button("Show in folder", self.show_in_folder),
                    (self.batch_stop_btn, 2)))
@@ -247,6 +251,7 @@ class LibraryTab(QtWidgets.QWidget):
 
         keys = [(Qt.Key_0 + n, lambda n=n: self.rate(n)) for n in range(6)] + [(Qt.Key_R, lambda: self.rate(-1))]
         keys += [(Qt.Key_F1 + i, lambda lab=lab: self.toggle_label(lab)) for i, lab in enumerate(LB.LABELS)]
+        keys += [(Qt.Key_C, self.compare), (Qt.Key_F11, lambda: self.view_large(True))]
         for key, fn in keys:
             sc = QtGui.QShortcut(QtGui.QKeySequence(key), self)
             sc.setContext(Qt.WidgetWithChildrenShortcut)
@@ -788,7 +793,9 @@ class LibraryTab(QtWidgets.QWidget):
         self._update_items(hit)
 
     def rate(self, n):
-        sel = self._selected()
+        self.rate_entries(self._selected(), n)
+
+    def rate_entries(self, sel, n):
         if not sel:
             return
         for e in sel:
@@ -907,6 +914,25 @@ class LibraryTab(QtWidgets.QWidget):
         core.alog(f"Library: rejected {len(losers)} similar photos")
 
     # ================================================================ hand-offs
+    def compare(self):
+        n = len(self._selected())
+        if n < 2:
+            self.status.emit("Select two or more photos to compare (Ctrl+click or Shift+click).")
+            return
+        self.view_large()
+        if n > CP.MOST:
+            self.status.emit(f"Comparing the first {CP.MOST} of the {n} selected photos.")
+
+    def view_large(self, full_screen=False):
+        """The selected photos in a window of their own: one, or side by side."""
+        sel = self._selected()
+        if not sel:
+            self.status.emit("Select a photo first.")
+            return
+        order = {id(e): i for i, e in enumerate(self.view)}
+        sel.sort(key=lambda e: order.get(id(e), 0))
+        self.viewer = CP.open_viewer(self, sel, self.view, self.rate_entries, self.openInDevelop.emit, full_screen)
+
     def open_develop(self):
         sel = self._selected()
         if sel:
