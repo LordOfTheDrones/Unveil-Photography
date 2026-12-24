@@ -63,7 +63,7 @@ Not part of the parity goal. Kept here so they aren't lost; no order or date.
 - [ ] Maps
 - [ ] Print
 - [ ] HDR display and export
-- [ ] Red-eye correction
+- [x] Red-eye correction, also for pupils that glow in infrared (S)
 
 ## Look at later: AI features
 

@@ -209,6 +209,8 @@ class LayoutPart:
             if key == "crop" and not self.crop_mode:
                 self.toggle_crop(True)
             elif key == "retouch":
+                if self._eye_kind() and self.canvas.tool is not self.spot_tool:
+                    self._new_kind("Heal")            # red eyes only when asked for: here a click removes a spot
                 self.toggle_spot_tool(True)
             self.canvas.setFocus()
         if key == "look":
@@ -406,17 +408,24 @@ class LayoutPart:
     def _build_retouch(self):
         s = self._section("Spots", "retouch", collapsible=False)
         self.sec_spots = s
-        self.spot_btn = button("Remove spots (click on the photo)", self.toggle_spot_tool)
+        self.spot_btn = button("Remove spots (click on the photo)", lambda: self.toggle_spot_tool())
         self.spot_btn.setCheckable(True)
         set_tip(self.spot_btn, "Click a spot to remove it. Drag a circle to move it; drag its dashed source "
                                  "circle to copy from somewhere else. Right-click or {paint.remove} removes one, "
                                  "{paint.smaller} and {paint.larger} change the size, {develop.undo} undoes. Shift+drag pans.")
         s.row(self.spot_btn)
+        self.eye_btn = button("Fix red eyes (click each pupil)", self.toggle_eye_tool)
+        self.eye_btn.setCheckable(True)
+        set_tip(self.eye_btn, "Click a pupil that is red, or that glows from the flash: Unveil finds its edge, darkens "
+                                "it and keeps the small reflection of the light. If the circle doesn't fit, drag it or "
+                                "press {paint.smaller} and {paint.larger}. Right-click or {paint.remove} takes one back.")
+        s.row(self.eye_btn)
         self.kind_box = QtWidgets.QComboBox()
         self.kind_box.addItems(list(SPOT_KINDS))
         self.kind_box.setToolTip("Heal: copies texture from nearby and matches it to the surroundings "
                                  "(most spots). Clone: copies exactly. Dust shadow: only lifts the "
-                                 "darkening, keeping the detail underneath (sensor dust in sky or water).")
+                                 "darkening, keeping the detail underneath (sensor dust in sky or water). Red eye: "
+                                 "darkens a red or glowing pupil.")
         self.kind_box.activated.connect(self._spot_kind_changed)
         s.row(self.kind_box, label="Type")
         self.size_row = _tip(SliderRow(s, "Size", 2, 300, core.load_state().get("spot_size", 20), "{:.0f} px"),

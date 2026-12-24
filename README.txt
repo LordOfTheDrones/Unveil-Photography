@@ -18,6 +18,12 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.19
+  - Red eyes (Develop, Retouch): press "Fix red eyes" and click each pupil. Unveil finds its
+    edge, darkens it and keeps the small reflection of the light. It also works on pupils
+    that glow white, as they can in infrared, and on animals' eyes. The circle can be
+    dragged, resized and taken back like a removed spot.
+
 New in 1.18.1
   A clean-up version: no new tools, but many problems fixed.
   - Broken files: an empty, cut-off or wrongly named photo or video is refused with the
@@ -328,6 +334,7 @@ What's in this folder
   ir_color.py           colour engine: looks, Aerochrome film map, Photoshop actions
   ir_astro.py           night sky: star alignment, stacking, astro Develop steps
   ir_ndvi.py            NDVI plant-health maps
+  ir_redeye.py          red-eye correction
   ir_film.py            film looks: colour shifts, grain, halation
   ir_focus.py           blur check and per-camera blur models
   hotpixels_D90.npz     the D90's hot-pixel map
@@ -388,6 +395,8 @@ Spots, dust and crop (Develop)
   smaller) lets "Remove sensor dust automatically" clean every photo from that
   camera, including in Develop selected. Works with any camera and photo size;
   each camera/size gets its own map.
+  Red eyes: click "Fix red eyes", then click each pupil. If the circle doesn't fit,
+  drag it or press [ and ].
   Crop and straighten: drag the box; Auto straighten levels horizons; Vertical /
   Horizontal tilt and Auto upright fix converging lines (keystone).
   Saving: TIFF/PNG are 16-bit for GIMP, Photoshop, Krita, Affinity... ;

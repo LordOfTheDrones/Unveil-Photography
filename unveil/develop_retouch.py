@@ -8,11 +8,13 @@ from pathlib import Path
 
 from PySide6 import QtWidgets
 
+import ir_redeye as RE
+
 from . import core
 from . import shortcuts as SC
 from . import dustmap as DM
 from .core import R
-from .develop_common import SPOT_KINDS
+from .develop_common import NO_SOURCE, SPOT_KINDS
 
 
 class RetouchPart:
@@ -67,7 +69,7 @@ class RetouchPart:
                 continue
             kind = sp.get("kind", "heal")
             pts = [(q[0], q[1])]
-            if kind not in ("dust", "fill") and "sx" in sp:
+            if kind not in NO_SOURCE + ("fill",) and "sx" in sp:
                 qs = R.place(sp["sx"], sp["sy"], ref, W, H_)
                 pts.append((qs[0], qs[1]))
             mp = self._from_base(pts)
@@ -110,8 +112,15 @@ class RetouchPart:
         _, k = self._ref_scale()
         r = self.spot_radius_px()
         kind = SPOT_KINDS.get(self.kind_box.currentText(), "heal")
+        if kind == "eye":
+            got = RE.find_pupil(self._lc(), bx, by, r)
+            if got:
+                bx, by, r = got
+            self.status.emit("Red eye fixed." if got else SC.fill(
+                "No clear edge to that pupil, so the circle's size was used. Drag it, or {paint.smaller} {paint.larger} "
+                "to fit it; right-click takes it back."))
         sp = {"x": round((bx - W / 2) / k, 2), "y": round((by - H_ / 2) / k, 2), "r": round(r / k, 2), "kind": kind}
-        if kind != "dust":
+        if kind not in NO_SOURCE:
             self._find_source(sp, bx, by, r, k)
         self.params.setdefault("spots", []).append(sp)
         self.selected_spot = len(self.params["spots"]) - 1
@@ -139,6 +148,7 @@ class RetouchPart:
         sp = (self.params.get("spots") or [])[i]
         inv = {v: k for k, v in SPOT_KINDS.items()}
         self.kind_box.setCurrentText(inv.get(sp.get("kind", "heal"), "Heal"))
+        self._sync_spot_buttons()
         _, k = self._ref_scale()
         self.size_row.set_value(float(sp.get("r", 10)) * k)
         self.canvas.update()
@@ -222,6 +232,9 @@ class RetouchPart:
         self.canvas.update()
 
     def _spot_kind_changed(self, *_):
+        self._sync_spot_buttons()
+        if self.canvas.tool is self.spot_tool:
+            self._spot_hint()
         spots = self.params.get("spots") or []
         if self.selected_spot is None or self.selected_spot >= len(spots) or self.base is None:
             return
@@ -231,7 +244,7 @@ class RetouchPart:
             return
         self._spot_history.append(("edit", (self.selected_spot, copy.deepcopy(sp))))
         sp["kind"] = kind
-        if kind != "dust" and "sx" not in sp:
+        if kind not in NO_SOURCE and "sx" not in sp:
             ref, k = self._ref_scale()
             W, H_ = self._base_wh()
             self._find_source(sp, W / 2 + sp["x"] * k, H_ / 2 + sp["y"] * k, float(sp["r"]) * k, k)
@@ -251,17 +264,25 @@ class RetouchPart:
         kinds = {}
         for sp in spots:
             kinds[sp.get("kind", "heal")] = kinds.get(sp.get("kind", "heal"), 0) + 1
+        eyes = kinds.pop("eye", 0)
+        eyes = f"{eyes} red eye{'s' if eyes != 1 else ''} fixed" if eyes else ""
+        if not kinds:
+            self.spots_lbl.setText(eyes + ".")
+            return
+        n = len(spots) if not eyes else sum(kinds.values())
         inv = dict({v: k.lower() for k, v in SPOT_KINDS.items()}, fill="filled")
-        self.spots_lbl.setText(f"{len(spots)} spot{'s' if len(spots) != 1 else ''} removed (" +
-                               ", ".join(f"{n} {inv.get(k, k)}" for k, n in kinds.items()) + ").")
+        self.spots_lbl.setText(f"{n} spot{'s' if n != 1 else ''} removed (" +
+                               ", ".join(f"{n} {inv.get(k, k)}" for k, n in kinds.items()) + ")" +
+                               (f", {eyes}." if eyes else "."))
 
     def toggle_spot_tool(self, on=None):
-        on = self.spot_btn.isChecked() if on is None else bool(on)
+        """on: None when the Remove spots button was clicked."""
+        if on is None:
+            on = self.spot_btn.isChecked()
+            if on and self._eye_kind():
+                self._new_kind("Heal")
         if on and (self.base is None or self.is_video()):
             on = False
-        self.spot_btn.blockSignals(True)
-        self.spot_btn.setChecked(on)
-        self.spot_btn.blockSignals(False)
         if on:
             if self.crop_mode:
                 self._leave_crop_mode()
@@ -269,13 +290,42 @@ class RetouchPart:
             self.toggle_fill_tool(False)
             self.canvas.set_tool(self.spot_tool)
             self.canvas.setFocus()
-            self._tool_hint(SC.fill("Click each spot to remove it. Shift+drag pans, {paint.smaller} {paint.larger} size, "
-                                     "right-click removes, Esc ends."))
+            self._spot_hint()
         elif self.canvas.tool is self.spot_tool:
             self.canvas.set_tool(None)
             self.selected_spot = None
         else:
             self.toggle_fill_tool(False)
+        self._sync_spot_buttons()
+
+    def toggle_eye_tool(self, *_):
+        """The Fix red eyes button: the spot tool, set to red eyes."""
+        on = self.eye_btn.isChecked()
+        if on:
+            self._new_kind("Red eye")
+        self.toggle_spot_tool(on)
+
+    def _eye_kind(self):
+        return SPOT_KINDS.get(self.kind_box.currentText()) == "eye"
+
+    def _new_kind(self, text):
+        """The type of the next spots; the selected spot keeps its own."""
+        self.selected_spot = None
+        self.kind_box.setCurrentText(text)
+
+    def _sync_spot_buttons(self):
+        """Remove spots or Fix red eyes looks pressed, by the type chosen, while the spot tool is on."""
+        on = self.canvas.tool is self.spot_tool
+        for b, v in ((self.spot_btn, on and not self._eye_kind()), (self.eye_btn, on and self._eye_kind())):
+            b.blockSignals(True)
+            b.setChecked(v)
+            b.blockSignals(False)
+
+    def _spot_hint(self):
+        self._tool_hint(SC.fill("Click each red or glowing pupil. Shift+drag pans, {paint.smaller} {paint.larger} size, "
+                                 "right-click takes one back, Esc ends." if self._eye_kind() else
+                                 "Click each spot to remove it. Shift+drag pans, {paint.smaller} {paint.larger} size, "
+                                 "right-click removes, Esc ends."))
 
     # ---- fill an area
     def toggle_fill_tool(self, on=None):
