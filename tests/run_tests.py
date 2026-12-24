@@ -3709,6 +3709,199 @@ def _():
         LB.tags().set([b], "")
 
 
+def _fake_raw(flip=0, w=1240, h=840):
+    """A stand-in for ir_hotpixel_fix.RawFrame: a smooth coloured scene on a GRBG sensor."""
+    class Raw:
+        color_desc, white_level = b"RGBG", 16383
+        black_level_per_channel = [512, 510, 514, 511]
+        camera_whitebalance = np.array([2.0, 1.0, 1.5, 1.0])
+        daylight_whitebalance = np.array([2.0, 1.0, 1.5, 1.0])
+        rgb_xyz_matrix = np.array([[0.9, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.1, 0.2, 0.6], [0, 0, 0]])
+
+        def __init__(self):
+            y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+            x, y = x / w, y / h
+            img = np.dstack([0.1 + 0.3 * x, 0.15 + 0.25 * y, 0.3 - 0.2 * x * y])
+            # (a soft edge: auto levels would take its limits from the pixels along a hard one)
+            soft = 1 / (1 + np.exp(-40 * (x - 0.6))) / (1 + np.exp(40 * (y - 0.4)))
+            img += soft[..., None] * (np.array([0.08, 0.2, 0.3], np.float32) - img)
+            cols = np.tile(np.array([[1, 0], [2, 3]]), (h // 2, w // 2))
+            v = np.take_along_axis(img, np.array([0, 1, 2, 1])[cols][..., None], 2)[..., 0]
+            self.raw_image_visible = (v * 12000 + np.array(self.black_level_per_channel)[cols]).astype(np.uint16)
+            self.raw_colors_visible = cols
+            self.sizes = type("S", (), {"flip": flip})
+    raw = Raw()
+
+    class Frame:
+        bayer, key = True, "fake"
+        mosaic, black, white = raw.raw_image_visible, 512.0, 16383.0
+
+        def __init__(self, _path=None):
+            self.raw = raw
+
+        def close(self):
+            pass
+    return Frame
+
+
+@check("infrared thumbnails: same colours as the full photo, with crop, tilt and looks")
+def _():
+    import ir_hotpixel_fix as H
+    from unveil import batch as BT
+    from unveil import ir_thumbs as IT
+    assert all(n in IT._PRESETS for n in IT.QUICK_LOOKS.values())
+    f = TMP / "small.NEF"
+    f.write_bytes(b"x")
+    swap = IT._PRESETS[IT.SWAP]["params"]
+    real, clean = H.RawFrame, C.clean_raw_frame
+    C.clean_raw_frame = lambda *a: 0
+    worst = 0.0
+    try:
+        for flip in (0, 3, 5, 6):
+            H.RawFrame = _fake_raw(flip)
+            full, _i = C.load_photo(f, headroom=C.RAW_HEADROOM, denoise=False)
+            small, w, h = IT.small_raw(f, "as-shot", 200)
+            assert (w, h) == (full.shape[1], full.shape[0]), (flip, w, h, full.shape)
+            assert 200 <= max(small.shape[:2]) < 420 and (small.shape[1] > small.shape[0]) == (w > h)
+            for p in ({}, swap, dict(swap, crop=[0.1, 0.1, 0.6, 0.7], angle=4, exposure=0.5, persp_v=8),
+                      {"spots_ref": [w, h], "saturation": 30, "gamut": "soft"}):
+                s = {"params": p, "raw_wb": "As shot (camera)"}
+                a = IT.draw(f, s, 200).astype(np.float32)
+                b = BT.render(full if p.get("gamut") != "soft" else
+                              C.load_photo(f, headroom=C.RAW_HEADROOM, denoise=False, soft_gamut=True)[0],
+                              C.merge_params(p), [], f, C.RAW_HEADROOM)
+                assert abs(a.shape[1] / a.shape[0] - b.shape[1] / b.shape[0]) < 0.02, (flip, p, a.shape, b.shape)
+                b = cv2.resize(np.clip(b, 0, 1).astype(np.float32), a.shape[1::-1], interpolation=cv2.INTER_AREA) * 255
+                worst = max(worst, float(np.abs(a - b).mean()))
+                assert np.abs(a - b).mean() < 1.0, (flip, p, np.abs(a - b).mean())
+        # an ordinary photo: the same, and never enlarged
+        j = TMP / "small.jpg"
+        cv2.imwrite(str(j), scene(640, 420))
+        got = IT.draw(j, {"params": {"exposure": 1.0}}, 200)
+        assert max(got.shape[:2]) == 200 and got.mean() > IT.draw(j, {"params": {}}, 200).mean() + 5
+    finally:
+        H.RawFrame, C.clean_raw_frame = real, clean
+    return f"largest mean difference {worst:.2f} of 255"
+
+
+@check("infrared thumbnails: an edit, else the filter's quick look, else the camera's picture")
+def _():
+    from unveil import core
+    from unveil import develop_store as DS
+    from unveil import ir_thumbs as IT
+    from unveil import library as LB
+    raw, jpg = TMP / "rec.NEF", TMP / "rec.JPG"
+    for x in (raw, jpg):
+        x.write_bytes(b"x")
+    try:
+        assert IT.recipe(raw) is None
+        LB.tags().set([raw, jpg], "720")
+        src, s = IT.recipe(raw)
+        assert src == str(raw) and s["raw_wb"] == "Hoya R72 infrared" and s["params"]["mixer"] == C.SWAP_RB
+        assert IT.recipe(jpg) is None, "a tagged JPEG may be a finished picture"
+        for t in ("full", "vis", "none", "ha"):
+            LB.tags().set([raw], t)
+            assert IT.recipe(raw) is None, t
+        LB.tags().set([raw], "720")
+        one = IT._cache_file(IT.recipe(raw), TMP)
+        DS.put(jpg, {"params": {"exposure": 1.0}})
+        assert IT.recipe(raw)[1]["raw_wb"] and IT.recipe(raw, [jpg])[0] == str(jpg), "an edit on the twin counts"
+        DS.put(raw, {"params": {"exposure": 0.5}, "raw_wb": "As shot (camera)"})
+        two = IT._cache_file(IT.recipe(raw, [jpg]), TMP)
+        assert IT.recipe(raw, [jpg])[0] == str(raw) and one != two
+        DS.put(raw, {"params": {"exposure": 0.6}, "raw_wb": "As shot (camera)"})
+        assert IT._cache_file(IT.recipe(raw), TMP) != two
+        core.save_state({"infrared_thumbs": False})
+        assert IT.recipe(raw) is None
+    finally:
+        core.save_state({"infrared_thumbs": True})
+        LB.tags().set([raw, jpg], "")
+        DS.forget(raw)
+        DS.forget(jpg)
+
+
+@check("thumbnail loader: camera's picture first, then infrared; edits and tags replace it")
+def _():
+    import threading
+    from PySide6 import QtWidgets
+    from unveil import ir_thumbs as IT
+    from unveil import review_util as RU
+    from unveil import widgets as UW
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    state = {"look": 1, "fail": False}
+    hold = threading.Event()
+    hold.set()
+    started = threading.Event()
+    flat = lambda v: np.full((20, 30, 3), v, np.uint8)
+    made = {}
+
+    def draw(got, _dir):
+        started.set()
+        hold.wait(10)
+        if state["fail"]:
+            raise ValueError("broken")
+        made[got[1]] = flat(100 + got[1])
+        return made[got[1]]
+    old = IT.recipe, IT.cached, IT.thumbnail, RU.thumbnail
+    IT.recipe = lambda p, others=(): (p, state["look"]) if state["look"] else None
+    IT.cached = lambda got, _dir: made.get(got[1])
+    IT.thumbnail, RU.thumbnail = draw, lambda p, _dir: flat(10)
+    cache = UW.ThumbCache(3)
+    ld = UW.ThumbLoader(cache, 2)
+    seen = []
+
+    def ready(p, img):
+        seen.append(img.pixelColor(5, 5).red())
+        cache.put(p, img)
+    ld.ready.connect(ready)
+    ld.again.connect(lambda: ld.want("a"))
+
+    def settle():
+        t0 = time.time()
+        while time.time() - t0 < 10:
+            app.processEvents()
+            if not ld.pending and not cache.stale:
+                return
+            time.sleep(0.005)
+        raise AssertionError((ld.pending, cache.stale, seen))
+    try:
+        ld.want("a")
+        ld.want("a")
+        settle()
+        assert seen == [10, 101], seen
+        ld.want("a")
+        assert not ld.pending, "nothing to do"
+        state["look"] = 2                                       # edited: straight to the new picture
+        UW.photo_hub().looksChanged.emit(["a"])
+        settle()
+        assert seen[2:] == [102], seen
+        UW.photo_hub().looksChanged.emit(["other"])
+        assert not ld.pending and not cache.stale
+        # edited again while the picture is being made: the last edit wins
+        hold.clear()
+        started.clear()
+        state["look"] = 3
+        UW.photo_hub().looksChanged.emit(["a"])
+        assert started.wait(5)
+        state["look"] = 4
+        UW.photo_hub().looksChanged.emit(None)
+        hold.set()
+        settle()
+        assert seen[-1] == 104 and 103 not in seen, seen
+        state["look"] = 0                                       # no edit or tag any more
+        UW.photo_hub().looksChanged.emit(["a"])
+        settle()
+        assert seen[-1] == 10
+        state.update(look=5, fail=True)
+        UW.photo_hub().looksChanged.emit(["a"])
+        settle()
+        assert seen[-1] == 10, "the camera's picture if the infrared one can't be made"
+    finally:
+        hold.set()
+        IT.recipe, IT.cached, IT.thumbnail, RU.thumbnail = old
+        ld.close()
+
+
 @check("Develop: strong colours - new photos keep gradients, old edits and NDVI don't; ticking it develops again")
 def _():
     from PySide6 import QtWidgets

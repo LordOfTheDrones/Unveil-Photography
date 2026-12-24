@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import functools
 import math
+import os
+import queue
 import re
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -1270,6 +1273,7 @@ class ThumbCache:
         from collections import OrderedDict
         self.cap = cap
         self.d = OrderedDict()
+        self.stale = set()          # still shown, but to be made again
         self._ph = None
 
     def placeholder(self):
@@ -1297,11 +1301,140 @@ class ThumbCache:
         dropped = []
         while len(self.d) > self.cap:
             k, _ = self.d.popitem(last=False)
+            self.stale.discard(k)
             dropped.append(k)
         return dropped
 
     def clear(self):
         self.d.clear()
+        self.stale.clear()
+
+
+class PhotoHub(QtCore.QObject):
+    """Tells every tab that photos look different now: an edit was saved, or a filter tag or
+    saved white balance changed. looksChanged carries the photos' paths, or None for all."""
+    looksChanged = QtCore.Signal(object)
+
+
+_HUB = None
+
+
+def photo_hub():
+    global _HUB
+    if _HUB is None:
+        _HUB = PhotoHub()
+    return _HUB
+
+
+class ThumbLoader(QtCore.QObject):
+    """Loads a tab's thumbnails in the background. A photo with an infrared picture that
+    hasn't been made yet shows the camera's picture first. cache: the tab's ThumbCache.
+    ready(path, QImage) for each picture; again() when some shown ones are out of date (the
+    tab then asks for the visible ones with want())."""
+
+    ready = QtCore.Signal(str, object)
+    again = QtCore.Signal()
+    _done = QtCore.Signal(str, object, int, bool)
+
+    def __init__(self, cache, workers=2, newest_first=True, name="thumbs"):
+        super().__init__()
+        self.cache, self.name, self.n = cache, name, workers
+        self.order = -1 if newest_first else 1
+        self.q = queue.PriorityQueue()
+        self.count = 0
+        self.others = {}               # path -> other files of the same photo
+        self.pending = {}              # path -> which version of it is being made
+        self.version = {}
+        self.threads = []
+        self.closed = False
+        self.dir = core.data_dir() / "thumbs"
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            core.alog(f"No thumbnail cache ({e})", "warning")
+            self.dir = None
+        self._done.connect(self._on_done)
+        photo_hub().looksChanged.connect(self.changed)
+
+    def want(self, path, others=()):
+        """Make this photo's thumbnail unless there is an up-to-date one."""
+        if path in self.pending:
+            return
+        fresh = path not in self.cache
+        if not fresh and path not in self.cache.stale:
+            self.cache.touch(path)
+            return
+        self.others[path] = tuple(str(o) for o in others if o)
+        v = self.pending[path] = self.version.get(path, 0)
+        self._put(0 if fresh else 1, path, v)
+        while len(self.threads) < self.n:
+            t = threading.Thread(target=self._work, daemon=True, name=f"{self.name}-{len(self.threads)}")
+            self.threads.append(t)
+            t.start()
+
+    def _put(self, stage, path, v):
+        self.count += 1
+        self.q.put((stage, self.order * self.count, path, v))
+
+    def changed(self, paths):
+        """These photos (None: all) look different now."""
+        same = lambda p: os.path.normcase(os.path.abspath(str(p)))
+        names = None if paths is None else {same(p) for p in paths}
+        hit = [p for p in {*self.cache.d, *self.pending}
+               if names is None or names & {same(f) for f in (p, *self.others.get(p, ()))}]
+        for p in hit:
+            self.version[p] = self.version.get(p, 0) + 1
+            if p in self.cache:
+                self.cache.stale.add(p)
+        if hit:
+            self.again.emit()
+
+    def _work(self):
+        from . import ir_thumbs as IT
+        from . import review_util as RU
+        while True:
+            stage, _n, path, v = self.q.get()
+            if self.closed or stage < 0:
+                return
+            try:
+                got = IT.recipe(path, self.others.get(path, ()))
+                rgb, last = None, True
+                if got is not None:
+                    try:
+                        rgb = IT.cached(got, self.dir) if stage == 0 else IT.thumbnail(got, self.dir)
+                        last = rgb is not None
+                    except Exception as e:                    # the camera's picture is better than none
+                        core.alog(f"No infrared thumbnail of {path}: {e}", "warning")
+                if rgb is None:
+                    rgb = RU.thumbnail(path, self.dir)
+                if not last:
+                    self._put(1, path, v)
+                img = np_to_qimage(rgb)
+            except Exception as e:
+                core.alog(f"Thumbnail failed for {path}: {e}", "warning")
+                img, last = None, True
+            try:
+                self._done.emit(path, img, v, last)
+            except RuntimeError:                              # the program is closing
+                return
+
+    def _on_done(self, path, img, v, last):
+        now = v == self.version.get(path, 0)
+        if last:
+            self.pending.pop(path, None)
+        if img is not None and (now or path not in self.cache):
+            self.ready.emit(path, img)
+        if last and now:
+            self.cache.stale.discard(path)
+        elif last:
+            if path in self.cache:
+                self.cache.stale.add(path)
+            self.again.emit()                                 # changed again while it was being made
+
+    def close(self):
+        self.closed = True
+        for _t in self.threads:
+            self.q.put((-1, 0, "", 0))
 
 
 class GridDelegate(QtWidgets.QStyledItemDelegate):
@@ -1358,6 +1491,13 @@ def bar(*rows, name="strip"):
     for row in rows:
         if isinstance(row, QtWidgets.QWidget):
             lay.addWidget(row)
+            continue
+        if None not in row and sum(isinstance(x, ElideLabel) for x in row) <= 1:
+            h = WrapBar((0, 0, 0, 0), 12)             # breaks into more rows in a narrow window
+            for x in row:
+                if not isinstance(x, int):
+                    h.addWidget(x, 1 if isinstance(x, ElideLabel) else 0)
+            lay.addWidget(h)
             continue
         h = QtWidgets.QHBoxLayout()
         h.setSpacing(8)

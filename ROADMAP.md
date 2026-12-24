@@ -11,15 +11,15 @@ Stages go in order, one pull request per item. "Beyond" marks items Lightcraft I
 
 ## Stage 1: Finish infrared colour
 
-- [ ] Temperature and Tint follow the colours you see after a channel swap. Saved edits keep their look. (S-M)
-- [ ] Save your own RAW white balance per camera and filter, from a grey card or foliage, and use it when a photo is tagged. Today the filter values come from a Nikon D90 only. (M)
-- [ ] Clean and Combine keep strong colours the way Develop does. (M)
+- [x] Temperature and Tint follow the colours you see after a channel swap. Saved edits keep their look. (S-M)
+- [x] Save your own RAW white balance per camera and filter, from a grey card or foliage, and use it when a photo is tagged. Today the filter values come from a Nikon D90 only. (M)
+- [x] Clean and Combine keep strong colours the way Develop does. (M)
 
 Needs: RAW files per camera and filter, ideally with a grey card shot.
 
 ## Stage 2: See infrared colour while browsing
 
-- [ ] Thumbnails in the Library, Review and filmstrip show your edit, or a quick look for the filter tag, instead of the camera's red JPEG. (M, beyond)
+- [x] Thumbnails in the Library, Review and filmstrip show your edit, or a quick look for the filter tag, instead of the camera's red JPEG. (M, beyond)
 - [ ] Compare two or more photos side by side with linked zoom, and a full-screen view. (M)
 
 Needs: a folder of mixed infrared RAWs, some edited.
