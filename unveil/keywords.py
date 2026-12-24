@@ -1,0 +1,191 @@
+"""Keywords on photos, and text search in the Library (no GUI).
+
+Keywords are kept where Darktable and other programs look for them: as dc:subject in
+the .xmp sidecar next to the photo, together with its rating and colour labels. The
+photo itself is only ever read. Darktable also keeps its tag tree there
+(lr:hierarchicalSubject, "places|France|Nice") and prefers it, so it is kept in step.
+"""
+from __future__ import annotations
+
+import html
+import re
+import unicodedata
+from pathlib import Path
+
+from . import library as LB
+
+LONGEST = 100                     # characters in one keyword
+_NS = {"dc": "http://purl.org/dc/elements/1.1/", "lr": "http://ns.adobe.com/lightroom/1.0/"}
+_LI = re.compile(r"<rdf:li\b[^>]*?(?:/>|>(.*?)</rdf:li>)", re.S)
+_TAG_END = r"""(?:[^>"']|"[^"]*"|'[^']*')*?"""
+_DESCRIPTION = re.compile(r"<rdf:Description\b(" + _TAG_END + r")(/?)>", re.S)
+
+
+def _block(name):
+    return re.compile(rf"<{name}\b[^>]*?(?:/>|>.*?</{name}>)", re.S)
+
+
+_SUBJECT, _TREE = _block("dc:subject"), _block("lr:hierarchicalSubject")
+
+
+def same(word):
+    """What two spellings of one keyword have in common: "Café" and "café" are the same."""
+    return unicodedata.normalize("NFC", word).casefold()
+
+
+def split(text):
+    """The keywords in what someone typed: separated by commas, semicolons or new lines, each once."""
+    out = {}
+    for w in re.split(r"[,;\n]", text):
+        w = "".join(c for c in w if c.isprintable() or c.isspace())
+        w = " ".join(w.replace("|", " ").split())[:LONGEST].strip()
+        if w:
+            out.setdefault(same(w), w)
+    return list(out.values())
+
+
+# ================================================================ in a sidecar's text
+def _items(block, text):
+    m = block.search(text)
+    return [w for w in (html.unescape(x).strip() for x in _LI.findall(m.group(0))) if w] if m else []
+
+
+def read(text):
+    """The keywords in a sidecar's text."""
+    words = _items(_SUBJECT, text) or [w.strip() for path in _items(_TREE, text) for w in path.split("|")]
+    out = {}
+    for w in words:
+        if w:
+            out.setdefault(same(w), w)
+    return list(out.values())
+
+
+def _put(text, name, block, words):
+    """The sidecar's text with this list in place of the one it has."""
+    lis = "".join(f"<rdf:li>{html.escape(w, quote=False)}</rdf:li>" for w in words)
+    new = f"<{name}><rdf:Bag>{lis}</rdf:Bag></{name}>" if words else ""
+    if block.search(text):
+        return block.sub(lambda _m: new, text, count=1)
+    if not new:
+        return text
+    m = _DESCRIPTION.search(text)
+    if not m:
+        raise ValueError("its .xmp file isn't one Unveil can add to")
+    attrs, prefix = m.group(1), name.split(":")[0]
+    if f"xmlns:{prefix}=" not in text[:m.end()]:
+        attrs = f' xmlns:{prefix}="{_NS[prefix]}"' + attrs
+    end = "\n  </rdf:Description>" if m.group(2) else ""
+    return f"{text[:m.start()]}<rdf:Description{attrs}>\n   {new}{end}{text[m.end():]}"
+
+
+def change(text, add=(), remove=()):
+    """A sidecar's text with keywords added and taken away; everything else in it stays."""
+    have = read(text)
+    gone = {same(w) for w in remove}
+    known = {same(w) for w in have}
+    extra = [w for w in add if same(w) not in known]
+    now = [w for w in have if same(w) not in gone] + extra
+    if now == have:
+        return text
+    tree = _items(_TREE, text)
+    if tree:
+        kept = ["|".join(w for w in path.split("|") if same(w.strip()) not in gone) for path in tree]
+        text = _put(text, "lr:hierarchicalSubject", _TREE, list(dict.fromkeys(p for p in kept if p)) + extra)
+    return _put(text, "dc:subject", _SUBJECT, now)
+
+
+# ================================================================ on photos
+def of_photo(files, texts=None):
+    """The keywords of a photo: of its RAW and of the JPEG shot with it."""
+    out = {}
+    for t in texts if texts is not None else [LB.sidecar_text(f) for f in files]:
+        for w in read(t):
+            out.setdefault(same(w), w)
+    return list(out.values())
+
+
+def edit(path, add=(), remove=()):
+    """Change one photo's keywords in its sidecar, which is made if there is none."""
+    sc = LB.sidecar(path)
+    with LB.SIDECAR_LOCK:
+        if not Path(path).is_file():
+            raise FileNotFoundError("the photo isn't there any more")
+        old = sc.read_bytes().decode("utf-8") if sc.exists() else ""       # (bytes: line endings stay)
+        if not old and not add:
+            return
+        new = change(old or LB.new_sidecar(path), add, remove)
+        if new != old:
+            tmp = sc.with_name(sc.name + ".tmp")
+            tmp.write_bytes(new.encode("utf-8"))
+            tmp.replace(sc)
+
+
+def edit_many(photos, add=(), remove=(), progress=None):
+    """Change the keywords of many photos, each a list of files (a RAW and its JPEG).
+    Returns ({first file: the keywords it has now}, [(file, error)])."""
+    now, failed = {}, []
+    for i, files in enumerate(photos):
+        for f in files:
+            try:
+                edit(f, add, remove)
+            except (OSError, ValueError) as e:             # the others still get theirs
+                reason = "its .xmp file isn't plain UTF-8 text" if isinstance(e, UnicodeError) else \
+                    getattr(e, "strerror", None) or str(e)
+                failed.append((str(f), reason))
+        now[str(files[0])] = of_photo(files)
+        if progress:
+            progress(i + 1, len(photos))
+    return now, failed
+
+
+def count(entries):
+    """[(keyword, how many of these photos have it)], the most used first."""
+    n, spelt = {}, {}
+    for e in entries:
+        for w in e.get("keywords") or ():
+            k = same(w)
+            spelt.setdefault(k, w)
+            n[k] = n.get(k, 0) + 1
+    return [(spelt[k], n[k]) for k in sorted(n, key=lambda k: (-n[k], k))]
+
+
+# ================================================================ text search
+def plain(text):
+    """Text as it is compared in a search: no capitals, no accents."""
+    text = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(c for c in text if not unicodedata.combining(c)) if not text.isascii() else text
+
+
+def terms(query):
+    """The parts of a search that must all be found; "quotes" keep words together."""
+    return [t for t in (" ".join(plain(a or b).split()) for a, b in re.findall(r'"([^"]*)"?|([^\s"]+)', query)) if t]
+
+
+def text_of(entry, folder=None):
+    """What a search looks through: file names, keywords, filter, and the subfolder of the open folder."""
+    key = (entry["tag"], tuple(entry.get("keywords") or ()), str(folder))
+    old = entry.get("_find")
+    if old and old[0] == key:
+        return old[1]
+    path = Path(entry["path"])
+    bits = [path.name, *(entry.get("keywords") or ())]
+    if entry.get("twin"):
+        bits.append(Path(entry["twin"]).name)
+    if entry["tag"]:
+        bits.append(LB.FILTERS.get(entry["tag"], ("",))[0])
+    if folder is not None:
+        try:
+            bits += path.parent.relative_to(folder).parts
+        except ValueError:
+            pass
+    text = "\n".join(plain(b) for b in bits)
+    entry["_find"] = (key, text)
+    return text
+
+
+def matches(entry, wanted, folder=None):
+    """Whether a photo has every one of terms()."""
+    if not wanted:
+        return True
+    text = text_of(entry, folder)
+    return all(t in text for t in wanted)

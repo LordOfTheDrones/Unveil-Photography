@@ -1,14 +1,15 @@
 """Library tab: browse folders of photos, see each photo's status (cleaned,
 flagged, developed, sent to GIMP), tag the filter it was shot with, rate and
-colour-label photos (in XMP sidecars Darktable reads too), import from a memory
-card, and hand photos on to Clean, Develop or GIMP.
+colour-label photos and give them keywords (in XMP sidecars Darktable reads too),
+search them, import from a memory card, and hand photos on to Clean, Develop or GIMP.
 
-Original photos are only read. Ratings/labels are written to sidecar files
+Original photos are only read. Ratings/labels/keywords are written to sidecar files
 next to them ("DSC_0001.NEF.xmp"); filter tags live in Unveil's data folder.
 """
 from __future__ import annotations
 
 import os
+import queue
 import threading
 import time
 from pathlib import Path
@@ -20,9 +21,11 @@ from . import compare as CP
 from . import core
 from . import develop_store as DS
 from . import ir_thumbs as IT
+from . import keywords as KW
 from . import library as LB
 from . import review_util as RU
 from .core import F, H
+from .keyword_panel import KeywordPanel
 from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, button,
                       even, flat, hbox, hint, np_to_qimage, photo_grid, photo_hub, scroll_panel)
 
@@ -47,6 +50,7 @@ class LibraryTab(QtWidgets.QWidget):
         self.thumbs = ThumbCache()
         self.items = {}
         self.view = []
+        self._viewport = None
         self.folder = None
         self.import_stop = threading.Event()
         self.sim = {}                   # path -> (group number, sharpest?) from the last similar-photo search
@@ -59,6 +63,10 @@ class LibraryTab(QtWidgets.QWidget):
         self.batch_left = 0             # photos still to develop in a batch
         self.batch_stop = threading.Event()
         self.pasting = 0                # photos an edit is being pasted onto
+        self.keywording = 0             # photos whose keywords are being saved
+        self._kw_jobs = queue.Queue()   # changes to keywords, saved one after the other
+        self._kw_thread = None
+        self._kw_now = {}               # keywords saved while the folder is being read
         self._pastes = []               # what the last pastes changed, for Undo paste
         self._build()
         self.loader = ThumbLoader(self.thumbs, 2, name="library-thumbs")
@@ -91,6 +99,21 @@ class LibraryTab(QtWidgets.QWidget):
                                                 photo_hub().looksChanged.emit(None)))
         self.sub_chk = QtWidgets.QCheckBox("Include subfolders")
         self.show_box.activated.connect(lambda _=0: self.refresh())
+        self.search = QtWidgets.QLineEdit()
+        self.search.setObjectName("search")
+        self.search.setPlaceholderText("Search names and keywords")
+        self.search.setAccessibleName("Search photos")
+        self.search.setToolTip("Finds photos in this folder by file name, keyword, filter or subfolder (Ctrl+F). Several "
+                               "words must all be there; \"quotes\" keep words together. Esc clears it.")
+        self.search.setClearButtonEnabled(True)
+        self.search.setFixedWidth(230)
+        self._search_timer = QtCore.QTimer(self)    # not at every letter
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(200)
+        self._search_timer.timeout.connect(self.refresh)
+        self.search.textChanged.connect(lambda _: self._search_timer.start())
+        self.search.returnPressed.connect(self._search_enter)
+        self.search.installEventFilter(self)
         self.pair_chk.toggled.connect(lambda on: (core.save_state({"library_pairs": on}), self.load_folder()))
         self.sub_chk.toggled.connect(lambda _: self.load_folder())
         self.count_lbl = ElideLabel()
@@ -104,7 +127,7 @@ class LibraryTab(QtWidgets.QWidget):
              button("Refresh", self._refresh_now, "Read the folders and photos again from disk (Ctrl+R)"),
              accent(button("Import from card...", self.import_dialog,
                            "Copy new photos from a memory card into your photo folder"))],
-            [hint("Show", wrap=False), self.show_box, 6, self.pair_chk, 6, self.sub_chk, 6, self.ir_chk, 10, self.count_lbl]))
+            [hint("Show", wrap=False), self.show_box, 6, self.search, 6, self.pair_chk, 6, self.sub_chk, 6, self.ir_chk, 10, self.count_lbl]))
 
         split = QtWidgets.QSplitter(Qt.Horizontal)
         from .foldertree import FolderTree
@@ -129,11 +152,12 @@ class LibraryTab(QtWidgets.QWidget):
         self.want_timer.setInterval(50)
         self.want_timer.timeout.connect(self._want_visible)
         self.grid.verticalScrollBar().valueChanged.connect(lambda _: self.want_timer.start())
-        self.grid.viewport().installEventFilter(self)
+        self._viewport = self.grid.viewport()
+        self._viewport.installEventFilter(self)
         split.addWidget(self.grid)
 
         area, rl = scroll_panel(340)
-        self.panel = rl
+        self.panel, self.panel_area = rl, area
         self.big = ScaledImage(190)
         self.big.setFixedHeight(200)
         # (its usual policy counts as no height at all, and the buttons below got squeezed)
@@ -229,6 +253,18 @@ class LibraryTab(QtWidgets.QWidget):
         s.row(hint("Saved next to each photo as a .xmp sidecar Darktable reads; the photo itself isn't changed."))
         rl.addWidget(s)
 
+        s = Section("Keywords", key="library:keywords")
+        self.kw_section = s
+        self.keywords = KeywordPanel()
+        self.keywords.add.connect(lambda words: self.change_keywords(add=words))
+        self.keywords.remove.connect(lambda word: self.change_keywords(remove=[word]))
+        self.keywords.find.connect(self.find_keyword)
+        s.row(self.keywords)
+        # typing keywords makes the list under the field grow: keep it in view
+        area.verticalScrollBar().rangeChanged.connect(
+            lambda *_: self.keywords.edit.hasFocus() and self._scroll_to_keywords())
+        rl.addWidget(s)
+
         s = Section("Similar photos", key="library:similar", open_=False)
         self.sim_box = QtWidgets.QComboBox()
         self.sim_box.addItems(list(LB.SIMILARITY))
@@ -263,7 +299,8 @@ class LibraryTab(QtWidgets.QWidget):
         keys = [(Qt.Key_0 + n, lambda n=n: self.rate(n)) for n in range(6)] + [(Qt.Key_R, lambda: self.rate(-1))]
         keys += [(Qt.Key_F1 + i, lambda lab=lab: self.toggle_label(lab)) for i, lab in enumerate(LB.LABELS)]
         keys += [(Qt.Key_C, self.compare), (Qt.Key_F11, lambda: self.view_large(True)),
-                 ("Ctrl+Shift+C", self.copy_edit), ("Ctrl+Shift+V", self.paste_edit)]
+                 ("Ctrl+Shift+C", self.copy_edit), ("Ctrl+Shift+V", self.paste_edit),
+                 ("Ctrl+F", self.focus_search), ("Ctrl+K", self.focus_keywords)]
         for key, fn in keys:
             sc = QtGui.QShortcut(QtGui.QKeySequence(key), self)
             sc.setContext(Qt.WidgetWithChildrenShortcut)
@@ -275,6 +312,8 @@ class LibraryTab(QtWidgets.QWidget):
             out.append((f"Copying {self.importing} photos from the memory card (Library tab)", True))
         if self.pasting:
             out.append((f"Pasting an edit onto {self.pasting} photos (Library tab)", True))
+        if self.keywording:
+            out.append((f"Saving keywords for {self.keywording} photos (Library tab)", True))
         if self.batch_left:
             out.append((f"Developing {self.batch_left} more photos (Library tab, Develop selected)", True))
         return out
@@ -406,6 +445,7 @@ class LibraryTab(QtWidgets.QWidget):
         subs, pairs = self.sub_chk.isChecked(), self.pair_chk.isChecked()
         out_root = core.load_settings().get("output") or ""
         self.count_lbl.setText(f"Reading {folder.name}...")
+        self._kw_now = {}
 
         def work():
             try:
@@ -444,10 +484,13 @@ class LibraryTab(QtWidgets.QWidget):
                 if rec:
                     status, _ = svc.status(rec)
                 outs = LB.cleaned_outputs_of(main, cleaned) + (LB.cleaned_outputs_of(twin, cleaned) if twin else [])
-                rating, labels = LB.read_sidecar(main)
+                text = LB.sidecar_text(main)
+                rating, labels = LB.parse_sidecar(text)
                 entries.append({"path": main, "twin": twin, "rec": rec, "status": status, "outputs": outs,
                                 "edited": sorted(edited.get(main.stem.lower(), [])), "rating": rating,
-                                "labels": labels, "tag": LB.tags().get(main),
+                                "labels": labels,
+                                "keywords": KW.of_photo((), [text] + ([LB.sidecar_text(twin)] if twin else [])),
+                                "tag": LB.tags().get(main),
                                 # Develop settings may be on the photo, its JPEG twin or a cleaned copy
                                 "dev": any(os.path.normcase(os.path.abspath(str(f))) in remembered
                                            for f in [main, twin, *outs] if f)})
@@ -493,8 +536,10 @@ class LibraryTab(QtWidgets.QWidget):
         }.get(show, True)
 
     def refresh(self):
+        self._search_timer.stop()
         sel = {str(e["path"]) for e in self._selected()}
-        self.view = [e for e in getattr(self, "entries", []) if self._belongs(e)]
+        wanted = KW.terms(self.search.text())
+        self.view = [e for e in getattr(self, "entries", []) if self._belongs(e) and KW.matches(e, wanted, self.folder)]
         if self.show_box.currentText().startswith("Similar photos"):
             self.view.sort(key=lambda e: (self.sim[str(e["path"])][0], not self.sim[str(e["path"])][1]))
         g = self.grid
@@ -514,7 +559,11 @@ class LibraryTab(QtWidgets.QWidget):
         n = len(getattr(self, "entries", []))
         cleaned = sum(1 for e in self.entries if e["outputs"]) if n else 0
         tagged = sum(1 for e in self.entries if e["tag"]) if n else 0
-        self.count_lbl.setText(f"{len(self.view)} shown  |  {n} photos: {cleaned} cleaned, {tagged} tagged")
+        text = f"{len(self.view)} shown  |  {n} photos: {cleaned} cleaned, {tagged} tagged"
+        if wanted and n and not self.view:
+            text = f"Nothing found among {n} photos." + (
+                "" if self.sub_chk.isChecked() else " Tick 'Include subfolders' to search further.")
+        self.count_lbl.setText(text)
         self.want_timer.start()
         self._show_selected()
 
@@ -554,6 +603,8 @@ class LibraryTab(QtWidgets.QWidget):
         if e["twin"]:
             tip.append(f"with {e['twin'].name}")
         tip += [f"cleaned: {o.name}" for o in e["outputs"][:4]] + [f"edited: {o.name}" for o in e["edited"][:4]]
+        if e["keywords"]:
+            tip.append(f"keywords: {', '.join(e['keywords'])}")
         it.setToolTip("\n".join(tip))
 
     def _entry(self, it):
@@ -584,9 +635,10 @@ class LibraryTab(QtWidgets.QWidget):
 
     def _show_selected(self):
         sel = self._selected()
+        self.keywords.show_for(sel)
         if not sel:
-            self.info.setText("Select photos. Keys: 0-5 stars, R reject, F1-F5 colour labels, double-click opens "
-                              "in Develop.")
+            self.info.setText("Select photos. Keys: 0-5 stars, R reject, F1-F5 colour labels, Ctrl+K keywords, "
+                              "double-click opens in Develop.")
             self.big.clear()
             return
         e = sel[-1]
@@ -655,8 +707,11 @@ class LibraryTab(QtWidgets.QWidget):
 
     # ================================================================ thumbnails
     def eventFilter(self, obj, ev):
-        if obj is self.grid.viewport() and ev.type() == QtCore.QEvent.Resize:
+        if obj is self._viewport and ev.type() == QtCore.QEvent.Resize:
             self.want_timer.start()
+        elif obj is self.search and ev.type() == QtCore.QEvent.KeyPress and ev.key() == Qt.Key_Escape:
+            self.search.clear()
+            return True
         return super().eventFilter(obj, ev)
 
     def _want_visible(self):
@@ -710,7 +765,11 @@ class LibraryTab(QtWidgets.QWidget):
         elif kind == "entries":
             token, entries = payload
             if token == getattr(self, "load_token", 0):
+                for e in entries if self._kw_now else ():      # saved after its sidecar was read
+                    e["keywords"] = self._kw_now.get(str(e["path"]), e["keywords"])
+                self._kw_now = {}
                 self.entries = entries
+                self.keywords.learn(w for w, _n in KW.count(entries))
                 self.refresh()
         elif kind == "exif":
             path, ex = payload
@@ -732,6 +791,10 @@ class LibraryTab(QtWidgets.QWidget):
             self.status.emit("Pasting the edit: {} of {}".format(*payload))
         elif kind == "paste_done":
             self._paste_done(*payload)
+        elif kind == "keywords_progress":
+            self.status.emit("Saving keywords: {} of {}".format(*payload))
+        elif kind == "keywords_done":
+            self._keywords_done(*payload)
         elif kind == "batch_done":
             self._batch_done(*payload)
         elif kind == "sim_progress":
@@ -785,6 +848,8 @@ class LibraryTab(QtWidgets.QWidget):
             menu.addSeparator()
             note = menu.addAction("(the selection has mixed filters)")
             note.setEnabled(False)
+        menu.addSeparator()
+        menu.addAction("Add keywords...", self.focus_keywords)
         menu.addSeparator()
         menu.addAction("Copy edit", self.copy_edit)
         a = menu.addAction(f"Paste edit onto {n} photos..." if n > 1 else "Paste edit...", self.paste_edit)
@@ -846,6 +911,86 @@ class LibraryTab(QtWidgets.QWidget):
         if sel:
             self.set_label(lab, lab not in sel[-1]["labels"])
 
+    # ================================================================ keywords and search
+    def focus_search(self):
+        self.search.setFocus(Qt.ShortcutFocusReason)
+        self.search.selectAll()
+
+    def _search_enter(self):
+        """Enter in the search: on to the photos it found."""
+        self.refresh()
+        if self.grid.count():
+            if not self.grid.selectedItems():
+                self.grid.setCurrentRow(0)
+            self.grid.setFocus(Qt.OtherFocusReason)
+
+    def find_keyword(self, word):
+        self.show_box.setCurrentIndex(0)
+        self.search.setText(f'"{word}"' if " " in word else word)
+        self.refresh()
+
+    def focus_keywords(self):
+        """Ready to type keywords for the selected photos."""
+        if not self._selected():
+            self.status.emit("Select the photos to give keywords to first.")
+            return
+        self.kw_section.set_open(True)
+        self.keywords.edit.setFocus(Qt.ShortcutFocusReason)
+        self._scroll_to_keywords()
+
+    def _scroll_to_keywords(self):
+        def go():
+            # (ensureWidgetVisible stops at the line being typed in)
+            k = self.keywords
+            y = k.mapTo(self.panel_area.widget(), QtCore.QPoint(0, 0)).y()
+            self.panel_area.ensureVisible(0, y + k.height(), 0, 24)
+            self.panel_area.ensureVisible(0, y, 0, 24)
+        QtCore.QTimer.singleShot(0, go)
+
+    def change_keywords(self, add=(), remove=()):
+        """Add or take away keywords on every selected photo; saved in the background."""
+        sel = self._selected()
+        if not sel:
+            self.status.emit("Select the photos to give keywords to first.")
+            return
+        photos = [self._all_files([e]) for e in sel]
+        self.keywording += len(photos)
+        self._kw_jobs.put((photos, list(add), list(remove)))
+        if self._kw_thread is None or not self._kw_thread.is_alive():
+            self._kw_thread = threading.Thread(target=self._save_keywords, daemon=True, name="library-keywords")
+            self._kw_thread.start()
+
+    def _save_keywords(self):
+        while True:
+            photos, add, remove = self._kw_jobs.get()
+            step = max(25, len(photos) // 20)
+            try:
+                now, failed = KW.edit_many(photos, add, remove, lambda i, n: self.bridge.message.emit(
+                    "keywords_progress", (i, n)) if i % step == 0 else None)
+            except Exception as e:                     # the next change is still saved
+                core.alog(f"Library: saving keywords failed: {e}", "error", exc=True)
+                now, failed = {}, [(str(photos[0][0]), str(e))]
+            self.bridge.message.emit("keywords_done", (now, failed, len(photos), add, remove))
+
+    def _keywords_done(self, now, failed, n, add, remove):
+        self.keywording -= n
+        self._kw_now.update(now)
+        hit = [e for e in getattr(self, "entries", []) if str(e["path"]) in now]
+        for e in hit:
+            e["keywords"] = now[str(e["path"])]
+        self.keywords.learn(add)
+        self._update_items(hit)
+        photos = f"{n} photo{'s' if n != 1 else ''}"
+        text = f"Added {', '.join(add)} to {photos}." if add else f"Removed {', '.join(remove)} from {photos}."
+        if failed:
+            text = f"Couldn't save keywords in {len(failed)} file{'s' if len(failed) != 1 else ''}: " \
+                   f"{Path(failed[0][0]).name}, {failed[0][1]}" + (" (the others are in the log)." if len(failed) > 1 else ".")
+            for f, err in failed:
+                core.alog(f"Library: couldn't save keywords for {f}: {err}", "error")
+        core.alog(f"Library: keywords +{add} -{remove} on {photos}")
+        self.keywords.say(text if failed else "")
+        self.status.emit(text)
+
     # ================================================================ similar photos
     def find_similar(self):
         entries = [e for e in getattr(self, "entries", []) if Path(e["path"]).suffix.lower() not in H.VIDEO_EXTS]
@@ -897,6 +1042,7 @@ class LibraryTab(QtWidgets.QWidget):
                                  f"({extra} could go), {secs:.0f} s. Shown grouped, sharpest first; pick a "
                                  f"different keeper by selecting it before 'Reject all but...'.")
             self.show_box.setCurrentText("Similar photos (last search)")
+            self.search.clear()
         else:
             self.sim_lbl.setText(f"No similar photos among {n} ({secs:.0f} s).")
         core.alog(f"Library: similar-photo search found {len(groups)} sets in {n} photos")

@@ -170,6 +170,202 @@ def _():
     assert LB.read_sidecar(g) == (2, ["blue"]) and "darktable:history" in t
 
 
+@check("keywords: saved in the sidecar beside ratings and Darktable's own data, the photo untouched")
+def _():
+    import threading
+    import xml.etree.ElementTree as ET
+    from unveil import keywords as KW
+    from unveil import library as LB
+    assert KW.split(" Forest, winter ;forest,, two  words\n a|b ") == ["Forest", "winter", "two words", "a b"]
+    d = TMP / "keywords"
+    d.mkdir()
+    f = d / "Tom & Ann.NEF"
+    f.write_bytes(b"raw")
+    KW.edit(f, ["Café", "R&D <x>", "sea"])
+    ET.fromstring(LB.sidecar(f).read_bytes())
+    assert KW.of_photo([f]) == ["Café", "R&D <x>", "sea"]
+    before = LB.sidecar(f).read_bytes()
+    KW.edit(f, ["SEA"], ["nothing"])                             # there already: the file isn't written again
+    assert LB.sidecar(f).read_bytes() == before
+    LB.write_sidecar(f, rating=3, labels=["blue"])
+    KW.edit(f, ["night"], ["café"])
+    assert KW.of_photo([f]) == ["R&D <x>", "sea", "night"] and LB.read_sidecar(f) == (3, ["blue"])
+    KW.edit(f, (), ["r&d <x>", "sea", "night"])
+    assert KW.of_photo([f]) == [] and LB.read_sidecar(f) == (3, ["blue"])
+    ET.fromstring(LB.sidecar(f).read_bytes())
+    assert f.read_bytes() == b"raw"
+    # Darktable's sidecar: its history stays, its tag tree follows, line endings stay
+    g = d / "b.NEF"
+    g.write_bytes(b"raw")
+    head = ('<x:xmpmeta xmlns:x="adobe:ns:meta/">\r\n<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description rdf:about="a > b" xmlns:dc="http://purl.org/dc/elements/1.1/" '
+            'xmlns:lr="http://ns.adobe.com/lightroom/1.0/" xmlns:darktable="http://darktable.sf.net/"')
+    LB.sidecar(g).write_bytes((head + '><darktable:history><rdf:Seq><rdf:li darktable:num="0"/></rdf:Seq>'
+                               '</darktable:history><dc:subject><rdf:Seq><rdf:li>places</rdf:li><rdf:li>France</rdf:li>'
+                               '<rdf:li>Nice</rdf:li></rdf:Seq></dc:subject><lr:hierarchicalSubject><rdf:Bag><rdf:li>'
+                               'places|France|Nice</rdf:li></rdf:Bag></lr:hierarchicalSubject></rdf:Description>'
+                               '</rdf:RDF></x:xmpmeta>').encode())
+    KW.edit(g, ["beach"], ["nice"])
+    t = LB.sidecar(g).read_bytes().decode()
+    ET.fromstring(t)
+    assert KW.read(t) == ["places", "France", "beach"] and 'darktable:num="0"' in t and "\r\n" in t
+    assert "<rdf:li>places|France</rdf:li><rdf:li>beach</rdf:li></rdf:Bag></lr:" in t, t
+    # nothing but attributes, as other programs write it
+    LB.sidecar(g).write_text(head + "/></rdf:RDF></x:xmpmeta>")
+    KW.edit(g, ["one"])
+    ET.fromstring(LB.sidecar(g).read_bytes())
+    assert KW.of_photo([g]) == ["one"]
+    # files it can't add to are left alone and named; the others still get theirs
+    odd = {"x.NEF": b"not xmp", "y.NEF": b"<rdf:Description>\xff</rdf:Description>"}
+    for n, b in odd.items():
+        (d / n).write_bytes(b"raw")
+        LB.sidecar(d / n).write_bytes(b)
+    now, failed = KW.edit_many([[d / "x.NEF"], [d / "gone.NEF"], [d / "y.NEF"], [g]], ["two"])
+    assert [Path(p).name for p, _e in failed] == ["x.NEF", "gone.NEF", "y.NEF"] and now[str(g)] == ["one", "two"]
+    assert all(LB.sidecar(d / n).read_bytes() == b for n, b in odd.items()) and not LB.sidecar(d / "gone.NEF").exists()
+    # rating while keywords are being saved: both arrive
+    th = threading.Thread(target=lambda: [KW.edit(g, [f"k{i}"]) for i in range(60)])
+    th.start()
+    for i in range(60):
+        LB.write_sidecar(g, rating=i % 6)
+    th.join()
+    assert len(KW.of_photo([g])) == 62 and LB.read_sidecar(g)[0] == 5
+
+
+@check("Library search: every word must be found, in names, keywords, filter and subfolder")
+def _():
+    from unveil import keywords as KW
+    root = Path("/photos/2026")
+
+    def e(name, words=(), tag="", twin=None):
+        return {"path": root / name, "twin": root / twin if twin else None, "keywords": list(words), "tag": tag}
+    es = [e("DSC_0001.NEF", ["Café", "night sky"], "720", "DSC_0001.JPG"), e("Iceland/DSC_0002.NEF", ["sky", "night"]),
+          e("b.jpg", ["forest"], "590")]
+
+    def find(q):
+        return [i for i, x in enumerate(es) if KW.matches(x, KW.terms(q), root)]
+    assert find("") == find('  "" ') == [0, 1, 2]
+    assert find("cafe") == find("CAFÉ") == [0] and find("jpg") == [0, 2]
+    assert find("sky night") == [0, 1] and find('"night sky"') == [0] == find('"night sky')
+    assert find("iceland") == [1] and find("2026") == [] and find("r72") == [0] and find("dsc forest") == []
+    es[2]["keywords"] = ["sea"]                                  # changed since the last search
+    assert find("forest") == [] and find("sea") == [2]
+    assert KW.count(es)[0] == ("Café", 1)
+    many = [e(f"DSC_{i}.NEF", ["Café"]) for i in range(20000)]
+    KW.matches(many[0], ["x"], root)
+    t0 = time.time()
+    assert sum(KW.matches(x, KW.terms("dsc_1999"), root) for x in many) == 11
+    assert time.time() - t0 < 5
+    return f"20000 photos in {time.time() - t0:.2f} s"
+
+
+@check("Library: keywords on several photos, search while typing, keys typed in a field don't rate (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtWidgets
+        from PySide6.QtTest import QTest
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import keywords as KW
+    from unveil import library as LB
+    from unveil.app import MainWindow
+    d = TMP / "kwtab"
+    d.mkdir()
+    for i in range(4):
+        cv2.imwrite(str(d / f"P{i}.jpg"), scene(300, 200, 90 + i))
+    shutil.copy(d / "P0.jpg", d / "P0.NEF")                       # a RAW and its JPEG
+    photos = {p.name: p.read_bytes() for p in d.iterdir()}
+    KW.edit(d / "P1.jpg", ["lake"])
+    w = MainWindow()
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    try:
+        lib = w.library
+        w.resize(1400, 900)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        w.activateWindow()
+        lib.show_box.setCurrentIndex(0)
+        lib.open_folder(d)
+        wait(lambda: len(getattr(lib, "entries", [])) == 4 and str(lib.entries[0]["path"]).startswith(str(d)), "read")
+        by = {e["path"].stem: e for e in lib.entries}
+        assert by["P1"]["keywords"] == ["lake"] and "lake" in lib.keywords.known and not lib.keywords.edit.isEnabled()
+
+        def select(*stems):
+            lib.grid.clearSelection()
+            for i in range(lib.grid.count()):
+                it = lib.grid.item(i)
+                it.setSelected(lib._entry(it)["path"].stem in stems)
+            app.processEvents()
+
+        def chips():
+            return [b.text() for b in lib.keywords.buttons]
+        select("P0", "P1")
+        assert chips() == ["lake  1 of 2"]
+        lib.focus_keywords()
+        QTest.keyClicks(lib.keywords.edit, "river 3, Lake, " + ", ".join(f"long keyword {i}" for i in range(12)))       # r and 3 would reject and rate
+        QTest.keyClick(lib.keywords.edit, QtCore.Qt.Key_Return)
+        wait(lambda: not lib.keywording, "saved")
+        assert chips()[0] == "Lake" and chips()[-1] == "river 3" and len(chips()) == 14 and lib.keywords.edit.text() == "", chips()
+        area, last = lib.panel_area, lib.keywords.buttons[-1]
+        wait(lambda: area.viewport().rect().contains(last.mapTo(area.viewport(), last.rect().bottomRight())),
+             "the keywords just added are in view")
+        lib.change_keywords(remove=[f"long keyword {i}" for i in range(12)])
+        wait(lambda: not lib.keywording, "taken away again")
+        assert chips() == ["Lake", "river 3"], chips()
+        assert KW.of_photo([d / "P0.jpg"]) == KW.of_photo([d / "P0.NEF"]) == ["river 3", "Lake"]
+        assert KW.of_photo([d / "P1.jpg"]) == ["lake", "river 3"] and not LB.sidecar(d / "P2.jpg").exists()
+        assert by["P0"]["rating"] == by["P1"]["rating"] == 0
+        # two changes right after each other are both saved, in order
+        select("P2", "P3")
+        lib.change_keywords(add=["sea", "sand"])
+        lib.change_keywords(remove=["sand"])
+        lib.load_folder()                                         # and reading the folder meanwhile loses nothing
+        assert lib.busy_tasks()
+        token = lib.load_token
+        old = lib.entries
+        wait(lambda: not lib.keywording and lib.entries is not old and lib.load_token == token, "saved and read")
+        assert [e["keywords"] for e in lib.entries[2:]] == [["sea"], ["sea"]]
+        # search
+        lib.focus_search()
+        QTest.keyClicks(lib.search, "river")
+        wait(lambda: lib.grid.count() == 2, "found while typing")
+        assert all(e["rating"] == 0 for e in lib.entries)
+        QTest.keyClicks(lib.search, "zz")
+        wait(lambda: lib.grid.count() == 0, "nothing found")
+        assert "Nothing found" in lib.count_lbl.text()
+        QTest.keyClick(lib.search, QtCore.Qt.Key_Escape)
+        wait(lambda: lib.grid.count() == 4, "Esc clears the search")
+        select("P1", "P2")
+        i = chips().index("river 3  1 of 2")
+        lib.keywords.buttons[i].click()
+        acts = {a.text(): a for a in lib.keywords.menu.actions()}
+        assert "Add 'river 3' to all 2 photos" in acts and "Remove 'river 3' from 1 photo" in acts, list(acts)
+        acts["Find photos with 'river 3'"].trigger()
+        lib.keywords.menu.close()
+        assert lib.search.text() == '"river 3"' and lib.grid.count() == 2
+        lib.search.clear()
+        # a sidecar that can't be changed is reported
+        LB.sidecar(d / "P3.jpg").write_text("something else")
+        wait(lambda: lib.grid.count() == 4, "search cleared")
+        select("P3")
+        lib.change_keywords(add=["x"])
+        wait(lambda: not lib.keywording)
+        assert "P3.jpg" in lib.keywords.note.text() and lib.keywords.note.isVisible()
+        assert {n: (d / n).read_bytes() for n in photos} == photos, "a photo was changed"
+    finally:
+        w.server.close()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
 @check("library: RAW+JPEG pairing, filter tags, cleaned copies matched by content")
 def _():
     from unveil import library as LB
