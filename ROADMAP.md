@@ -1,0 +1,72 @@
+# Unveil roadmap
+
+What is planned to close the gaps with [Lightcraft IR](https://github.com/irchrome/lightcraft), from reading both programs' code in December 2026. Nothing here is started unless it says so. Sizes are rough: **S** a contained change, **M** touches several parts, **L** a project of its own.
+
+Stages go in order, one pull request per item. "Beyond" marks items Lightcraft IR doesn't have yet either.
+
+## Already closed
+
+- Strong infrared colours keep their gradients in Develop, and wider Temperature / Tint (#1)
+- Undo and redo, look previews on your own photo, filmstrip, and a tool strip instead of one long column (#2)
+
+## Stage 1: Finish infrared colour
+
+- [ ] Temperature and Tint follow the colours you see after a channel swap. Saved edits keep their look. (S-M)
+- [ ] Save your own RAW white balance per camera and filter, from a grey card or foliage, and use it when a photo is tagged. Today the filter values come from a Nikon D90 only. (M)
+- [ ] Clean and Combine keep strong colours the way Develop does. (M)
+
+Needs: RAW files per camera and filter, ideally with a grey card shot.
+
+## Stage 2: See infrared colour while browsing
+
+- [ ] Thumbnails in the Library, Review and filmstrip show your edit, or a quick look for the filter tag, instead of the camera's red JPEG. (M, beyond)
+- [ ] Compare two or more photos side by side with linked zoom, and a full-screen view. (M)
+
+Needs: a folder of mixed infrared RAWs, some edited.
+
+## Stage 3: Hotspots
+
+- [ ] Pick the flat field automatically from camera, lens, aperture and filter tag. (S)
+- [ ] Manual hotspot correction for photos without calibration shots: size, brightness and colour. (M, beyond)
+
+Needs: RAWs with a visible hotspot, ideally the same lens at several apertures, and a flat-field set for one of them.
+
+## Stage 4: Missing editing controls
+
+- [ ] Point curve and per-channel curves (M)
+- [ ] Colour grading wheels, and picking a single colour to adjust (M)
+- [ ] Vignette, defringe, and grain and halation as sliders (S-M)
+- [ ] Amount slider for looks (S)
+- [ ] Aerochrome: skin protection and separate foliage control (M)
+- [ ] Black and white straight from the sensor data, for more detail in monochrome infrared (L)
+- [ ] Paint over an area to fill it from its surroundings, without AI (M-L)
+
+## Stage 5: Workflow
+
+- [ ] Saved versions of an edit, and a history list that survives closing the photo (M)
+- [ ] Apply an edit to many photos without exporting them, choosing which settings to copy (M)
+- [ ] Keywords, albums, text search and batch rename (L)
+- [ ] Export: colour space, sharpening, watermark and metadata choices (M)
+- [ ] Customisable shortcuts (S-M)
+
+## Optional extras
+
+Not part of the parity goal. Kept here so they aren't lost; no order or date.
+
+- [ ] MIDI controller support
+- [ ] Slideshow
+- [ ] Maps
+- [ ] Print
+- [ ] HDR display and export
+- [ ] Red-eye correction
+
+## Look at later: AI features
+
+Lightcraft IR does these with AI models. To be decided separately: model size, licences and speed.
+
+- [ ] Object, text-prompt, subject, sky and background masks (Lightcraft also has basic non-AI versions of subject and sky)
+- [ ] Update those masks when an edit is copied to another photo
+- [ ] Model-based noise reduction (its default denoiser isn't AI, so it can be compared with Unveil's separately)
+- [ ] AI defringe
+- [ ] Face detection and recognition, including the blemish finder
+- [ ] "Find Subject" in lens blur
