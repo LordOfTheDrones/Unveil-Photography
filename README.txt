@@ -18,6 +18,12 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.11
+  - Infrared hotspots without test shots: Develop > Retouch > Infrared hotspot > "Find
+    hotspot" measures the coloured glow in the middle of the photo and removes it. It
+    needs smooth areas (sky, snow, a wall); on other photos set Size, Brightness, Colour
+    and Green by hand. A flat field from test shots still works, also together with it.
+
 New in 1.10
   - Infrared thumbnails: the Library, Review and Develop's filmstrip show photos the way
     you edited them. RAW photos with a filter tag but no edit show a quick look for that

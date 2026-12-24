@@ -511,3 +511,94 @@ def apply_flat(img, flat, strength=1.0):
     if dt == np.uint8:
         return (res * 255 + 0.5).astype(np.uint8)
     return res.astype(np.float32)
+
+# ================================================================ hotspot by hand
+def _hot_radius(w, h):
+    """Distance from the middle of the photo, 1.0 in the corners."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    return np.hypot(xx - (w - 1) / 2, yy - (h - 1) / 2) / max(1e-6, float(np.hypot(w, h)) / 2)
+
+
+def _hot_shape(r, size):
+    """The hotspot's fall-off: 1 in the middle, smoothly down to 0 at `size`."""
+    return (0.5 + 0.5 * np.cos(np.pi * np.minimum(r / max(size, 0.05), 1))).astype(np.float32)
+
+
+def hotspot_map(w, h, params):
+    """The hotspot described by the settings as a flat-field map for apply_flat (percent more
+    light in the middle: hot_bright in all channels, hot_blue and hot_green on top in those),
+    or None when it's off. hot_size: percent of the way from the middle to the corners."""
+    p = params or {}
+    bright, blue, green = (float(p.get(k) or 0) / 100 for k in ("hot_bright", "hot_blue", "hot_green"))
+    if not (bright or blue or green):
+        return None
+    s = FLAT_SIZE / max(w, h)
+    size = float(p.get("hot_size") or 100) / 100
+    shape = _hot_shape(_hot_radius(max(2, round(w * s)), max(2, round(h * s))), size)
+    more = np.array([1 + bright, (1 + bright) * (1 + green), (1 + bright) * (1 + blue)], np.float32) - 1
+    return 1 + shape[..., None] * more
+
+
+def _fit_slope(gx, gy, sx, sy, mask):
+    """How strongly the slopes (gx, gy) follow the shape's (sx, sy), ignoring edges in the
+    subject; and how badly they fit."""
+    x = np.r_[sx[mask], sy[mask]].astype(np.float64)
+    y = np.r_[gx[mask], gy[mask]].astype(np.float64)
+    wt, a = np.ones_like(x), 0.0
+    for _ in range(12):
+        a = float((wt * x * y).sum() / max((wt * x * x).sum(), 1e-12))
+        e = np.abs(y - a * x)
+        wt = 1 / (1 + (e / (np.median(e) * 1.5 + 1e-7)) ** 2)
+    return a, float(np.log1p((e / 1e-3) ** 2).mean())
+
+
+def find_hotspot(img):
+    """Measure a hotspot's colour from the photo itself: in infrared the middle gets more blue
+    and green than red, so on smooth areas (sky, snow, walls) those change towards the middle.
+    Its brightness can't be told from the subject's. Returns {"size", "blue", "green" (percent),
+    "even": the parts of the photo agree} or None when there is none or it can't be told."""
+    import ir_color as C
+    h, w = img.shape[:2]
+    k = min(1.0, 360 / max(h, w))
+    small = cv2.resize(img, (max(2, round(w * k)), max(2, round(h * k))), interpolation=cv2.INTER_AREA)
+    lin = C.to_linear(np.clip(C.to_float(small), 0, 1)).astype(np.float32)
+    h, w = lin.shape[:2]
+    if min(h, w) < 60:
+        return None
+    top, lum = lin.max(-1), lin.mean(-1)
+    ok = lin.min(-1) > 0.02 * np.median(lum)
+    if (top >= 0.97 * top.max()).mean() > 0.002:                  # overexposed areas have no colour of their own
+        ok &= top < 0.97 * top.max()
+    ok = cv2.erode(ok.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    lg = np.log(np.maximum(cv2.GaussianBlur(lin, (0, 0), 3), 1e-6))
+
+    def slope(a):
+        return np.gradient(a, axis=1), np.gradient(a, axis=0)
+    ok &= np.hypot(*slope(lg.mean(-1))) < 0.012
+    ok[:6] = ok[-6:] = False
+    ok[:, :6] = ok[:, -6:] = False
+    if ok.mean() < 0.3:
+        return None
+    r = _hot_radius(w, h)
+    blue, green = slope(lg[..., 2] - lg[..., 0]), slope(lg[..., 1] - lg[..., 0])
+    fits = []
+    for size in np.arange(0.4, 1.45, 0.1):
+        sh = slope(_hot_shape(r, size))
+        b, err = _fit_slope(*blue, *sh, ok)
+        fits.append((err, float(size), b, sh))
+    _err, size, b, sh = min(fits, key=lambda f: f[0])
+    g, _e = _fit_slope(*green, *sh, ok)
+    parts = []
+    yy, xx = np.mgrid[0:h, 0:w]
+    for q in range(4):
+        m = ok & ((xx < w / 2) == (q % 2 == 0)) & ((yy < h / 2) == (q < 2))
+        if m.mean() > 0.01:
+            parts.append(_fit_slope(*blue, *sh, m)[0])
+    if len(parts) < 3 or min(parts) <= 0:
+        return None
+    even = min(parts) > 0.6 * b
+    if b < (0.04 if even else 0.12):                              # weak and uneven: noise or the subject
+        return None
+    return {"size": round(size * 100), "blue": round(min(100.0, 100 * (np.exp(b) - 1))),
+            "green": round(min(100.0, max(-50.0, 100 * (np.exp(g) - 1)))),
+            "even": even}
