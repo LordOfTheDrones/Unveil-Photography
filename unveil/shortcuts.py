@@ -39,6 +39,8 @@ ACTIONS = [
     Action("library.full_screen", "library", "Full screen", ("F11",)),
     Action("library.copy", "library", "Copy edit", ("Ctrl+Shift+C",)),
     Action("library.paste", "library", "Paste edit", ("Ctrl+Shift+V",)),
+    Action("library.search", "library", "Search", ("Ctrl+F",)),
+    Action("library.keywords", "library", "Add keywords", ("Ctrl+K",)),
     Action("library.refresh", "library", "Refresh", ("Ctrl+R",)),
     *_stars("library"),
     *(Action(f"library.{c}", "library", f"{c.capitalize()} label", (f"F{i}",))
