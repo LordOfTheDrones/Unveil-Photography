@@ -58,7 +58,7 @@ def _raw_wb(settings):
     return core.RAW_WB_CHOICES.get(settings.get("raw_wb"), "as-shot")
 
 
-def small_raw(path, raw_wb, long_side, soft_gamut=False):
+def small_raw(path, raw_wb, long_side, soft_gamut=False, mono=False):
     """A RAW photo at `long_side` pixels or a little more, coloured as load_photo does (without
     noise reduction; averaging does that). Returns (uint16 RGB, width, height of the full photo)."""
     fr = H.RawFrame(Path(path))
@@ -82,7 +82,11 @@ def small_raw(path, raw_wb, long_side, soft_gamut=False):
                 got.setdefault(desc[int(cols[BORDER + i, BORDER + j])], []).append(
                     cv2.resize(plane, size, interpolation=cv2.INTER_AREA).astype(np.float32))
         cam = np.dstack([np.mean(got[c], 0) for c in "RGB"]) / 65535
-        out = H.finish_camera_rgb(cam, raw, 16, wb, C.RAW_HEADROOM, soft_gamut=soft_gamut)
+        if mono:
+            grey = np.clip((cam * H.wb_gains(raw, wb)).mean(2) / C.RAW_HEADROOM, 0, 1)
+            out = H.finish_mono(grey, raw, 16)
+        else:
+            out = H.finish_camera_rgb(cam, raw, 16, wb, C.RAW_HEADROOM, soft_gamut=soft_gamut)
         turned = (out.shape[0] > out.shape[1]) != (h > w)
         return (out, h, w) if turned else (out, w, h)
     finally:
@@ -92,7 +96,8 @@ def small_raw(path, raw_wb, long_side, soft_gamut=False):
 def _load(path, settings, params, long_side):
     from . import video as V
     if H.is_raw(Path(path)):
-        return *small_raw(path, _raw_wb(settings), long_side, params["gamut"] == "soft"), C.RAW_HEADROOM
+        return *small_raw(path, _raw_wb(settings), long_side, params["gamut"] == "soft",
+                         params["mono_raw"]), C.RAW_HEADROOM
     img = RU.load_rgb(path, 10 ** 6) if V.is_video(path) else C.load_photo(path)[0]
     h, w = img.shape[:2]
     s = long_side / max(h, w)
@@ -123,7 +128,7 @@ def _draw(path, settings, long_side):
     if params.get("lens_on") or params.get("flat") or params.get("persp_v") or params.get("persp_h") \
             or params.get("local"):
         ex = LN.prepare_extras(params, LN.meta_for(path))
-    work = C.to_float(C.prepare(img, dict(params, spots=[]), (), ex))
+    work = C.to_float(C.prepare(img, dict(params, spots=[s for s in params.get("spots") or [] if s.get("kind") == "fill"]), (), ex))
     steps = C.build_steps(params, settings.get("steps") or [], headroom)
     full_w, full_h = (max(1, round(n * w / small_w)) for n in work.shape[1::-1])
     if steps:
@@ -194,6 +199,7 @@ def full_picture(path, others=()):
     params = C.merge_params(copy.deepcopy(s.get("params") or {}))
     raw = H.is_raw(Path(src))
     headroom = C.RAW_HEADROOM if raw else 1.0
-    img, _info = C.load_photo(src, core.load_settings().get("map"), raw_wb=_raw_wb(s), headroom=headroom, soft_gamut=params["gamut"] == "soft")
+    img, _info = C.load_photo(src, core.load_settings().get("map"), raw_wb=_raw_wb(s), headroom=headroom,
+                              soft_gamut=params["gamut"] == "soft", mono=params["mono_raw"])
     out = BT.render(img, params, s.get("steps") or [], src, headroom)
     return (np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8)

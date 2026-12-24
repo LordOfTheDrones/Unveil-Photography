@@ -4405,6 +4405,335 @@ def _():
         DS.forget(f)
 
 
+@check("foliage and skin: only plants change, picked skin stays pale; preview, crop and export agree")
+def _():
+    import ir_grade as G
+    h, w = 420, 640
+    lin = np.empty((h, w, 3), np.float32)
+    lin[:] = (0.30, 0.12, 0.06)                                       # sky: little infrared
+    lin[200:, :260] = (0.30, 0.36, 0.44)                              # plants
+    lin[200:, 260:420] = (0.42, 0.30, 0.26)                           # skin
+    lin[200:, 420:] = (0.25, 0.16, 0.11)                              # ground
+    a = C.to_gamma(lin * np.random.default_rng(3).normal(1, 0.03, (h, w, 1)).astype(np.float32)).astype(np.float32)
+    plants, skin, sky = ((slice(230, 400), slice(20, 230)), (slice(230, 400), slice(290, 390)),
+                         (slice(20, 170), slice(20, 600)))
+    aero = next(p for p in C.BUILTIN_PRESETS if any(s.get("op") == "aero" for s in p.get("steps") or []))
+    pick = [float(np.median(v[skin])) for v in G._ratios(a)]
+
+    def run(**kw):
+        st = C.build_steps(dict(aero.get("params") or {}, **kw), aero["steps"])
+        return st, C.measure(st, a, w), C.run_steps(a.copy(), st, dict(C.measure(st, a, w), scale=1.0, full_width=w, origin=(0, 0)))
+    assert C.build_steps({"skin": pick, "skin_amount": 0}) == [] and C.build_steps({"foliage_size": 20}) == []
+    look = run()[2]
+    hue = run(foliage_hue=60)[2]
+    assert np.abs(hue[plants] - look[plants]).mean() > 0.08
+    assert np.abs(hue[sky] - look[sky]).mean() < 0.004
+    assert np.abs(run(foliage_hue=60, foliage_size=5)[2][skin] - look[skin]).mean() < 0.004
+    a_, b_ = run(skin=pick)[2], run(skin=pick, foliage_hue=60)[2]
+    assert np.abs(a_[skin] - b_[skin]).mean() < 0.004 and np.abs(a_[plants] - b_[plants]).mean() > 0.08
+
+    def colour(x, area):
+        return float((x[area].max(-1) - x[area].min(-1)).mean())
+    st, ctx, kept = run(skin=pick, foliage_sat=-40)
+    m = np.median(kept[skin].reshape(-1, 3), 0)
+    assert m[0] > m[1] > m[2] and m[0] - m[2] < 0.24, (m, np.median(look[skin].reshape(-1, 3), 0))      # pale and warm
+    assert np.abs(kept[sky] - look[sky]).mean() < 0.004
+    assert colour(kept, plants) < 0.8 * colour(look, plants)
+    # the pick follows white balance and exposure
+    g = np.array([1.5, 1.0, 0.7], np.float32)
+    st2 = C.build_steps(dict(wb=g.tolist(), exposure=0.5, skin=pick, foliage_hue=1))
+    gains = C.wb_gains(C.merge_params({"wb": g.tolist()}))
+    at = next(s for s in st2 if s["op"] == "foliage")["skin"]
+    assert abs(at[0] - pick[0] - np.log(gains[0] / gains[1])) < 1e-6 and abs(at[2] - pick[2] - 0.5) < 1e-6
+    # bands and crops as the whole photo, also at half strength
+    u = (a * 65535 + 0.5).astype(np.uint16)
+    for amount in (100, 50):
+        st, ctx, _x = run(skin=pick, foliage_hue=30, foliage_light=20, look_amount=amount, sharpen=30)
+        full = C.run_steps(C.to_float(u), st, dict(ctx, scale=1.0, full_width=w, origin=(0, 0)))
+        assert np.abs(C.render_full(u, st, ctx, rows=90, workers=2) - full).max() < 2e-3, amount
+        mg = C.step_margin(st, w, 1.0)
+        part = C.run_steps(C.to_float(u)[200 - mg:320 + mg, 200 - mg:330 + mg], st,
+                           dict(ctx, scale=1.0, full_width=w, origin=(200 - mg, 200 - mg)))
+        assert np.abs(part[mg:-mg, mg:-mg] - full[200:320, 200:330]).max() < 2e-3, amount
+    # its sliders, and later steps, don't change what was measured (so dragging them is quick)
+    A, B = (C.build_steps(dict(aero.get("params") or {}, **k), aero["steps"]) for k in (
+        {"foliage_hue": 30}, {"foliage_hue": 50, "skin": pick, "contrast": 0, "sharpen": 40}))
+    assert C.measured_part(A) == C.measured_part(B) and A != B
+    assert C.measure(A, a, w)["stats"] == C.measure(B, a, w)["stats"]
+    assert C.measured_part(A) != C.measured_part(C.build_steps(dict(foliage_hue=30)))
+    # nothing to tell apart (a grey card): nothing is called foliage
+    assert G.foliage_stats(np.full((60, 80, 3), 0.4, np.float32))["on"] == 0
+
+
+@check("black and white from the sensor: finer than the colour route, no checkerboard, same brightness")
+def _():
+    import types
+    rng = np.random.default_rng(1)
+
+    def raw(cam):
+        h, w = cam.shape[:2]
+        c = np.zeros((h, w), np.uint8)
+        c[0::2, 1::2] = c[1::2, 0::2] = 1
+        c[1::2, 1::2] = 2
+        m = np.take_along_axis(cam, c[..., None].astype(int), 2)[..., 0]
+        m = np.clip(m + rng.normal(0, 0.002, m.shape), 0, 1)
+        return types.SimpleNamespace(
+            raw_image_visible=(m * 16383).astype(np.uint16), raw_colors_visible=c, black_level_per_channel=[0] * 4,
+            white_level=16383, color_desc=b"RGBG", camera_whitebalance=[1, 1.8, 1.6, 1.8], rgb_xyz_matrix=np.zeros((4, 3)),
+            sizes=types.SimpleNamespace(flip=0))
+    h = w = 400
+    t = cv2.resize(rng.random((800, 800)).astype(np.float32), (w, h), interpolation=cv2.INTER_AREA)
+    t = 0.1 + 0.6 * (t - t.min()) / np.ptp(t)
+    resp = np.array([1, 0.55, 0.62], np.float32)
+    wb = [1, 1.8, 1.6]
+    r = raw(t[..., None] * resp)
+    truth = t * float((resp * wb).mean())
+    colour = (H.demosaic_u16(r) / 65535.0 * wb).mean(2)
+    got = H.mono_camera(r, wb)
+
+    def err(x):
+        return float(np.sqrt(np.mean((np.clip(x, 0, 1) - np.clip(truth, 0, 1))[20:-20, 20:-20] ** 2)))
+    e = err(got), err(colour)
+    assert e[0] < 0.75 * e[1], e
+    # two flat colours next to each other, one of them clipped: smooth, and as bright as the colour route
+    two = np.empty((h, w, 3), np.float32)
+    two[:, :200], two[:, 200:] = (0.4, 0.1, 0.05), (0.98, 1.2, 0.7)
+    r = raw(two)
+    got = H.mono_camera(r, wb, headroom=2.0) * 2
+    ref = (H.demosaic_u16(r) / 65535.0 * wb).mean(2)
+    phase = [got[i::2, j::2][20:-20, 5:90].mean() for i in (0, 1) for j in (0, 1)]
+    assert max(phase) - min(phase) < 0.003, phase
+    assert np.abs(cv2.blur(got - ref, (9, 9)))[:, 5:-5].max() < 0.02
+    out = H.render_mono(r, 16, wb, 2.0)
+    assert out.dtype == np.uint16 and out.shape == (h, w, 3) and (out[..., 0] == out[..., 2]).all()
+    return f"error {e[0]:.3f}, colour route {e[1]:.3f}"
+
+
+@check("black and white from the sensor: thumbnail matches, reloads, batch, undo")
+def _():
+    from PySide6 import QtWidgets
+    import ir_hotpixel_fix as H_
+    from unveil import develop_store as DS
+    from unveil import develop_tab as DV
+    from unveil import ir_thumbs as IT
+    f = TMP / "monosensor.NEF"
+    f.write_bytes(b"x" * 100)
+    real, clean = H_.RawFrame, C.clean_raw_frame
+    C.clean_raw_frame = lambda *a: 0
+    H_.RawFrame = _fake_raw(6)
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    try:
+        full, info = C.load_photo(f, headroom=C.RAW_HEADROOM, denoise=False, mono=True)
+        assert info["mono"] and (full[..., 0] == full[..., 1]).all()
+        small, w, h = IT.small_raw(f, "as-shot", 200, mono=True)
+        assert (h, w) == full.shape[:2]
+        ref = cv2.resize(full, (small.shape[1], small.shape[0]), interpolation=cv2.INTER_AREA)
+        assert np.abs(ref.astype(float) - small)[5:-5, 5:-5].mean() < 700
+    finally:
+        H_.RawFrame, C.clean_raw_frame = real, clean
+    calls = []
+
+    def fake(path, mp=None, raw_wb="as-shot", headroom=1.0, soft_gamut=False, mono=False, **k):
+        calls.append(mono)
+        return (scene(300, 200).astype(np.uint16) * 60), {"path": str(path), "name": Path(path).name, "kind": "raw",
+                                                          "headroom": headroom, "soft_gamut": soft_gamut, "mono": mono}
+    load, C.load_photo = C.load_photo, fake
+    dv = DV.DevelopTab(Main())
+
+    def wait():
+        t0 = time.time()
+        while dv.loading and time.time() - t0 < 20:
+            app.processEvents()
+            time.sleep(0.01)
+        assert not dv.loading
+    try:
+        dv.load(f)
+        wait()
+        assert calls == [False] and not dv.sensor_chk.isChecked()
+        dv.sensor_chk.click()
+        wait()
+        assert calls == [False, True] and dv.src_info["mono"]
+        dv._commit_edit()
+        dv.undo()
+        wait()
+        assert calls[2:] == [False] and not dv.sensor_chk.isChecked(), calls
+        dv.redo()
+        wait()
+        assert calls[3:] == [True], calls
+        dv.apply_preset(next(p["name"] for p in C.BUILTIN_PRESETS if p["name"].startswith("Red/blue swap")))
+        assert dv.params["mono_raw"] and not dv.loading
+        dv.flush_settings()
+        assert DS.get(f)["params"]["mono_raw"] and dv._predict_decoding(f)[1]
+        dv.reset_all()
+        wait()
+        assert calls[4:] == [False] and not dv.params["mono_raw"], calls
+        got = []
+        C.load_photo = lambda *a, **k: got.append(k.get("mono")) or (scene(300, 200).astype(np.uint16) * 60, {})
+        from unveil import batch as BT
+        BT.develop_one(f, {"params": {"mono_raw": True}}, TMP / "monosensor.png")
+        assert got == [True]
+    finally:
+        C.load_photo = load
+        DS.forget(f)
+        dv.close()
+
+
+@check("fill an area: from the surroundings, real pixels, repeatable, any size")
+def _():
+    import ir_fill as FL
+    import ir_retouch as R
+    rng = np.random.default_rng(5)
+    h, w = 500, 700
+    y, x = np.mgrid[:h, :w].astype(np.float32)
+    stripes = 0.45 + 0.15 * np.sin(2 * np.pi * (x + y) / 24)
+    a = np.dstack([stripes, 0.8 * stripes, 0.3 + 0.2 * y / h]).astype(np.float32)
+    a += rng.normal(0, 0.01, a.shape).astype(np.float32)
+    hole = np.zeros((h, w), bool)
+    hole[200:290, 300:390] = True
+    b = a.copy()
+    b[hole] = (0.05, 0.9, 0.05)
+    out = FL.fill(b, hole)
+    assert np.array_equal(out[~hole], b[~hole]) and np.array_equal(out, FL.fill(b, hole))
+    e = float(np.sqrt(np.mean((out[hole] - a[hole]) ** 2)))
+    flat = float(np.sqrt(np.mean((a[hole].mean(0) - a[hole]) ** 2)))
+    assert e < 0.6 * flat, (e, flat)                                  # the stripes go on through it
+    noise = out[hole].reshape(90, 90, 3)
+    assert (noise - cv2.GaussianBlur(noise, (0, 0), 1.2)).std() > 0.5 * 0.008      # with their grain
+    assert not np.array_equal(out, FL.fill(b, hole, 1))
+    # a smooth sky getting darker: no step at the border
+    sky = np.repeat((0.7 - 0.4 * x / w)[..., None], 3, 2) + rng.normal(0, 0.003, a.shape).astype(np.float32)
+    s2 = sky.copy()
+    s2[hole] = 0
+    assert np.abs(cv2.blur(FL.fill(s2, hole) - sky, (15, 15)))[hole].max() < 0.02
+    # degenerate: at the corner, nearly everything, tiny photo
+    for box in ((0, 60, 0, 60), (0, 499, 0, 699), (240, 243, 0, 700)):
+        m = np.zeros((h, w), bool)
+        m[box[0]:box[1], box[2]:box[3]] = True
+        assert np.isfinite(FL.fill(b, m)).all()
+    m = np.zeros((14, 14), bool)
+    m[5:8, 5:8] = True
+    assert np.isfinite(FL.fill(b[:14, :14], m)).all()
+    # as a spot: full size (16-bit) and a half-size copy, moved with its place
+    u = (np.clip(b, 0, 1) * 65535).astype(np.uint16)
+    sp = {"kind": "fill", "x": -5.0, "y": -5.0, "r": 45, "strokes": [{"pts": [[-20, -20], [20, -20], [20, 20], [-20, 20]], "r": 36}]}
+    got = R.apply_spots(u, [sp], (w, h))
+    assert got.dtype == np.uint16 and np.abs(got[hole].astype(float) / 65535 - a[hole]).mean() < 0.12
+    assert np.array_equal(got[:100], u[:100])
+    n = len(FL._KEPT)
+    assert np.array_equal(got, R.apply_spots(u, [sp], (w, h))) and len(FL._KEPT) == n, "remembered"
+    half = R.apply_spots(cv2.resize(u, (w // 2, h // 2), interpolation=cv2.INTER_AREA), [sp], (w, h))
+    assert half[105:140, 155:190, 1].max() < 0.75 * 65535, "the green is gone there too"
+    return f"error {e:.3f} (flat: {flat:.3f})"
+
+
+@check("Develop: paint to fill, try again, take back; pick skin with the mouse")
+def _():
+    from PySide6 import QtCore, QtGui, QtWidgets
+    from unveil import develop_store as DS
+    from unveil import develop_tab as DV
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    Qt = QtCore.Qt
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    f = TMP / "fillme.png"
+    a = _colour_scene()
+    a[60:80, 100:120] = (0.9, 0.1, 0.9)
+    cv2.imwrite(str(f), (a * 65535).astype(np.uint16)[..., ::-1])
+    dv = DV.DevelopTab(Main())
+    dv.resize(1300, 900)
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+
+    def mouse(kind, ix, iy, button=Qt.LeftButton):
+        c = dv.canvas
+        X, Y = c.to_screen(ix, iy)
+        e = QtGui.QMouseEvent(getattr(QtCore.QEvent, "MouseMove" if kind == "Move" else f"MouseButton{kind}"),
+                              QtCore.QPointF(X, Y), c.mapToGlobal(QtCore.QPointF(X, Y)),
+                              Qt.NoButton if kind == "Move" else button,
+                              Qt.NoButton if kind == "Release" else button, Qt.NoModifier)
+        app.sendEvent(c, e)
+
+    def stroke(*pts):
+        ver = dv.src_ver
+        mouse("Press", *pts[0])
+        for p in pts[1:]:
+            mouse("Move", *p)
+        mouse("Release", *pts[-1])
+        wait(lambda: dv.src_ver > ver, "filled")
+
+    def magenta():
+        p = C.to_float(dv.src)[62:78, 102:118]
+        return float((p[..., 0] - p[..., 1]).mean())
+    try:
+        dv.show()
+        dv.load(f)
+        wait(lambda: not dv.loading and dv.src is not None)
+        dv.show_tool("retouch")
+        app.processEvents()
+        assert dv.canvas.tool is dv.spot_tool
+        dv.fill_btn.click()
+        assert dv.canvas.tool is dv.fill_tool and not dv.spot_btn.isChecked()
+        dv.fill_size_row.set_value(1.5)
+        assert magenta() > 0.6
+        stroke((104, 70), (110, 70), (116, 70))
+        sp, = dv.params["spots"]
+        assert sp["kind"] == "fill" and len(sp["strokes"]) == 1
+        stroke((100, 60), (120, 60), (120, 80), (100, 80))            # touching: the same area
+        assert len(dv.params["spots"]) == 1 and len(sp["strokes"]) == 2 and magenta() < 0.05, magenta()
+        assert dv.fill_tool.busy is None
+        stroke((400, 40), (420, 40))
+        assert len(dv.params["spots"]) == 2
+        dv.canvas.repaint()
+        mouse("Press", *dv.fill_view()[1][1:3], Qt.RightButton)
+        assert len(dv.params["spots"]) == 1
+        ver = dv.src_ver
+        dv.fill_again()
+        assert dv.params["spots"][0]["try"] == 1
+        wait(lambda: dv.src_ver > ver)
+        dv._commit_edit()
+        dv.undo()
+        assert "try" not in dv.params["spots"][0]
+        dv.spot_btn.click()                                           # among the ordinary spots: moves, keeps its size
+        dv.select_spot(0)
+        dv.change_spot_size(2)
+        assert dv.canvas.tool is dv.spot_tool and not dv.fill_btn.isChecked()
+        assert dv.params["spots"][0]["kind"] == "fill" and dv.params["spots"][0]["r"] == sp["r"]
+        dv.fill_btn.click()
+        dv.keyPressEvent(QtGui.QKeyEvent(QtCore.QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+        assert dv.canvas.tool is None and not dv.fill_btn.isChecked()
+        # skin
+        dv.show_tool("adjust")
+        assert not dv.skin_del.isEnabled()
+        dv.skin_btn.click()
+        assert dv.canvas.picking
+        dv._picked(120, 330)
+        assert len(dv.params["skin"]) == 3 and dv.skin_del.isEnabled() and dv.skin_btn.text() == "Pick skin"
+        keep = list(dv.params["skin"])
+        dv.apply_preset(next(n for n in dv._all_looks() if "erochrome" in n))
+        assert dv.params["skin"] == keep, "stays with the photo"
+        dv.sliders["foliage_hue"].set_value(30, quiet=False)
+        dv.flush_settings()
+        got = DS.get(f)["params"]
+        assert got["skin"] == keep and got["foliage_hue"] == 30 and got["spots"][0]["kind"] == "fill"
+        dv.remove_skin()
+        assert dv.params["skin"] is None
+        wait(lambda: not dv.req_event.is_set())
+    finally:
+        dv.close()
+        DS.forget(f)
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

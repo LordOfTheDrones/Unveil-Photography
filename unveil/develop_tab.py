@@ -47,12 +47,13 @@ SWAPS = [("Red <> Blue", C.SWAP_RB), ("Red <> Green", [[0, 100, 0], [100, 0, 0],
 PANEL_MIN = 300                  # the settings on the right are at least this wide
 SAVE_FORMATS = {"TIFF (16-bit)": ".tif", "JPEG": ".jpg", "PNG (16-bit)": ".png",
                 "Layers for GIMP / Krita (.ora)": ".ora"}
-RETOUCH = ("spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local")   # this photo's own
+RETOUCH = ("spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local",
+           "skin", "skin_amount", "skin_size")          # this photo's own
 PER_PHOTO = ("wb", "wb_axes", "temp", "tint", "exposure") + RETOUCH          # kept when a look is applied
 LOOK_DETAIL = ("defringe", "defringe_radius", "nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze",
                "tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail")
 CAMERA = ("auto_dust", "lens_on", "lens_name", "lens_dist", "lens_tca", "lens_vig", "flat", "flat_strength",
-          "hot_size", "hot_bright", "hot_blue", "hot_green", "gamut")
+          "hot_size", "hot_bright", "hot_blue", "hot_green", "mono_raw", "gamut")
 DETAIL = LOOK_DETAIL + CAMERA
 
 
@@ -89,7 +90,33 @@ TRACKS = {"temp": ("#3f78d8", "#6a6c72", "#dcb838"), "tint": ("#3fa050", "#6a6c7
           "shadow_tone": ("#3f78d8", "#6a6c72", "#dcb838"), "highlight_tone": ("#3f78d8", "#6a6c72", "#dcb838")}
 UNDO_STEPS = 100
 LOOK_THUMB = 260                                 # long side of the look thumbnails, pixels
-PREPARED = ("spots", "spots_ref", "angle", "crop", "persp_v", "persp_h") + CAMERA[:-1]   # settings _reprep applies
+PREPARED = ("spots", "spots_ref", "angle", "crop", "persp_v", "persp_h") + CAMERA[:-2]   # settings _reprep applies
+
+
+class FillBrush:
+    """The brush of Fill an area, for develop_tools.FillTool."""
+
+    def __init__(self, tab):
+        self.tab = tab
+        self.undo, self.redo = tab.undo, tab.redo
+
+    def brush_radius_view(self):
+        return self.tab.brush_radius_view(self.tab.fill_size_row)
+
+    def brush_softness(self):
+        return 0.0
+
+    def brush_erase(self):
+        return False
+
+    def brush_size_change(self, f):
+        row = self.tab.fill_size_row
+        row.set_value(min(20.0, max(0.1, float(row.value()) * f)))
+        core.save_state({"fill_size": float(row.value())})
+        self.tab.canvas.update()
+
+    def brush_stroke_done(self, pts, _erase):
+        self.tab.add_fill(pts)
 
 
 def analysis_of(img):
@@ -167,6 +194,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.action_steps, self.action_label = [], ""
         self.atn_actions, self.atn_path = [], ""
         self._pick_point = False         # the next click picks a single colour to change
+        self._pick_skin = False          # the next click picks skin that the look leaves alone
         self._pick_filter = False        # the next click measures a filter's white balance
         self.src = None                  # the photo as the preview and colouring see it (spots fixed, cropped)
         self.base = None                 # the developed photo before spots and crop
@@ -252,6 +280,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.try_timer.setInterval(180)
         self.try_timer.timeout.connect(self._try_look)
         self.spot_tool = DTL.SpotTool(self)
+        self.fill_tool = DTL.FillTool(self, FillBrush(self))
         self.crop_tool = DTL.CropTool(self)
         self.mask_tool = DTL.MaskTool(self)
         self.brush_tool = DTL.BrushTool(self)
@@ -582,7 +611,8 @@ class DevelopTab(QtWidgets.QWidget):
         _tip(self._slider(s, "Tint", "tint", -200, 200), wide)
         self._slider(s, "Exposure", "exposure", -3, 3, "{:+.2f} EV", 0.0)
 
-        s = self._section("Channel swap / mixer", "adjust", keys=("mixer", "const", "swap_amount", "mono", "gray"))
+        s = self._section("Channel swap / mixer", "adjust", keys=("mixer", "const", "swap_amount", "mono", "gray",
+                                                                    "mono_raw"))
         self.swap_btns = []
         for txt, m in SWAPS:
             b = button(txt.replace("<>", "\u2194").replace(">", "\u203a"),
@@ -613,6 +643,13 @@ class DevelopTab(QtWidgets.QWidget):
         for si, srcn in enumerate(("red", "green", "blue")):
             self._slider(ag, f"grey from {srcn}", f"gray.{si}", -200, 200, "{:+.0f}%", [40, 40, 20][si])
         s.row(self.adv)
+        self.sensor_chk = QtWidgets.QCheckBox("Black and white from the sensor (RAW)")
+        self.sensor_chk.setToolTip("Reads every pixel of the RAW file as brightness instead of working out its colour "
+                                   "first: finer detail, a little more noise. Best with 720 nm and deeper filters. "
+                                   "Colour looks and colour sliders have nothing to work on while it's on.\n"
+                                   "Only for RAW files developed by Unveil.")
+        self.sensor_chk.clicked.connect(self._sensor_changed)
+        s.row(self.sensor_chk)
         self.adv.setVisible(False)
         self.adv_chk.toggled.connect(self.adv.setVisible)
 
@@ -714,6 +751,26 @@ class DevelopTab(QtWidgets.QWidget):
             row.done.connect(lambda v, k=key: self._point_moved(k, v, False))
             self.point_rows[key] = row
         _tip(self.point_rows["range"], "How far from the picked colour the change reaches")
+
+        s = self._section("Foliage and skin", "adjust", open_=False,
+                          keys=("foliage_hue", "foliage_sat", "foliage_light", "foliage_size", "skin", "skin_amount",
+                                "skin_size"))
+        for label, key, lo, hi, fmt in (("Foliage hue", "foliage_hue", -180, 180, "{:+.0f}°"),
+                                        ("Foliage saturation", "foliage_sat", -100, 100, "{:+.0f}"),
+                                        ("Foliage lightness", "foliage_light", -100, 100, "{:+.0f}")):
+            _tip(self._slider(s, label, key, lo, hi, fmt), "Changes only the plants, which are found by how much more "
+                 "infrared than visible light they reflect, whatever colour the look gives them")
+        _tip(self._slider(s, "Foliage range", "foliage_size", 0, 100, "{:.0f}", 50.0),
+             "Less: only the most infrared-bright plants. More: dry and dark plants too")
+        self.skin_btn = button("Pick skin", self.toggle_skin_pick,
+                               "Click someone's skin on the photo: the look then leaves it a natural pale tone "
+                               "instead of turning it the colour of the plants")
+        self.skin_del = button("Remove", self.remove_skin, "Let the look colour skin again")
+        s.row(even(2, self.skin_btn, self.skin_del))
+        self.skin_rows = [_tip(self._slider(s, "Protect skin", "skin_amount", 0, 100, "{:.0f}%", 100.0),
+                               "How much of the look's colour is taken off the skin"),
+                          _tip(self._slider(s, "Skin range", "skin_size", 0, 100, "{:.0f}", 50.0),
+                               "How far from the picked place's colour skin may be. Less if other things change too")]
 
         s = self._section("Colour grading", "adjust", open_=False, keys=("grade", "grade_blend", "grade_balance"))
         self.wheels = {}
@@ -911,6 +968,24 @@ class DevelopTab(QtWidgets.QWidget):
                                 "and specks stand out")
         self.vis_chk.toggled.connect(lambda _: self.request(True))
         s.row(self.vis_chk)
+
+        s = self._section("Fill an area", "retouch")
+        self.fill_btn = button("Paint over something to remove it", self.toggle_fill_tool,
+                               "Paint over a person, sign or wire and let go: the area is filled from what is around "
+                               "it. Cover it completely, shadow included. Right-click a circle to take that one back, "
+                               "[ and ] change the size, Ctrl+Z undoes. Shift+drag pans.")
+        self.fill_btn.setCheckable(True)
+        s.row(self.fill_btn)
+        self.fill_size_row = _tip(SliderRow(s, "Brush size", 0.1, 20, float(core.load_state().get("fill_size", 1.5)),
+                                            "{:.1f}%", step=0.1), "Brush radius, in % of the photo's width ([ and ] while painting)")
+        self.fill_size_row.default = 1.5
+        self.fill_size_row.moved.connect(lambda v: self.canvas.update())
+        self.fill_size_row.done.connect(lambda v: core.save_state({"fill_size": float(v)}))
+        self.fill_again_btn = button("Try another filling", self.fill_again,
+                                     "Fill the last painted area again from other places")
+        s.row(self.fill_again_btn)
+        s.row(hint("Works best on sky, water, grass, leaves and walls. Lines and shapes that end inside the area "
+                   "may not join up."))
 
         s = self._section("Sensor dust", "retouch", keys=("auto_dust",))
         self.sec_dust = s
@@ -1145,6 +1220,8 @@ class DevelopTab(QtWidgets.QWidget):
         if any(k in PREPARED for k in keys):
             self._update_dust_label()
             self._reprep()
+        if self._decoded_otherwise():
+            self._gamut_reload()
         if "exposure" in keys and self._dt_active():
             self.dt_timer.start()
         self.request(True)
@@ -1266,6 +1343,50 @@ class DevelopTab(QtWidgets.QWidget):
         self.status.emit("Colour picked: change it with Hue, Saturation and Lightness.")
         self.request(True)
 
+    # ---- skin that the look leaves alone
+    def toggle_skin_pick(self, *_):
+        if self.src is None:
+            return
+        was = self._pick_skin
+        if self.canvas.picking:
+            self._end_pick()
+        if was:
+            return
+        self._pick_skin = True
+        self.canvas.start_pick()
+        self.canvas.setFocus()
+        self.skin_btn.setText("Click the photo...")
+        self.status.emit("Click an evenly lit part of the skin, such as a cheek or forehead.")
+
+    def _picked_skin(self, ix, iy):
+        import ir_grade as G
+        h, w = self.src.shape[:2]
+        n = max(3, int(round(4 / max(self.canvas.zoom, 0.02))))
+        x, y = int(ix), int(iy)
+        part = self.src[max(0, y - n):y + n + 1, max(0, x - n):x + n + 1]
+        if not part.size:
+            return
+        med = np.median(C.to_float(part).reshape(-1, 3), 0).astype(np.float32).reshape(1, 1, 3)
+        self.params["skin"] = [round(float(v[0, 0]), 4) for v in G._ratios(med)]
+        self.params["skin"][2] = round(self.params["skin"][2] + float(np.log2(self.headroom)), 4)
+        self._show_skin()
+        self._mark_sections()
+        self.status.emit("Skin picked. Lower Skin range if other things lose their colour too.")
+        self.request(True)
+
+    def remove_skin(self, *_):
+        if self.params.get("skin"):
+            self.params["skin"] = None
+            self._show_skin()
+            self._mark_sections()
+            self.request(True)
+
+    def _show_skin(self):
+        on = bool(self.params.get("skin"))
+        self.skin_del.setEnabled(on)
+        for r in self.skin_rows:
+            r.box.setEnabled(on)
+
     def _range_changed(self, name):
         for n, rows in self.range_rows.items():
             for r in rows:
@@ -1321,12 +1442,14 @@ class DevelopTab(QtWidgets.QWidget):
         self.gamut_chk.blockSignals(True)
         self.gamut_chk.setChecked(self._soft_gamut())
         self.gamut_chk.blockSignals(False)
+        self.sensor_chk.setChecked(bool(self.params.get("mono_raw")))
         self._update_range_hint()
         self._update_mix_label()
         self.curve.set_curves(self.params.get("curves"))
         self._curve_marks()
         self._sync_wheels()
         self._fill_points()
+        self._show_skin()
         self._mark_sections()
 
     def _follow_swap(self):
@@ -1546,6 +1669,13 @@ class DevelopTab(QtWidgets.QWidget):
             self.params["gamut"] = "clip"           # NDVI is measured from the plain colours
             self.sync_controls()
             self._gamut_reload()
+        if any(s.get("op") == "ndvi" for s in steps) and self.params.get("mono_raw"):
+            self.params["mono_raw"] = False
+            self.sync_controls()
+            self._gamut_reload()
+        elif self.src_info.get("mono") and steps:
+            self.status.emit("The photo stays black and white: 'Black and white from the sensor' is on "
+                             "(Adjust > Channel swap / mixer).")
         self.request(True)
 
     def reset_look(self):
@@ -1556,7 +1686,7 @@ class DevelopTab(QtWidgets.QWidget):
     def _reset_look_params(self):
         name = C.BUILTIN_PRESETS[0]["name"]
         self.preset_box.setCurrentText(name)
-        self.params = dict(C.default_params(), gamut=self.params["gamut"])
+        self.params = dict(C.default_params(), gamut=self.params["gamut"], mono_raw=self.params["mono_raw"])
         self.action_steps, self.action_label = [], ""
         self.about_lbl.setText("")
         self.sync_controls()
@@ -1606,6 +1736,8 @@ class DevelopTab(QtWidgets.QWidget):
         self.preset_box.setCurrentIndex(0)
         self.about_lbl.setText("")
         self.sync_controls()
+        if self._decoded_otherwise():
+            self._gamut_reload()
         self.request(True)
 
     # ================================================================ actions
@@ -1791,7 +1923,7 @@ class DevelopTab(QtWidgets.QWidget):
 
     def _raw_settings(self):
         return (self.rawwb_box.currentText(), self.engine_box.currentText(), self.hl_box.currentText(),
-                self._soft_gamut())
+                self._soft_gamut(), bool(self.params.get("mono_raw")))
 
     def _go_to(self, take, give):
         if not take or self.loading or self.src is None:
@@ -1956,6 +2088,27 @@ class DevelopTab(QtWidgets.QWidget):
         self._gamut_reload()
         self.request(True)
 
+    def _sensor_changed(self, *_):
+        self.params["mono_raw"] = self.sensor_chk.isChecked()
+        core.alog(f"Develop: black and white from the sensor -> {self.params['mono_raw']}")
+        self._mark_sections()
+        p = self.src_info.get("path")
+        if self.params["mono_raw"] and p and (not H.is_raw(Path(p)) or self._dt_active()):
+            self.status.emit("This works on RAW files developed by Unveil. For other photos use the Monochrome "
+                             "mix or a black and white look.")
+        self._gamut_reload()
+        self.request(True)
+
+    def _decoding(self):
+        """How the RAW file is decoded: (strong colours squeezed in, black and white)."""
+        return self._soft_gamut(), bool(self.params.get("mono_raw"))
+
+    def _decoded_otherwise(self):
+        """Whether the photo on screen was decoded with other settings than chosen now."""
+        i = self.src_info
+        return "soft_gamut" in i and (bool(i["soft_gamut"]) != self._soft_gamut() or
+                                      (bool(self.params.get("mono_raw")) != i.get("mono_wanted", False)))
+
     def _gamut_reload(self):
         """Develop the RAW file again: strong colours are squeezed in while it is decoded."""
         p = self.src_info.get("path")
@@ -1992,9 +2145,10 @@ class DevelopTab(QtWidgets.QWidget):
 
     def _end_pick(self):
         self.canvas.stop_pick()
-        self._pick_filter = self._pick_point = False
+        self._pick_filter = self._pick_point = self._pick_skin = False
         self.pick_btn.setText("Pick neutral")
         self.point_btn.setText("Pick a colour")
+        self.skin_btn.setText("Pick skin")
         self.savewb_btn.setText("Save for this filter")
 
     # ---- your own white balance for a camera and filter
@@ -2096,7 +2250,7 @@ class DevelopTab(QtWidgets.QWidget):
             choose_wb(clean.rawwb_box, clean.rawwb_box.currentText())
 
     def _picked(self, ix, iy):
-        measure, point = self._pick_filter, self._pick_point
+        measure, point, skin = self._pick_filter, self._pick_point, self._pick_skin
         self._end_pick()
         h, w = self.src.shape[:2]
         if not (0 <= ix < w and 0 <= iy < h):
@@ -2106,6 +2260,9 @@ class DevelopTab(QtWidgets.QWidget):
             return
         if point:
             self._picked_point(ix, iy)
+            return
+        if skin:
+            self._picked_skin(ix, iy)
             return
         r = max(2, int(3 / max(self.canvas.zoom, 0.05)))
         y0, y1 = max(0, int(iy) - r), min(h, int(iy) + r + 1)
@@ -2182,14 +2339,18 @@ class DevelopTab(QtWidgets.QWidget):
         rs = DS.get(path)
         return ((rs.get("params") or {}).get("gamut", "clip") if rs else LB.gamut_for(LB.tags().get(path))) == "soft"
 
+    def _predict_decoding(self, path):
+        rs = DS.get(path)
+        return self._predict_gamut(path), bool(((rs or {}).get("params") or {}).get("mono_raw"))
+
     @staticmethod
-    def _pf_key(path, mp, raw_wb, hr, soft=False):
+    def _pf_key(path, mp, raw_wb, hr, how=(False, False)):
         try:
             st = Path(path).stat()
             ms = Path(mp).stat().st_mtime if mp else 0
         except OSError:
             return None
-        return (str(Path(path)), st.st_size, int(st.st_mtime), str(mp), ms, str(raw_wb), float(hr), bool(soft))
+        return (str(Path(path)), st.st_size, int(st.st_mtime), str(mp), ms, str(raw_wb), float(hr), *how)
 
     def prefetch(self, path):
         """Start decoding a RAW photo in the background (the Library calls this when a
@@ -2206,8 +2367,8 @@ class DevelopTab(QtWidgets.QWidget):
                 return
             mp = core.load_settings().get("map")
             mp = mp if mp and Path(mp).is_file() else None
-            soft = self._predict_gamut(path)
-            key = self._pf_key(path, mp, raw_wb, C.RAW_HEADROOM, soft)
+            how = self._predict_decoding(path)
+            key = self._pf_key(path, mp, raw_wb, C.RAW_HEADROOM, how)
             if key is None:
                 return
             with self._pf_lock:
@@ -2215,19 +2376,20 @@ class DevelopTab(QtWidgets.QWidget):
                 if pf is not None and pf["key"] == key:
                     return
                 if pf is not None and not pf["event"].is_set():
-                    self._pf_next = (path, mp, raw_wb, soft, key)    # after the one being decoded
+                    self._pf_next = (path, mp, raw_wb, how, key)    # after the one being decoded
                     return
                 self._pf = {"key": key, "event": threading.Event(), "result": None}
                 job = self._pf
-            threading.Thread(target=self._pf_run, args=(job, path, mp, raw_wb, soft), daemon=True).start()
+            threading.Thread(target=self._pf_run, args=(job, path, mp, raw_wb, how), daemon=True).start()
         except Exception as e:
             core.alog(f"Develop: no decoding ahead for {path}: {e}", "warning")
 
-    def _pf_run(self, job, path, mp, raw_wb, soft=False):
+    def _pf_run(self, job, path, mp, raw_wb, how=(False, False)):
         while True:
             t0 = time.time()
             try:
-                job["result"] = C.load_photo(path, mp, raw_wb=raw_wb, headroom=C.RAW_HEADROOM, soft_gamut=soft)
+                job["result"] = C.load_photo(path, mp, raw_wb=raw_wb, headroom=C.RAW_HEADROOM,
+                                               soft_gamut=how[0], mono=how[1])
                 job["secs"] = time.time() - t0
                 core.alog(f"Develop: decoded {Path(path).name} ahead in {job['secs']:.1f}s")
             except Exception as e:
@@ -2238,7 +2400,7 @@ class DevelopTab(QtWidgets.QWidget):
                 nxt, self._pf_next = self._pf_next, None
                 if nxt is None:
                     return
-                path, mp, raw_wb, soft, key = nxt
+                path, mp, raw_wb, how, key = nxt
                 job = {"key": key, "event": threading.Event(), "result": None}
                 self._pf = job                       # the older one is dropped (memory)
 
@@ -2305,9 +2467,10 @@ class DevelopTab(QtWidgets.QWidget):
             self.light_lbl.setVisible(False)
             if not restored:
                 self.params["gamut"] = LB.gamut_for(tag)
+                self.params["mono_raw"] = False
                 self.sync_controls()
         raw_wb = self._raw_wb_value()
-        soft = self._soft_gamut()
+        soft, mono = self._decoding()
         use_dt = self._engine() == "darktable" and H.is_raw(path)
         dt = self.darktable() if use_dt else None
         if use_dt and dt is None:
@@ -2349,14 +2512,16 @@ class DevelopTab(QtWidgets.QWidget):
                     info.update(path=str(path), name=path.name, kind="raw", dt_ev=dt_ev, headroom=hr,
                                 raw_wb=raw_wb if raw_wb != "as-shot" else None)
                 else:
-                    got = self._take_prefetch(self._pf_key(path, mp, raw_wb, hr, soft)) if H.is_raw(path) else None
+                    got = self._take_prefetch(self._pf_key(path, mp, raw_wb, hr, (soft, mono))) if H.is_raw(path) else None
                     if got is not None:
                         img, info = got
                         how = "decoded ahead"
                     else:
-                        img, info = C.load_photo(path, mp, raw_wb=raw_wb, headroom=hr, soft_gamut=soft)
+                        img, info = C.load_photo(path, mp, raw_wb=raw_wb, headroom=hr, soft_gamut=soft,
+                                                 mono=mono)
                         how = "decoded"
                     core.alog(f"Develop: {path.name} {how} in {time.time() - t0:.1f}s")
+                info["mono_wanted"] = mono
                 meta = LN.meta_for(path)
                 try:
                     dust = DM.spots_for(img, path)
@@ -2510,7 +2675,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.request(True)
         if self._dt_active() and abs(float(self.params.get("exposure", 0)) - self.dt_ev) > 1e-3:
             self.dt_timer.start()                 # exposure moved while Darktable was rendering
-        if "soft_gamut" in info and bool(info["soft_gamut"]) != self._soft_gamut():
+        if self._decoded_otherwise():
             self._gamut_reload()                  # changed while the file was being decoded
         wanted, self._film_wanted = self._film_wanted, None
         if wanted is not None:
@@ -2615,7 +2780,7 @@ class DevelopTab(QtWidgets.QWidget):
         if look.startswith("Original"):
             cur, base = C.merge_params(self.params), C.merge_params({})
             if self.action_steps or any(cur.get(k) != base.get(k) for k in cur
-                                       if k not in PER_PHOTO + ("gamut",)):
+                                       if k not in PER_PHOTO + ("gamut", "mono_raw")):
                 look = "edited"
         return "".join(ch if ch.isalnum() else "_" for ch in look.split(" (")[0]).strip("_")[:30] or "color"
 
@@ -2905,7 +3070,7 @@ class DevelopTab(QtWidgets.QWidget):
                 continue
             kind = sp.get("kind", "heal")
             pts = [(q[0], q[1])]
-            if kind != "dust" and "sx" in sp:
+            if kind not in ("dust", "fill") and "sx" in sp:
                 qs = R.place(sp["sx"], sp["sy"], ref, W, H_)
                 pts.append((qs[0], qs[1]))
             mp = self._from_base(pts)
@@ -3035,6 +3200,8 @@ class DevelopTab(QtWidgets.QWidget):
         spots = self.params.get("spots") or []
         if self.selected_spot is not None and self.selected_spot < len(spots):
             sp = spots[self.selected_spot]
+            if sp.get("kind") == "fill":
+                return
             self._spot_history.append(("edit", (self.selected_spot, copy.deepcopy(sp))))
             sp["r"] = round(max(1.0, float(sp.get("r", 10)) * f), 2)
             _, k = self._ref_scale()
@@ -3050,6 +3217,8 @@ class DevelopTab(QtWidgets.QWidget):
         if self.selected_spot is not None and self.selected_spot < len(spots) and self.base is not None:
             _, k = self._ref_scale()
             sp = spots[self.selected_spot]
+            if sp.get("kind") == "fill":
+                return
             self._spot_history.append(("edit", (self.selected_spot, copy.deepcopy(sp))))
             sp["r"] = round(float(v) / k, 2)
             self._spots_changed()
@@ -3061,7 +3230,7 @@ class DevelopTab(QtWidgets.QWidget):
             return
         sp = spots[self.selected_spot]
         kind = SPOT_KINDS.get(self.kind_box.currentText(), "heal")
-        if kind == sp.get("kind"):
+        if kind == sp.get("kind") or sp.get("kind") == "fill":
             return
         self._spot_history.append(("edit", (self.selected_spot, copy.deepcopy(sp))))
         sp["kind"] = kind
@@ -3085,7 +3254,7 @@ class DevelopTab(QtWidgets.QWidget):
         kinds = {}
         for sp in spots:
             kinds[sp.get("kind", "heal")] = kinds.get(sp.get("kind", "heal"), 0) + 1
-        inv = {v: k.lower() for k, v in SPOT_KINDS.items()}
+        inv = dict({v: k.lower() for k, v in SPOT_KINDS.items()}, fill="filled")
         self.spots_lbl.setText(f"{len(spots)} spot{'s' if len(spots) != 1 else ''} removed (" +
                                ", ".join(f"{n} {inv.get(k, k)}" for k, n in kinds.items()) + ").")
 
@@ -3100,6 +3269,7 @@ class DevelopTab(QtWidgets.QWidget):
             if self.crop_mode:
                 self._leave_crop_mode()
             self._brush_btn_off()
+            self.toggle_fill_tool(False)
             self.canvas.set_tool(self.spot_tool)
             self.canvas.setFocus()
             self.status.emit("Click each spot to remove it. Shift+drag pans, [ ] size, right-click removes, "
@@ -3107,6 +3277,77 @@ class DevelopTab(QtWidgets.QWidget):
         elif self.canvas.tool is self.spot_tool:
             self.canvas.set_tool(None)
             self.selected_spot = None
+        else:
+            self.toggle_fill_tool(False)
+
+    # ---- fill an area
+    def toggle_fill_tool(self, on=None):
+        on = self.fill_btn.isChecked() if on is None else bool(on)
+        if on and (self.base is None or self.is_video()):
+            on = False
+        if on:
+            if self.crop_mode:
+                self._leave_crop_mode()
+            self._brush_btn_off()
+            self.toggle_spot_tool(False)
+            self.canvas.set_tool(self.fill_tool)
+            self.canvas.setFocus()
+            self.status.emit("Paint over what should go, then let go. [ ] size, right-click a circle takes it back, "
+                             "Shift+drag pans, Esc ends.")
+        elif self.canvas.tool is self.fill_tool:
+            self.canvas.set_tool(None)
+        self.fill_btn.blockSignals(True)
+        self.fill_btn.setChecked(on)
+        self.fill_btn.blockSignals(False)
+
+    def fill_view(self):
+        """[(number among the spots, x, y, r)] of the filled areas, on the preview."""
+        kinds = [sp.get("kind") for sp in self.params.get("spots") or []]
+        return [(i, x, y, r) for i, (x, y, r, *_rest) in enumerate(self.spot_view()) if kinds[i] == "fill"]
+
+    def add_fill(self, view_pts):
+        """Fill what this stroke covers; a stroke touching a filled area adds to it."""
+        if self.base is None or not view_pts:
+            return
+        _, k = self._ref_scale()
+        W, H_ = self._base_wh()
+        r = float(self.fill_size_row.value()) / 100.0 * W / max(k, 1e-9)
+        pts = []
+        for i, q in enumerate(view_pts):
+            q = self._store_pt(*q)
+            if not pts or i == len(view_pts) - 1 or math.hypot(q[0] - pts[-1][0], q[1] - pts[-1][1]) >= r * 0.2:
+                pts.append(q)
+        if all(abs(x) > W / 2 / k + r or abs(y) > H_ / 2 / k + r for x, y in pts):
+            self.fill_tool.busy = None
+            return                                       # beside the photo
+        spots = self.params.setdefault("spots", [])
+        at = next((i for i in range(len(spots) - 1, -1, -1) if spots[i].get("kind") == "fill" and any(
+            math.hypot(spots[i]["x"] + a - x, spots[i]["y"] + b - y) < r + float(st["r"])
+            for st in spots[i]["strokes"] for a, b in st["pts"] for x, y in pts)), None)
+        if at is None:
+            x, y = pts[len(pts) // 2]
+            spots.append({"kind": "fill", "x": x, "y": y, "r": round(r, 2), "strokes": []})
+            at = len(spots) - 1
+            self._spot_history.append(("add", None))
+        else:
+            self._spot_history.append(("edit", (at, copy.deepcopy(spots[at]))))
+        sp = spots[at]
+        sp["strokes"].append({"pts": [[round(x - sp["x"], 1), round(y - sp["y"], 1)] for x, y in pts], "r": round(r, 2)})
+        self.selected_spot = None
+        core.alog(f"Develop: fill, {len(sp['strokes'])} strokes, r {r:.0f}")
+        self.status.emit("Filling the area...")
+        self._spots_changed()
+
+    def fill_again(self, *_):
+        spots = self.params.get("spots") or []
+        at = next((i for i in range(len(spots) - 1, -1, -1) if spots[i].get("kind") == "fill"), None)
+        if at is None:
+            self.status.emit("Paint over something first.")
+            return
+        self._spot_history.append(("edit", (at, copy.deepcopy(spots[at]))))
+        spots[at]["try"] = int(spots[at].get("try", 0)) + 1
+        self.status.emit("Filling the area another way...")
+        self._spots_changed()
 
     # ================================================================ dust
     def _auto_dust_toggled(self, on):
@@ -3696,12 +3937,13 @@ class DevelopTab(QtWidgets.QWidget):
         a["shapes"].append(sh)
         return sh
 
-    def brush_radius_view(self):
+    def brush_radius_view(self, row=None):
         """Brush radius in preview (image) pixels."""
+        row = row or self.brush_size_row
         if self.base is None:
             return 10.0
         W, H_ = self._base_wh()
-        r_base = float(self.brush_size_row.value()) / 100.0 * W
+        r_base = float(row.value()) / 100.0 * W
         (x0, y0), (x1, y1) = self._from_base([(W / 2, H_ / 2), (W / 2 + r_base, H_ / 2)])
         return max(1.0, math.hypot(x1 - x0, y1 - y0))
 
@@ -3988,6 +4230,9 @@ class DevelopTab(QtWidgets.QWidget):
         if token != self.prep_token or base is not self.base:
             return
         self.extras, self.nlf = extras or {}, nlf
+        if self.fill_tool.busy:
+            self.fill_tool.busy = None
+            self.status.emit("Filled. Not right? Try another filling, or paint over what is left.")
         self.base_lc = base_lc if base_lc is not None else base
         self._lc_key = lc_key
         self._update_lens_label()
@@ -4038,7 +4283,7 @@ class DevelopTab(QtWidgets.QWidget):
 
     # ================================================================ rendering
     def _ctx(self, steps):
-        key = json.dumps(steps, sort_keys=True, default=str)
+        key = json.dumps(C.measured_part(steps), sort_keys=True, default=str)
         with self.ctx_lock:
             if self.ctx_cache[0] == key:
                 return dict(self.ctx_cache[1])
