@@ -1478,7 +1478,7 @@ def _():
         raise _Skip("PySide6 not installed here")
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     from unveil.app import MainWindow
-    from unveil import develop_tab as DTB
+    from unveil import develop_common as DC
 
     def wait(cond, secs=30):
         t = time.time()
@@ -1504,7 +1504,7 @@ def _():
         assert dv.params["nr_lum"] == 40 and dv.params["clarity"] == 25 and dv.params["lens_on"]
         # 2. a saved look brings its own (and leaves camera / lens settings alone)
         dv.params.update(tone_curve="sigmoid", clarity=60, nr_lum=10)
-        look = {k: v for k, v in dv.params.items() if k not in DTB.RETOUCH + DTB.CAMERA}
+        look = {k: v for k, v in dv.params.items() if k not in DC.RETOUCH + DC.CAMERA}
         lp = dv._user_dir() / "TestLook.json"
         C.save_look(lp, "TestLook", look, [], about="test")
         dv._fill_presets()
@@ -6331,8 +6331,9 @@ def _():
     dv, said = w.develop, []
     dv.status.connect(said.append)
 
-    def load(f):
+    def load(f, meanwhile=lambda: None):
         dv.load(str(f))
+        meanwhile()
         t = time.time()
         while dv.loading and time.time() - t < 20:
             app.processEvents()
@@ -6355,6 +6356,13 @@ def _():
             dv.request(True)
             dv.flush_settings()
             assert DS.get(good)["params"]["contrast"] == 25, bad
+        # a slider moved while a photo is opening: the picture follows once it's open
+        load(good, lambda: dv.params.update(hot_bright=80.0))
+        t = time.time()
+        while abs(int(dv.src.mean()) - int(dv.base.mean())) < 3 and time.time() - t < 10:
+            app.processEvents()
+            time.sleep(0.01)
+        assert dv.params["hot_bright"] == 80 and abs(int(dv.src.mean()) - int(dv.base.mean())) >= 3, "not shown"
         # the edit saved for a photo is damaged: the photo opens all the same
         DS.put(good, {"params": {"mixer": None, "local": [None]}, "steps": 5})
         load(good)

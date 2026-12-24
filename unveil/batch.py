@@ -19,7 +19,7 @@ SAVE_FORMATS = {"TIFF (16-bit)": ".tif", "JPEG": ".jpg", "PNG (16-bit)": ".png"}
 RAW_ENGINES = {"Unveil (fast)": "unveil", "Darktable": "darktable"}
 SIZES = {"Full size": 0, "Long edge 6000 px": 6000, "Long edge 4000 px": 4000, "Long edge 3000 px": 3000,
          "Long edge 2048 px (web)": 2048, "Long edge 1600 px": 1600, "Long edge 1080 px (social)": 1080}
-DT_BASE_EV = 1.0                  # same as Develop: Darktable's plain render is ~1 stop darker
+DT_BASE_EV = 1.0                  # Darktable's plain render is ~1 stop darker than Unveil's (measured on D90 NEFs)
 PER_PHOTO = ("wb", "wb_axes", "temp", "tint", "exposure",      # belong to one photo, not to a look
              "spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local",
              "skin", "skin_amount", "skin_size")
