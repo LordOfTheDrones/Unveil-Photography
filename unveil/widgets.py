@@ -332,6 +332,104 @@ def even(cols, *widgets, spacing=6):
     return w
 
 
+class WrapBar(QtWidgets.QWidget):
+    """A row of controls that breaks into more rows when there is no room for it, so it
+    never keeps its neighbours from being made wider. The stretch item takes the space
+    left over in its row (STRETCH_MIN at least); so does an empty space (addStretch)."""
+
+    STRETCH_MIN = 140
+
+    def __init__(self, margins=(16, 4, 16, 10), spacing=6):
+        super().__init__()
+        self._m, self._gap, self._items, self._stretch = margins, spacing, [], None
+        sp = QtWidgets.QSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
+        sp.setHeightForWidth(True)
+        self.setSizePolicy(sp)
+
+    def addWidget(self, w, stretch=0):
+        w.setParent(self)
+        self._items.append(w)
+        if stretch:
+            self._stretch = w
+        self.updateGeometry()
+
+    def addStretch(self):
+        self.addWidget(QtWidgets.QWidget(), 1)
+        self.STRETCH_MIN = 0
+
+    def _size(self, w):
+        s = w.sizeHint().expandedTo(w.minimumSize())
+        return QtCore.QSize(self.STRETCH_MIN, s.height()) if w is self._stretch else s
+
+    def _rows(self, width):
+        room = width - self._m[0] - self._m[2]
+        rows, used = [[]], 0
+        for w in self._items:
+            if w.isHidden():
+                continue
+            need = self._size(w).width()
+            if rows[-1] and used + self._gap + need > room:
+                rows.append([])
+                used = 0
+            used += need + (self._gap if rows[-1] else 0)
+            rows[-1].append((w, need))
+        return [r for r in rows if r], room
+
+    def heightForWidth(self, width):
+        rows, _room = self._rows(width)
+        return self._m[1] + self._m[3] + sum(max(self._size(w).height() for w, _n in r) for r in rows) \
+            + self._gap * max(0, len(rows) - 1)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def minimumSizeHint(self):
+        wide = max([self._size(w).width() for w in self._items if not w.isHidden()] or [0])
+        return QtCore.QSize(wide + self._m[0] + self._m[2], self.heightForWidth(max(self.width(), 1)))
+
+    def sizeHint(self):
+        ws = [self._size(w).width() for w in self._items if not w.isHidden()]
+        return QtCore.QSize(sum(ws) + self._gap * max(0, len(ws) - 1) + self._m[0] + self._m[2],
+                            self.heightForWidth(max(self.width(), 1)))
+
+    def _place(self):
+        rows, room = self._rows(self.width())
+        y = self._m[1]
+        for r in rows:
+            h = max(self._size(w).height() for w, _n in r)
+            spare = max(0, room - sum(n for _w, n in r) - self._gap * (len(r) - 1))
+            x = self._m[0]
+            for w, n in r:
+                n = min(n + (spare if w is self._stretch else 0), room)
+                wh = min(h, self._size(w).height())
+                w.setGeometry(x, y + (h - wh) // 2, n, wh)
+                x += n + self._gap
+            y += h + self._gap
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place()
+        if e.size().width() != e.oldSize().width():
+            self.updateGeometry()
+
+    def event(self, e):
+        if e.type() == QtCore.QEvent.LayoutRequest:          # a control changed size, came or went
+            self._place()
+            self.updateGeometry()
+        return super().event(e)
+
+
+def wrap(*widgets):
+    """Like hbox, but it breaks into more rows when there is no room (None: empty space)."""
+    b = WrapBar((0, 0, 0, 0))
+    for w in widgets:
+        if w is None:
+            b.addStretch()
+        else:
+            b.addWidget(w)
+    return b
+
+
 class ElideLabel(QtWidgets.QLabel):
     """One line of text that is cut with ... instead of pushing its neighbours away; the
     whole text is the tooltip."""
@@ -558,22 +656,10 @@ class FillSlider(QtWidgets.QSlider):
         e.accept()
 
     def mouseMoveEvent(self, e):
-        if self._divider_grab is not None:
-            r = self._shown()
-            self.set_divider((e.position().x() - self._divider_grab - r.left()) / max(1.0, r.width()))
-            return
-        if self.before is not None and not self._drag and not self.picking and not getattr(self, "_tool_drag", False):
-            on = self._on_divider(e.position().x(), e.position().y())
-            self.setCursor(Qt.SplitHCursor if on else Qt.CrossCursor if self.tool is not None else Qt.ArrowCursor)
         if self.isSliderDown():
             self.setSliderPosition(self._value_at(e.position().x() - self._grab))
 
     def mouseReleaseEvent(self, e):
-        if self._divider_grab is not None:
-            self._divider_grab = None
-            self.setCursor(Qt.CrossCursor if self.tool is not None or self.picking else Qt.ArrowCursor)
-            self.update()
-            return
         if e.button() == Qt.LeftButton and self.isSliderDown():
             self.setSliderDown(False)
 
@@ -1009,6 +1095,13 @@ class PhotoCanvas(QtWidgets.QWidget):
             self.setCursor(Qt.ClosedHandCursor)
 
     def mouseMoveEvent(self, e):
+        if self._divider_grab is not None:
+            r = self._shown()
+            self.set_divider((e.position().x() - self._divider_grab - r.left()) / max(1.0, r.width()))
+            return
+        if self.before is not None and not self._drag and not self.picking and not getattr(self, "_tool_drag", False):
+            on = self._on_divider(e.position().x(), e.position().y())
+            self.setCursor(Qt.SplitHCursor if on else Qt.CrossCursor if self.tool is not None else Qt.ArrowCursor)
         if getattr(self, "_tool_drag", False) and self.tool is not None:
             pos = e.position()
             if hasattr(self.tool, "move"):
@@ -1029,6 +1122,11 @@ class PhotoCanvas(QtWidgets.QWidget):
             self.viewChanged.emit(True)
 
     def mouseReleaseEvent(self, e):
+        if self._divider_grab is not None:
+            self._divider_grab = None
+            self.setCursor(Qt.CrossCursor if self.tool is not None or self.picking else Qt.ArrowCursor)
+            self.update()
+            return
         if getattr(self, "_tool_drag", False):
             self._tool_drag = False
             if self.tool is not None and hasattr(self.tool, "release"):

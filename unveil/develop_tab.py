@@ -31,7 +31,8 @@ from . import lenses as LN
 from .core import C, F, H, R
 from . import batch as BT
 from .develop_panels import Filmstrip, LookBrowser, ToolStrip
-from .widgets import (Section, SliderRow, FillSlider, Bridge, ElideLabel, PhotoCanvas, accent, button, choose_wb, even, flat,
+from .widgets import (Section, SliderRow, FillSlider, Bridge, ElideLabel, PhotoCanvas, WrapBar, accent, button, choose_wb,
+                      even, flat,
                       hbox, hint, np_to_qimage, scroll_panel, title, tool_button, COLORS)
 
 Qt = QtCore.Qt
@@ -41,6 +42,7 @@ SWAPS = [("Red <> Blue", C.SWAP_RB), ("Red <> Green", [[0, 100, 0], [100, 0, 0],
          ("R>G>B>R", [[0, 100, 0], [0, 0, 100], [100, 0, 0]]),
          ("R>B>G>R", [[0, 0, 100], [100, 0, 0], [0, 100, 0]]),
          ("No swap", [[100, 0, 0], [0, 100, 0], [0, 0, 100]])]
+PANEL_MIN = 300                  # the settings on the right are at least this wide
 SAVE_FORMATS = {"TIFF (16-bit)": ".tif", "JPEG": ".jpg", "PNG (16-bit)": ".png",
                 "Layers for GIMP / Krita (.ora)": ".ora"}
 RETOUCH = ("spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local")   # this photo's own
@@ -281,9 +283,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.canvas.picked.connect(self._picked)
         ll.addWidget(self.canvas, 1)
         # --- videos: which frame is shown (the look is applied to every frame when saving)
-        self.vid_row = QtWidgets.QWidget()
-        vl = QtWidgets.QHBoxLayout(self.vid_row)
-        vl.setContentsMargins(16, 4, 16, 4)
+        self.vid_row = vl = WrapBar((16, 4, 16, 4))
         vl.addWidget(QtWidgets.QLabel("Frame"))
         self.vid_slider = FillSlider()
         self.vid_slider.setAccessibleName("Frame")
@@ -305,11 +305,8 @@ class DevelopTab(QtWidgets.QWidget):
         self.vid_row.setVisible(False)
         ll.addWidget(self.vid_row)
 
-        bar = QtWidgets.QHBoxLayout()
-        bar.setContentsMargins(16, 4, 16, 10)
-        bar.setSpacing(6)
+        bar = WrapBar((16, 4, 16, 10))
         bar.addWidget(button("Open...", self.open_dialog, "Open a photo or video"))
-        bar.addSpacing(6)
         self.info_lbl = ElideLabel()
         bar.addWidget(self.info_lbl, 1)
 
@@ -325,7 +322,6 @@ class DevelopTab(QtWidgets.QWidget):
                                 "Double-click it to centre it; Shift+Left / Right moves it.")
         self.clip_chk = toggle("Clipping", "Show where the photo's channels are clipped before colouring (J): clipped "
                                "channels in their own colour, all three white, pure black dark blue")
-        bar.addSpacing(6)
         bar.addWidget(button("Fit", lambda: self.canvas.fit(), "The whole photo (F, or double-click the photo)"))
         bar.addWidget(button("100%", lambda: self.canvas.set_zoom(1.0),
                              "Every pixel (1, or double-click the photo). Ctrl+wheel zooms, drag to pan."))
@@ -333,7 +329,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.zoom_lbl.setMinimumWidth(44)
         self.zoom_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         bar.addWidget(self.zoom_lbl)
-        ll.addLayout(bar)
+        ll.addWidget(bar)
         self.film = Filmstrip()
         self.film.picked.connect(self._open_from_film)
         ll.addWidget(self.film)
@@ -354,7 +350,7 @@ class DevelopTab(QtWidgets.QWidget):
         side = QtWidgets.QWidget()
         side.setObjectName("panel")
         side.setAttribute(Qt.WA_StyledBackground, True)
-        side.setMinimumWidth(340)
+        side.setMinimumWidth(PANEL_MIN)
         sl = QtWidgets.QVBoxLayout(side)
         sl.setContentsMargins(0, 0, 0, 0)
         sl.setSpacing(0)
@@ -375,7 +371,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.stack = QtWidgets.QStackedWidget()
         self.pages, self.page_areas = {}, {}
         for key, *_ in TOOLS:
-            area, self.pages[key] = scroll_panel(340)
+            area, self.pages[key] = scroll_panel(PANEL_MIN)
             self.page_areas[key] = area
             self.stack.addWidget(area)
         self.panel = self.pages["adjust"]
@@ -408,6 +404,11 @@ class DevelopTab(QtWidgets.QWidget):
         self._build_controls()
         for lay_ in self.pages.values():
             lay_.addStretch(1)
+        # as narrow as it goes without cutting anything off (letters are wider on some computers)
+        need = max(a.widget().minimumSizeHint().width() + a.verticalScrollBar().sizeHint().width()
+                   for a in self.page_areas.values())
+        for w in (side, *self.page_areas.values()):
+            w.setMinimumWidth(max(PANEL_MIN, need))
         t = st.get("develop_tool", "look")
         self.show_tool(t if t in TITLES else "look", start=False)
         self._undo_buttons()

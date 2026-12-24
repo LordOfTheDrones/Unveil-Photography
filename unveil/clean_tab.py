@@ -13,7 +13,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
 from .core import H, L
-from .widgets import Section, accent, button, choose_wb, even, hbox, hint, scroll_panel
+from .widgets import Section, accent, button, choose_wb, even, hbox, hint, scroll_panel, wrap
 
 Qt = QtCore.Qt
 
@@ -157,7 +157,7 @@ class CleanTab(QtWidgets.QWidget):
         self.watch_btn = button("Watch folder", self.watch, "Clean new photos as they arrive in the input folder")
         self.stop_btn = button("Stop", self.stop)
         self.stop_btn.setEnabled(False)
-        rl.addWidget(hbox(self.clean_btn, self.est_btn, self.watch_btn, None, self.stop_btn))
+        rl.addWidget(wrap(self.clean_btn, self.est_btn, self.watch_btn, None, self.stop_btn))
         self.progress = QtWidgets.QProgressBar()
         self.progress.setTextVisible(True)
         rl.addWidget(self.progress)
@@ -182,7 +182,7 @@ class CleanTab(QtWidgets.QWidget):
         self.rm_q_btn = button("Remove last set", self.remove_last)
         self.run_q_btn = accent(button("Run queue", self.run_queue))
         self.est_q_btn = button("Estimate queue", self.estimate_queue)
-        ql.addWidget(hbox(self.add_q_btn, self.rm_q_btn, None, self.est_q_btn, self.run_q_btn))
+        ql.addWidget(wrap(self.add_q_btn, self.rm_q_btn, None, self.est_q_btn, self.run_q_btn))
         tabs.addTab(q, "Queue")
         self.tabs = tabs
         rl.addWidget(tabs, 1)
