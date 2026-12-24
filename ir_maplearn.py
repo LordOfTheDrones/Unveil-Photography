@@ -31,6 +31,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ir_files import read_json
+
 GAP_S = 6 * 3600
 HI_ISO = 1600
 MAX_HITS = 30000                         # per photo (the strongest), keeps the store small
@@ -128,13 +130,9 @@ class Store:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.index_path = self.dir / "index.json"
         self.frames, self.skipped = [], {}
-        if self.index_path.is_file():
-            try:
-                d = json.loads(self.index_path.read_text(encoding="utf-8"))
-                if d.get("version") == VERSION:
-                    self.frames, self.skipped = d.get("frames", []), d.get("skipped", {})
-            except Exception:
-                pass
+        d = read_json(self.index_path)
+        if d.get("version") == VERSION:
+            self.frames, self.skipped = d.get("frames", []), d.get("skipped", {})
         self._seen = {f["id"] for f in self.frames} | set(self.skipped)
         self._pending = []
 

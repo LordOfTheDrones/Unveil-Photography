@@ -7,7 +7,6 @@ and the more different the scenes, the better (scene detail averages away,
 dust stays put)."""
 from __future__ import annotations
 
-import json
 import struct
 import time
 from pathlib import Path
@@ -16,6 +15,7 @@ import numpy as np
 
 from . import core
 from .core import C, F, H
+from ir_files import read_json, write_json
 
 FILE = "dust_maps.json"
 MIN_PHOTOS = 3
@@ -26,18 +26,12 @@ def _path():
 
 
 def load():
-    try:
-        d = json.loads(_path().read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) and isinstance(d.get("maps"), list) else {"maps": []}
-    except Exception:
-        return {"maps": []}
+    d = read_json(_path(), log=core.alog)
+    return d if isinstance(d.get("maps"), list) else {"maps": []}
 
 
 def save(d):
-    p = _path()
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
-    tmp.replace(p)
+    write_json(_path(), d)
 
 
 def camera_model(path):

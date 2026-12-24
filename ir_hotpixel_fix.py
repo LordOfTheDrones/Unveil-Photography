@@ -80,7 +80,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from ir_files import write_picture
+from ir_files import plain_reason, write_picture
 
 RGB_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 VIDEO_EXTS = {".mp4", ".avi", ".mov", ".m4v", ".mkv", ".mts", ".m2ts", ".wmv", ".mpg", ".mpeg"}
@@ -2008,7 +2008,7 @@ def build_map(files, args):
             try:
                 frames = list(sample_video_frames(f, args.video_samples))
             except Exception as e:
-                print(f"  {f.name}: skipped ({e})")
+                print(f"  {f.name}: skipped ({plain_reason(e, f)})")
                 continue
             for idx, fr in frames:
                 m = detect_rgb(fr, args.sigma, args.min_abs, args.max_blob)
@@ -2023,7 +2023,7 @@ def build_map(files, args):
         try:
             kind, obj = open_frame(f)
         except Exception as e:                      # unreadable / unsupported file
-            print(f"  {f.name}: skipped ({e})")
+            print(f"  {f.name}: skipped ({plain_reason(e, f)})")
             continue
         rot = 0
         if kind == "raw":
@@ -2110,10 +2110,21 @@ def save_map(path, maps, meta):
                     fh.write(f"{x} {y} 0\n")
 
 
+class MapDamaged(ValueError):
+    """The hot-pixel map is there, but it can't be read."""
+
+
 def load_map(path):
-    d = np.load(path)
-    meta = json.loads(str(d["__meta__"])) if "__meta__" in d.files else {}
-    return {k: d[k] for k in d.files if k != "__meta__"}, meta
+    """({"raw_WxH": mask, ...}, notes about each) of a saved hot-pixel map."""
+    try:
+        with np.load(path, allow_pickle=False) as d:
+            meta = json.loads(str(d["__meta__"])) if "__meta__" in d.files else {}
+            return {k: d[k] for k in d.files if k != "__meta__"}, meta
+    except FileNotFoundError:
+        raise
+    except Exception as e:
+        raise MapDamaged(f"the hot-pixel map {Path(path).name} is damaged. Choose another in the Clean tab, or "
+                         "undo its last update in Settings") from e
 
 
 # ======================================================================= fix
@@ -2414,12 +2425,12 @@ def fix_one(f, maps, args, out_dir):
         try:
             return fix_video(f, maps, args, out_dir)
         except Exception as e:
-            print(f"  {label}: skipped ({e})")
+            print(f"  {label}: skipped ({plain_reason(e, f)})")
             return None
     try:
         kind, obj = open_frame(f)
     except Exception as e:
-        print(f"  {label}: skipped ({e})")
+        print(f"  {label}: skipped ({plain_reason(e, f)})")
         return None
 
     if kind == "raw":
@@ -2605,7 +2616,7 @@ def _worker_run(f):
             dst = fix_one(f, _W["maps"], _W["args"], _W["out_dir"])
             ok = bool(dst)
     except Exception as e:
-        buf.write(f"  {f.name}: failed ({e})\n")
+        buf.write(f"  {f.name}: failed ({plain_reason(e, f)})\n")
         ok = False
     dsts = [str(p) for p in (dst if isinstance(dst, list) else [dst] if dst else [])]
     return f, ok, buf.getvalue(), _t.time() - t0, dsts, _diag_take()
@@ -2772,7 +2783,7 @@ def watch(args, maps, stop=None):
                         history.fps.pop(str(p), None)          # fingerprint the finished file
                         history.record(p, dst)
                 except Exception as e:          # keep watching whatever happens
-                    print(f"  {p.name}: failed ({e}); will retry if the file changes")
+                    print(f"  {p.name}: failed ({plain_reason(e, p)}); will retry if the file changes")
             t_end = time.time() + args.interval
             while time.time() < t_end and not (stop is not None and stop.is_set()):
                 time.sleep(0.1)

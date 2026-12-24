@@ -22,6 +22,7 @@ import numpy as np
 
 from . import core
 from .core import C
+from ir_files import cant_open
 
 _DB = None
 _DB_KEY = None
@@ -215,7 +216,10 @@ def make_flat(name, paths, hotpixel_map=None, progress=None):
     for i, p in enumerate(paths):
         if progress:
             progress(i, len(paths), Path(p).name)
-        img, _ = C.load_photo(p, hotpixel_map)
+        try:
+            img, _ = C.load_photo(p, hotpixel_map)
+        except Exception as e:
+            raise cant_open(e, p) from e
         imgs.append(img)
         metas.append(meta_for(p))
     fmap = L.flat_from(imgs)

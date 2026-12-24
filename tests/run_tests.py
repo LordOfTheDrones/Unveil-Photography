@@ -6165,6 +6165,209 @@ def _():
         app.processEvents()
 
 
+def broken_files(folder):
+    """Files as a failed copy, a dying card or a wrong name leaves them."""
+    folder.mkdir()
+    ok, jpg = cv2.imencode(".jpg", scene(600, 400, 90))
+    ok2, png = cv2.imencode(".png", scene(600, 400, 91))
+    assert ok and ok2
+    noise = np.random.default_rng(5).integers(0, 256, 60000, np.uint8).tobytes()
+    for ext in (".jpg", ".png", ".tif", ".nef", ".cr3", ".dng", ".mp4"):
+        (folder / f"empty{ext}").write_bytes(b"")
+        (folder / f"noise{ext}").write_bytes(noise)
+    (folder / "half.png").write_bytes(png.tobytes()[:len(png) // 2])
+    (folder / "half.jpg").write_bytes(jpg.tobytes()[:len(jpg) // 2])
+    (folder / "photo.nef").write_bytes(jpg.tobytes())                      # a JPEG called .nef
+    (folder / "folder.jpg").mkdir()
+    return folder
+
+
+@check("broken files: empty, cut-off and mislabelled files are refused in plain words, one by one")
+def _():
+    import errno
+    from ir_files import jpeg_cut_off, plain_reason
+    from unveil import batch as BT, combine as CB
+    d = broken_files(TMP / "broken")
+    for f in sorted(d.iterdir()):
+        if f.suffix == ".mp4":
+            continue
+        try:
+            _img, info = C.load_photo(f)
+        except Exception as e:
+            why = plain_reason(e, f)
+            assert why in ("the file is empty", "it is a folder, not a photo",
+                           "the file is damaged, or isn't a kind Unveil can read"), (f.name, why)
+        else:
+            assert f.name == "half.jpg" and info["cut_off"], f.name      # the half that is there can be used
+    good = d / "good.jpg"
+    cv2.imwrite(str(good), scene(600, 400, 92))
+    assert "cut_off" not in C.load_photo(good)[1] and not jpeg_cut_off(good)
+    assert plain_reason(OSError(errno.ENOSPC, "x")) == "the disk is full"
+    assert plain_reason(ValueError("choose two photos")) == "choose two photos"
+    # one of several photos: the others are still done, and the message names the broken one
+    edit = {"params": C.default_params(), "steps": [], "look": "x"}
+    done, bad = BT.develop_many([(d / "noise.nef", edit, d / "1.tif"), (good, edit, d / "2.tif"),
+                                 (d / "empty.mp4", edit, d / "3.mp4")])
+    assert len(done) == 1 and (d / "2.tif").is_file() and [Path(b[0]).name for b in bad] == ["noise.nef", "empty.mp4"]
+    assert "empty" in bad[1][1], bad
+    try:
+        CB.stack_run([str(good), str(d / "noise.dng")])
+        raise AssertionError("stacked a broken file")
+    except ValueError as e:
+        assert "noise.dng" in str(e), e
+    left = [f.name for f in d.iterdir() if ".part" in f.name]
+    assert not left, left
+
+
+@check("broken files: a damaged settings, tag, queue or edit file is kept aside and never stops Unveil")
+def _():
+    from ir_files import read_json, write_json
+    from unveil import cleaner_logic as CL, core, library as LB
+    f = TMP / "small.json"
+    write_json(f, {"a": 1})
+    assert read_json(f) == {"a": 1} and read_json(TMP / "none.json") == {}
+    for junk in (b"", b"\0" * 200, b'{"a": ', b"[1]", b"null", b"\xff\xfe\x00"):
+        f.write_bytes(junk)
+        assert read_json(f) == {} and not f.exists() and (TMP / "small.json.bad").read_bytes() == junk, junk
+    # filter tags: tagging one more photo after the damage doesn't destroy what can be rescued
+    tags = TMP / "tags.json"
+    tags.write_text('{"tags": {"x|one": "r72", "x|two": "r7')
+    store = LB.TagStore(tags)
+    assert store.tags == {}
+    store.set(["/x/three.jpg"], "r72")
+    assert "x|one" in (TMP / "tags.json.bad").read_text() and LB.TagStore(tags).tags
+    for odd in ("[1]", '{"tags": null}', '{"tags": 5}', '{"tags": {"a": null}}'):
+        tags.write_text(odd)
+        assert LB.TagStore(tags).tags == {}, odd
+    s = CL._checked({"input": 5, "workers": "many", "noise": None, "output": "/out", "bright_stops": 1})
+    assert s["input"] == "" and s["workers"] == 0 and s["noise"] == "Normal", s
+    assert s["output"] == "/out" and s["bright_stops"] == 1
+    q, before = CL.queue_path(), None
+    if q.exists():
+        before = q.read_bytes()
+    try:
+        q.write_text('[{"id": "a", "settings": {"noise": null}}, {"id": "b", "settings": 3}, 7]')
+        jobs = CL.load_queue()
+        assert [j["id"] for j in jobs] == ["a"] and CL.job_summary(jobs[0])
+    finally:
+        q.unlink(missing_ok=True)
+        if before is not None:
+            q.write_bytes(before)
+    # start_afresh and put_back, for a window that couldn't be built
+    state, old = core.state_path(), dict(core.load_state())
+    try:
+        write_json(state, {"tab": "zz"})
+        moved = core.start_afresh()
+        assert state in [a for a, _b in moved] and not state.exists() and core.load_state() == {}
+        core.put_back(moved)
+        assert read_json(state) == {"tab": "zz"}
+    finally:
+        core._STATE["data"] = old
+        write_json(state, old)
+
+
+@check("broken files: ratings and keywords are saved although the photo's .xmp file is empty; a damaged one is named")
+def _():
+    from unveil import keywords as KW, library as LB
+    p = TMP / "xmp_broken.jpg"
+    cv2.imwrite(str(p), scene(60, 40, 93))
+    sc = LB.sidecar(p)
+    for junk in (b"", b"\0" * 50):
+        sc.write_bytes(junk)
+        LB.write_sidecar(p, rating=4)
+        assert LB.read_sidecar(p)[0] == 4, junk
+        sc.write_bytes(junk)
+        KW.edit(p, ["tree"])
+        assert KW.of_photo([p]) == ["tree"], junk
+    sc.write_bytes(b"<x:xmpmeta")                             # something is in it: left alone, and said
+    for new in ({"rating": 4}, {"labels": ["red"]}):
+        try:
+            LB.write_sidecar(p, **new)
+            raise AssertionError("nothing was saved, and nothing said so")
+        except ValueError as e:
+            assert "xmp_broken.jpg.xmp" in str(e) and sc.read_bytes() == b"<x:xmpmeta"
+
+
+@check("broken files: a damaged hot-pixel map is named, and a failed save leaves nothing behind")
+def _():
+    import ir_retouch
+    m = TMP / "broken_map.npz"
+    for junk in (b"", b"junk" * 50):
+        m.write_bytes(junk)
+        try:
+            H.load_map(m)
+            raise AssertionError("read a damaged map")
+        except H.MapDamaged as e:
+            assert "broken_map.npz" in str(e)
+    real = ir_retouch.os.replace
+
+    def full(*_a):
+        raise OSError(28, "No space left on device")
+    out = TMP / "full.ora"
+    ir_retouch.os.replace = full
+    try:
+        ir_retouch.save_ora(out, [("a", np.zeros((8, 8, 3), np.float32), True)])
+        raise AssertionError("saved")
+    except OSError:
+        pass
+    finally:
+        ir_retouch.os.replace = real
+    assert not list(TMP.glob("full.ora*"))
+
+
+@check("Develop: a photo that can't be opened says why, and never changes the last photo's edit (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import develop_store as DS
+    from unveil.app import MainWindow
+    d = broken_files(TMP / "broken_open")
+    good = d / "good.png"
+    cv2.imwrite(str(good), scene(600, 400, 94))
+    w = MainWindow()
+    dv, said = w.develop, []
+    dv.status.connect(said.append)
+
+    def load(f):
+        dv.load(str(f))
+        t = time.time()
+        while dv.loading and time.time() - t < 20:
+            app.processEvents()
+            time.sleep(0.01)
+        t = time.time()
+        while time.time() - t < 0.15:                                      # frames drawn late
+            app.processEvents()
+            time.sleep(0.01)
+    try:
+        for bad in ("empty.nef", "noise.jpg", "half.png", "noise.mp4"):
+            load(good)
+            assert dv.src is not None
+            dv.params["contrast"] = 25
+            dv.flush_settings()
+            load(d / bad)
+            assert dv.src is None and dv.canvas.message.startswith(f"Couldn't open {bad}: the file is"), \
+                (bad, dv.canvas.message)
+            assert said[-1] == dv.canvas.message and dv.canvas.img is None
+            dv.params["contrast"] = -60                                    # a slider moved with nothing open
+            dv.request(True)
+            dv.flush_settings()
+            assert DS.get(good)["params"]["contrast"] == 25, bad
+        # the edit saved for a photo is damaged: the photo opens all the same
+        DS.put(good, {"params": {"mixer": None, "local": [None]}, "steps": 5})
+        load(good)
+        assert dv.src is not None and dv.src_info["name"] == "good.png"
+        load(d / "gone.png")
+        assert "isn't there any more" in said[-1]
+    finally:
+        dv.flush_settings()
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

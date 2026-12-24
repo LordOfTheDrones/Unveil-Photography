@@ -15,6 +15,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
 from .core import F
+from ir_files import plain_reason
 from .widgets import (Bridge, COLORS, ElideLabel, FillSlider, PhotoCanvas, Section, ThumbCache, ThumbLoader, accent, bar,
                       bind_key, button, even, hbox, hint, np_to_qimage, photo_grid, scrolled, set_key_text, splitter)
 
@@ -622,7 +623,7 @@ class ReviewTab(QtWidgets.QWidget):
                         box.append((F.orient_box(f[:4], o)[:4], f"face {f[4]:.0f}", COLORS["warn"]))
                 self.bridge.message.emit("preview", (token, np_to_qimage(rgb), box))
             except Exception as e:
-                self.bridge.message.emit("status", f"Can't show {Path(r['src']).name}: {e}")
+                self.bridge.message.emit("status", f"Can't show {Path(r['src']).name}: {plain_reason(e, r['src'])}.")
         threading.Thread(target=work, daemon=True).start()
 
     def _draw_cached(self):

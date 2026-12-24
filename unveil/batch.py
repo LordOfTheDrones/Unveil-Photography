@@ -10,7 +10,7 @@ from pathlib import Path
 
 import cv2
 
-from ir_files import write_picture
+from ir_files import plain_reason, write_picture
 
 from . import core, darktable as DT, develop_store as DS, export_opts as EO, library as LB, video as V
 from .core import C, H
@@ -231,9 +231,9 @@ def develop_many(todo, hotpixel_map=None, dt=None, stop=None, progress=None, wor
         try:
             results[i] = (True, develop_one(src, settings, out, hotpixel_map, dt, stop, quality, long_edge, options))
         except Exception as e:                     # one bad photo doesn't stop the rest
-            err = str(e) or type(e).__name__
+            err = plain_reason(e, src)
             results[i] = (False, (src, err))
-            core.alog(f"Batch develop: {src} failed: {err}", "warning", exc=True)
+            core.alog(f"Batch develop: {src} failed: {err} [{e}]", "warning", exc=True)
         with lock:
             count[0] += 1
             k = count[0]

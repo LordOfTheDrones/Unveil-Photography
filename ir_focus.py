@@ -38,6 +38,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from ir_files import read_json
+
 VERSION = 4
 WORK_SIZE = 1000          # long side of the analysed copy, px
 GRID = (8, 6)             # tiles across, down (landscape; swapped for portrait)
@@ -1335,10 +1337,7 @@ class FocusStore:
 
     def __init__(self, path):
         self.path = Path(path)
-        try:
-            self.data = json.loads(self.path.read_text(encoding="utf-8"))
-        except Exception:
-            self.data = {}
+        self.data = {k: v for k, v in read_json(self.path).items() if isinstance(v, dict)}
 
     def save(self):
         tmp = self.path.with_suffix(".tmp")

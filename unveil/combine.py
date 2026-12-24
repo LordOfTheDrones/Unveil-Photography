@@ -19,6 +19,7 @@ import numpy as np
 
 from . import library as LB
 from .core import C
+from ir_files import cant_open
 
 MODES = {
     "UV + visible colour blend": ("uv", "vis"),
@@ -36,7 +37,10 @@ def soft_gamut(paths):
 
 
 def load(path, hotpixel_map=None, raw_wb="as-shot", denoise=True, soft=False):
-    img, info = C.load_photo(path, hotpixel_map, raw_wb=raw_wb, denoise=denoise, soft_gamut=soft)
+    try:
+        img, info = C.load_photo(path, hotpixel_map, raw_wb=raw_wb, denoise=denoise, soft_gamut=soft)
+    except Exception as e:
+        raise cant_open(e, path) from e
     return np.ascontiguousarray(C.to_float(img), np.float32), info
 
 

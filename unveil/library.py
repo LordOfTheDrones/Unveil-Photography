@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import html
-import json
 import os
 import re
 import shutil
@@ -23,6 +22,7 @@ import numpy as np
 
 from . import core
 from .core import F, H
+from ir_files import read_json, write_json
 
 # filter tag -> (label, RAW white balance choice in Clean/Develop, look family)
 FILTERS = {
@@ -167,11 +167,8 @@ class TagStore:
     def __init__(self, path=None):
         self.path = Path(path or core.data_dir() / "library.json")
         self.lock = threading.Lock()
-        try:
-            d = json.loads(self.path.read_text(encoding="utf-8"))
-        except Exception:
-            d = {}
-        self.tags = dict(d.get("tags", {}))
+        tags = read_json(self.path, log=core.alog).get("tags")
+        self.tags = {k: v for k, v in tags.items() if isinstance(v, str)} if isinstance(tags, dict) else {}
 
     def get(self, path):
         return self.tags.get(_key(path), "")
@@ -186,9 +183,7 @@ class TagStore:
             self._save()
 
     def _save(self):
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"tags": self.tags}, indent=0), encoding="utf-8")
-        tmp.replace(self.path)
+        write_json(self.path, {"tags": self.tags}, indent=0)
 
 
 _TAGS = None
@@ -211,10 +206,7 @@ class FilterWB:
     def __init__(self, path=None):
         self.path = Path(path or core.data_dir() / "filter_wb.json")
         self.lock = threading.Lock()
-        try:
-            d = json.loads(self.path.read_text(encoding="utf-8")).get("saved", [])
-        except Exception:
-            d = []
+        d = read_json(self.path, log=core.alog).get("saved")
         self.saved = []
         for e in d if isinstance(d, list) else []:
             try:
@@ -231,10 +223,7 @@ class FilterWB:
         core.RAW_WB_CHOICES[e["name"]] = ",".join(f"{x:.5f}" for x in e["gains"])
 
     def _save(self, saved):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"saved": saved}, indent=1), encoding="utf-8")
-        tmp.replace(self.path)
+        write_json(self.path, {"saved": saved})
         self.saved = saved
 
     def current(self, camera, tag):
@@ -391,6 +380,14 @@ def new_sidecar(path, rating=0, labels=()):
 """
 
 
+def drop_empty_sidecar(path):
+    """A sidecar with nothing in it (a crash can leave one, also filled with zeros) makes way
+    for a new one. One with anything else in it is never thrown away."""
+    sc = sidecar(path)
+    if sc.exists() and not sidecar_text(path).strip("\0\ufeff \r\n\t"):
+        sc.unlink(missing_ok=True)
+
+
 def write_sidecar(path, rating=None, labels=None):
     """Set the rating and/or colour labels, keeping the rest of an existing sidecar."""
     with SIDECAR_LOCK:
@@ -399,6 +396,7 @@ def write_sidecar(path, rating=None, labels=None):
 
 def _write_sidecar(path, rating, labels):
     sc = sidecar(path)
+    drop_empty_sidecar(path)
     if sc.exists():
         t = sc.read_text(encoding="utf-8", errors="replace")
         if rating is not None:
@@ -422,6 +420,9 @@ def _write_sidecar(path, rating, labels):
                 t = head + "<rdf:Description" + tail
             if 'xmlns:darktable="' not in t:
                 t = t.replace("<rdf:Description ", '<rdf:Description xmlns:darktable="http://darktable.sf.net/" ', 1)
+        now = parse_sidecar(t)
+        if (rating is not None and now[0] != rating) or (labels is not None and set(now[1]) != set(labels)):
+            raise ValueError(f"{sc.name} is damaged or isn't an XMP file, so nothing can be saved in it")
     else:
         r0, l0 = (0, [])
         rating = r0 if rating is None else rating

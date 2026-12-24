@@ -17,8 +17,10 @@ Nothing here touches the original files.
 from __future__ import annotations
 
 import math
+import os
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -992,15 +994,18 @@ def save_ora(path, layers, merged=None):
     thumb = cv2.resize(np.clip(top[..., :3], 0, 1), (max(1, int(w * s)), max(1, int(h * s))),
                        interpolation=cv2.INTER_AREA)
     tmp = str(path) + ".part"
-    with zipfile.ZipFile(tmp, "w") as z:
-        z.writestr(zipfile.ZipInfo("mimetype"), "image/openraster", compress_type=zipfile.ZIP_STORED)
-        z.writestr("stack.xml", "\n".join(stack), compress_type=zipfile.ZIP_DEFLATED)
-        for fn, data in files:
-            z.writestr(fn, data, compress_type=zipfile.ZIP_STORED)       # PNG is already compressed
-        z.writestr("mergedimage.png", png(top[..., :3]), compress_type=zipfile.ZIP_STORED)
-        z.writestr("Thumbnails/thumbnail.png", png(thumb, 8), compress_type=zipfile.ZIP_STORED)
-    import os
-    os.replace(tmp, path)
+    try:
+        with zipfile.ZipFile(tmp, "w") as z:
+            z.writestr(zipfile.ZipInfo("mimetype"), "image/openraster", compress_type=zipfile.ZIP_STORED)
+            z.writestr("stack.xml", "\n".join(stack), compress_type=zipfile.ZIP_DEFLATED)
+            for fn, data in files:
+                z.writestr(fn, data, compress_type=zipfile.ZIP_STORED)       # PNG is already compressed
+            z.writestr("mergedimage.png", png(top[..., :3]), compress_type=zipfile.ZIP_STORED)
+            z.writestr("Thumbnails/thumbnail.png", png(thumb, 8), compress_type=zipfile.ZIP_STORED)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)           # a full disk: nothing half written stays behind
+        raise
     return path
 
 

@@ -65,7 +65,7 @@ def info(path):
     try:
         if not cap.isOpened():
             raise ValueError(f"can't open {Path(path).name} as a video")
-        n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        n = max(0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0))      # below 0 for a photo named .mp4
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 0) or 24.0
         w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         if w <= 0 or h <= 0:

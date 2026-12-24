@@ -198,7 +198,16 @@ def main(argv=None):
         from .app import MainWindow
         from .widgets import apply_dark_theme
         apply_dark_theme(app)
-        w = MainWindow(progress=splash.step)
+        try:
+            w = MainWindow(progress=splash.step)
+        except Exception as e:                # perhaps a damaged settings file: try once without them
+            core.alog(f"The window couldn't be built: {e}", "error", exc=True)
+            moved = core.start_afresh()
+            try:
+                w = MainWindow(progress=splash.step)
+            except Exception:
+                core.put_back(moved)          # it wasn't the settings
+                raise
         splash.step("window")
         w.show()
         splash.finish(w)

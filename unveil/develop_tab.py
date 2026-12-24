@@ -33,6 +33,7 @@ from . import develop_tools as DTL
 from . import dustmap as DM
 from . import lenses as LN
 from .core import C, F, H, R
+from ir_files import plain_reason
 from . import batch as BT
 from .develop_panels import Filmstrip, LookBrowser, PasteDialog, ToolStrip
 from .export_panel import ExportChoices
@@ -2762,6 +2763,9 @@ class DevelopTab(QtWidgets.QWidget):
 
     def load(self, path, keep_view=False, fresh=False):
         path = Path(path)
+        if not path.exists():
+            self.status.emit(f"{path.name} isn't there any more: {path.parent}")
+            return
         if not self.accepts(path):
             QtWidgets.QMessageBox.information(self, "Develop", f"{path.name} isn't a photo or video this tab can "
                                                                "open (TIFF, DNG, NEF and other RAW, JPEG, PNG, "
@@ -2794,10 +2798,8 @@ class DevelopTab(QtWidgets.QWidget):
             self.toast.hide()
             self.flush_settings()                     # the photo being left keeps its edit
             self._suspend_autosave = True
-            restored = DS.get(path)
-            if restored:
-                self._apply_snapshot(restored, path)
-            elif fresh:                               # e.g. back from GIMP: its look is already baked in
+            restored = self._apply_saved(path)
+            if fresh and not restored:                # e.g. back from GIMP: its look is already baked in
                 self._reset_look_params()
         if not keep_view:
             tag = LB.tags().get(path)
@@ -2849,21 +2851,26 @@ class DevelopTab(QtWidgets.QWidget):
                     self.bridge.message.emit("loaded", (token, img, info, an, time.time() - t0))
                     return
                 hr = C.RAW_HEADROOM if H.is_raw(path) else 1.0
-                if use_dt:
-                    img, info = dt.develop(path, mp, raw_wb, exposure=DT_BASE_EV + dt_ev - float(np.log2(hr)),
-                                           highlights=hl)
-                    info.update(path=str(path), name=path.name, kind="raw", dt_ev=dt_ev, headroom=hr,
-                                raw_wb=raw_wb if raw_wb != "as-shot" else None)
-                else:
-                    got = self._take_prefetch(self._pf_key(path, mp, raw_wb, hr, (soft, mono))) if H.is_raw(path) else None
-                    if got is not None:
-                        img, info = got
-                        how = "decoded ahead"
-                    else:
-                        img, info = C.load_photo(path, mp, raw_wb=raw_wb, headroom=hr, soft_gamut=soft,
-                                                 mono=mono)
-                        how = "decoded"
-                    core.alog(f"Develop: {path.name} {how} in {time.time() - t0:.1f}s")
+
+                def decode(mp):
+                    if use_dt:
+                        img, info = dt.develop(path, mp, raw_wb, exposure=DT_BASE_EV + dt_ev - float(np.log2(hr)),
+                                               highlights=hl)
+                        info.update(path=str(path), name=path.name, kind="raw", dt_ev=dt_ev, headroom=hr,
+                                    raw_wb=raw_wb if raw_wb != "as-shot" else None)
+                        return img, info
+                    if H.is_raw(path):
+                        ahead = self._take_prefetch(self._pf_key(path, mp, raw_wb, hr, (soft, mono)))
+                        if ahead is not None:
+                            return ahead
+                    return C.load_photo(path, mp, raw_wb=raw_wb, headroom=hr, soft_gamut=soft, mono=mono)
+
+                try:
+                    img, info = decode(mp)
+                except H.MapDamaged as e:                # the photo itself is fine: open it without the map
+                    img, info = decode(None)
+                    info["map_problem"] = str(e)
+                core.alog(f"Develop: {path.name} decoded in {time.time() - t0:.1f}s")
                 info["mono_wanted"] = mono
                 meta = LN.meta_for(path)
                 try:
@@ -2882,8 +2889,64 @@ class DevelopTab(QtWidgets.QWidget):
                 self.bridge.message.emit("loaded", (token, work, info, analysis_of(work), time.time() - t0))
             except Exception as e:
                 core.alog(f"Develop: could not load {path}: {e}", "warning", exc=True)
-                self.bridge.message.emit("load_error", (path, e))
+                self.bridge.message.emit("load_error", (token, path, e))
         threading.Thread(target=work, daemon=True).start()
+
+    def _apply_saved(self, path):
+        """Put the photo's remembered edit into the controls, and return it (None: it has none).
+        One that can't be used is set aside: a damaged file mustn't keep a photo from opening."""
+        saved = DS.get(path)
+        if not saved:
+            return None
+        before = self._snapshot()
+        try:
+            self._apply_snapshot(saved, path)
+            return saved
+        except Exception as e:
+            core.alog(f"Develop: the settings saved for {path} can't be used: {e}", "warning", exc=True)
+            DS.set_aside(path)
+            self._apply_snapshot(before)
+            return None
+
+    def _load_failed(self, token, path, err):
+        """A photo couldn't be opened: say why, and leave nothing half open."""
+        if token != self.load_token:
+            return
+        self.loading = False
+        self._toast_next = None
+        self.toast.hide()
+        why = f"Couldn't open {Path(path).name}: {plain_reason(err, path)}"
+        if self._keep_view and self.src is not None:       # read again with other settings: it stays as it was
+            self._suspend_autosave = False
+        else:
+            self._close_photo()
+            self.canvas.set_message(why)
+        wanted, self._film_wanted = self._film_wanted, None
+        if wanted is not None:
+            QtCore.QTimer.singleShot(0, lambda: self.load(wanted[0], fresh=wanted[1]))
+        self.status.emit(why)
+
+    def _close_photo(self):
+        """No photo open, as when Unveil starts. The look of the last one stays for the next."""
+        if self._baseline is not None and self._settings_path:
+            self._apply_snapshot(self._baseline, self._cur_path())    # not what the photo that failed had
+        self.provisional = False
+        self.src = self.base = self.base_lc = self.geom = self.analysis = None
+        self.src_info, self.meta, self.extras, self.dust_spots = {}, {}, {}, []
+        self._settings_path = self._baseline = self._committed = None
+        self._undo, self._redo, self._versions = [], [], []
+        self._history_unsaved = False
+        self._suspend_autosave = True                      # until the next photo is open
+        self.prep_token += 1
+        self.src_ver += 1
+        self.levels = {}
+        with self.ctx_lock:
+            self.ctx_cache = (None, None)
+        self.remember_lbl.setText("")
+        self._set_info("")
+        self._undo_buttons()
+        for b in (self.save_btn, self.pick_btn):
+            b.setEnabled(True)
 
     def _quick_preview(self, path, token):
         """The JPEG the camera stored inside the RAW file, shown (and coloured)
@@ -2984,6 +3047,8 @@ class DevelopTab(QtWidgets.QWidget):
             rep += f", cropped from {bw} x {bh}"
         if info.get("rotated_from"):
             rep += ", turned upright"
+        if info.get("cut_off"):
+            rep += " - THE FILE IS CUT OFF: part of the photo is missing"
         if info.get("darktable"):
             rep += ", hot pixels fixed, developed by Darktable"
         if info.get("kind") == "video":
@@ -3009,7 +3074,8 @@ class DevelopTab(QtWidgets.QWidget):
         wbtxt = f" with RAW white balance '{self.rawwb_box.currentText()}'" if info.get("raw_wb") else ""
         if info.get("original"):
             wbtxt = f" (the hot-pixel-cleaned copy of {Path(info['original']).name})"
-        self.status.emit(f"Loaded {info['name']}{wbtxt} in {secs:.1f} s.")
+        self.status.emit(f"Hot pixels weren't removed: {info['map_problem']}." if info.get("map_problem") else
+                         f"Loaded {info['name']}{wbtxt} in {secs:.1f} s.")
         core.alog(f"Develop: loaded {info['name']} {w}x{h} {bits}-bit in {secs:.1f}s")
         core.save_state({"develop_last": str(info.get("path", ""))})
         keep = getattr(self, "_keep_view", False) or \
@@ -3294,7 +3360,7 @@ class DevelopTab(QtWidgets.QWidget):
                 self.bridge.message.emit("video_saved", (f, note, time.time() - t0))
             except Exception as e:
                 core.alog(f"Develop: video save failed: {e}", "error", exc=True)
-                self.bridge.message.emit("video_saved", (f, f"failed: {e}", time.time() - t0))
+                self.bridge.message.emit("video_saved", (f, f"failed: {plain_reason(e, src)}", time.time() - t0))
         threading.Thread(target=work, daemon=True, name="video-export").start()
 
     def _video_saved(self, f, note, secs):
@@ -3329,7 +3395,11 @@ class DevelopTab(QtWidgets.QWidget):
         stem = src.stem[:-6] if src.stem.endswith("_clean") else src.stem
         out = core.load_settings().get("output")
         out_dir = Path(out) / "GIMP" if out else src.parent / "GIMP"
-        out_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            self.status.emit(f"Can't make the folder {out_dir}: {plain_reason(e)}.")
+            return
         ext = ".ora" if self.layers_chk.isChecked() else ".tif"
         f = out_dir / f"{stem}_{look}{ext}"
         if f.resolve() == src.resolve():
@@ -4919,6 +4989,8 @@ class DevelopTab(QtWidgets.QWidget):
                 self.bridge.message.emit("render_error", e)
 
     def _on_message(self, kind, payload):
+        if kind in ("frame", "hist") and self.src is None:
+            return                                       # drawn late: that photo has been closed
         if kind == "frame":
             img, dx, dy, quick, secs, before = payload
             self.canvas.show_frame(img, dx, dy, before)
@@ -4958,23 +5030,7 @@ class DevelopTab(QtWidgets.QWidget):
         elif kind == "provisional":
             self._provisional(*payload)
         elif kind == "load_error":
-            path, e = payload
-            self.loading = False
-            self._toast_next = None
-            self.toast.hide()
-            if self._baseline is not None and self._settings_path and str(path) != str(self._settings_path):
-                self._apply_snapshot(self._baseline, self._cur_path())    # back to the photo still on screen
-            self._suspend_autosave = False
-            if self.provisional:
-                self.provisional = False
-                self.src = None
-                for b in (self.save_btn, self.pick_btn):
-                    b.setEnabled(True)
-            self.canvas.set_message(f"Couldn't open {Path(path).name}")
-            wanted, self._film_wanted = self._film_wanted, None
-            if wanted is not None:
-                QtCore.QTimer.singleShot(0, lambda: self.load(wanted[0], fresh=wanted[1]))
-            self.status.emit(f"Couldn't open {Path(path).name}: {e}")
+            self._load_failed(*payload)
         elif kind == "video_frame":
             self._show_video_frame(*payload)
         elif kind == "video_progress":
@@ -5001,7 +5057,7 @@ class DevelopTab(QtWidgets.QWidget):
             self._saving = None
             self.save_btn.setEnabled(True)
             self.gimp_btn.setEnabled(True)
-            self.status.emit(f"Saving failed: {payload}")
+            self.status.emit(f"Saving failed: {plain_reason(payload)}.")
         elif kind == "render_error":
             self.status.emit(f"Preview problem: {payload} - details in the log.")
 

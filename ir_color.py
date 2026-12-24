@@ -24,7 +24,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from ir_files import read_picture, write_picture
+from ir_files import jpeg_cut_off, read_picture, write_failed, write_picture
 
 # ============================================================== tone curves
 # The cleaner writes BT.709-encoded files (like LibRaw); camera JPEGs are sRGB.
@@ -137,11 +137,13 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
         else:
             img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         if img.dtype not in (np.uint8, np.uint16):
-            img = (np.clip(img.astype(np.float32), 0, 1) * 65535 + 0.5).astype(np.uint16)
+            img = (np.clip(np.nan_to_num(img.astype(np.float32)), 0, 1) * 65535 + 0.5).astype(np.uint16)
     o = exif_orientation(path)
     if o != 1:                                   # shot in portrait (or upside down): show it upright
         img = orient(img, o)
         info["rotated_from"] = o
+    if jpeg_cut_off(path):
+        info["cut_off"] = True
     info["kind"] = "image"
     return np.ascontiguousarray(img), info
 
@@ -1739,7 +1741,7 @@ def save_result(path, img, src_path=None, quality=95, icc=b"", tags=None, keep_t
             tmp.unlink()
         except OSError:
             pass
-        raise IOError(f"could not write {path}")
+        raise write_failed(path)
     os.replace(tmp, path)
     if src_path:
         try:

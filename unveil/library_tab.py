@@ -27,6 +27,7 @@ from . import library as LB
 from . import review_util as RU
 from . import shortcuts as SC
 from .core import F, H
+from ir_files import plain_reason
 from .export_panel import ExportChoices
 from .keyword_panel import KeywordPanel
 from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, bind_key,
@@ -905,8 +906,8 @@ class LibraryTab(QtWidgets.QWidget):
             try:
                 for f in [e["path"]] + ([e["twin"]] if e["twin"] else []):
                     LB.write_sidecar(f, **new)
-            except OSError as ex:
-                problem = problem or f"{Path(e['path']).name}: {ex.strerror or ex}"
+            except (OSError, ValueError) as ex:
+                problem = problem or f"{Path(e['path']).name}: {plain_reason(ex)}"
                 continue
             e.update(new)
             saved.append(e)
@@ -1513,7 +1514,7 @@ class LibraryTab(QtWidgets.QWidget):
                 self.bridge.message.emit("import_done", (done, len(dup)))
             except Exception as e:
                 core.alog(f"Library: import failed: {e}", "error", exc=True)
-                self.bridge.message.emit("import_failed", (str(e), list(done)))
+                self.bridge.message.emit("import_failed", (plain_reason(e), list(done)))
         threading.Thread(target=work, daemon=True).start()
 
     def _import_done(self, done, ndup):
