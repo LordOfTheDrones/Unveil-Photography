@@ -12,7 +12,8 @@ from . import core
 from . import develop_store as DS
 from . import library as LB
 from . import review_util as RU
-from .widgets import COLORS, Bridge, Section, ThumbCache, ThumbLoader, icon, tool_button
+from .widgets import (COLORS, Bridge, Section, ThumbCache, ThumbLoader, accent, button, flat, hbox, hint, icon,
+                      tool_button)
 
 Qt = QtCore.Qt
 
@@ -283,6 +284,64 @@ class _FilmDelegate(QtWidgets.QStyledItemDelegate):
 
 def _norm(p):
     return os.path.normcase(os.path.abspath(str(p)))
+
+
+class PasteDialog(QtWidgets.QDialog):
+    """Which parts of a copied edit to paste, and onto how many photos. The ticks are remembered."""
+
+    def __init__(self, parent, name, settings, n=1, edited=0):
+        super().__init__(parent)
+        from . import edit_copy as EC
+        self.setWindowTitle("Paste edit")
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setSpacing(8)
+        head = QtWidgets.QLabel(f"Paste the edit of {name}" if n == 1 else f"Paste the edit of {name} onto {n} photos")
+        head.setStyleSheet("font-weight: 600;")
+        head.setTextFormat(Qt.PlainText)
+        lay.addWidget(head)
+        text = "Only the parts you tick change; everything else in a photo's edit stays."
+        if edited:
+            text += (f" {edited} of these photos {'have' if edited != 1 else 'has'} an edit already." if n > 1 else "")
+        lay.addWidget(hint(text))
+        st = core.load_state().get("paste_parts")
+        on = st if isinstance(st, list) else EC.FIRST
+        self.usual = []                       # usually ticked, but this edit has nothing there: it would only clear
+        self.boxes = {}
+        for key, label, tip, *_ in EC.PARTS:
+            empty = not EC.used(settings, key)
+            b = QtWidgets.QCheckBox(label + ("  (not used in this edit)" if empty else ""))
+            b.setToolTip(tip + ("\nThis edit doesn't use it: pasting it clears it on the other photos" if empty else ""))
+            b.setChecked(key in on and not empty)
+            if key in on and empty:
+                self.usual.append(key)
+            b.toggled.connect(self._check)
+            self.boxes[key] = b
+            lay.addWidget(b)
+        lay.addWidget(hbox(flat(button("Tick all", lambda: self._all(True))),
+                           flat(button("Untick all", lambda: self._all(False))), None))
+        lay.addWidget(hint("Nothing is exported and the photos themselves aren't changed. You can undo this."))
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
+        self.ok = accent(button("Paste"))
+        bb.addButton(self.ok, QtWidgets.QDialogButtonBox.AcceptRole)
+        self.ok.setDefault(True)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self._check()
+
+    def _all(self, on):
+        for b in self.boxes.values():
+            b.setChecked(on)
+
+    def _check(self, *_):
+        self.ok.setEnabled(bool(self.parts()))
+
+    def parts(self):
+        return [k for k, b in self.boxes.items() if b.isChecked()]
+
+    def accept(self):
+        core.save_state({"paste_parts": self.parts() + [k for k in self.usual if k not in self.parts()]})
+        super().accept()
 
 
 class Filmstrip(QtWidgets.QWidget):

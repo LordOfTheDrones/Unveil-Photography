@@ -40,7 +40,11 @@ def get(path):
 
 
 def put(path, settings):
-    d = dict(settings, path=str(path), when=time.strftime("%Y-%m-%d %H:%M:%S"))
+    restore(path, dict(settings, path=str(path), when=time.strftime("%Y-%m-%d %H:%M:%S")))
+
+
+def restore(path, d):
+    """Write settings read with get() back as they were, with the time they were saved."""
     f = _file(path)
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
@@ -82,4 +86,4 @@ def describe(settings):
     return ", ".join(bits) + (f" (saved {settings['when'][:16]})" if settings.get("when") else "")
 
 
-__all__ = ["exists", "get", "put", "forget", "same", "all_paths", "describe", "Path"]
+__all__ = ["exists", "get", "put", "restore", "forget", "same", "all_paths", "describe", "Path"]

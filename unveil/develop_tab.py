@@ -31,7 +31,7 @@ from . import dustmap as DM
 from . import lenses as LN
 from .core import C, F, H, R
 from . import batch as BT
-from .develop_panels import Filmstrip, LookBrowser, ToolStrip
+from .develop_panels import Filmstrip, LookBrowser, PasteDialog, ToolStrip
 from .grade_widgets import ColorWheel, CurveEditor, Swatch
 from .widgets import (Section, SliderRow, FillSlider, Bridge, ElideLabel, PhotoCanvas, Toast, WrapBar, accent, button, choose_wb,
                       even, flat,
@@ -237,7 +237,9 @@ class DevelopTab(QtWidgets.QWidget):
         self._settings_path = None       # the photo whose settings are being remembered
         self._baseline = None            # its settings as last saved (or as opened)
         self._suspend_autosave = True    # while a different photo is loading
-        self._clip_settings = None       # Copy settings / Paste settings
+        self._clip_settings = None       # Copy settings / Paste settings (shared with the Library)
+        self._clip_name, self._clip_path = "", None
+        self._late_settings = {}         # edits the Library changed while a photo was opening
         self._saving = None              # file being written by Save as / Send to GIMP
         self._remember_error = None      # a photo whose edit couldn't be remembered
         self.sliders = {}
@@ -426,9 +428,15 @@ class DevelopTab(QtWidgets.QWidget):
         self.paste_btn = button("Paste settings", self.paste_settings,
                                 "Give this photo the copied edit (Ctrl+Shift+V)")
         self.paste_btn.setEnabled(False)
+        self.part_btn = button("Paste part...", self.paste_part,
+                               "Choose which parts of the copied edit this photo gets")
+        self.part_btn.setEnabled(False)
         fl.addWidget(even(2, button("Copy settings", self.copy_settings,
                                     "Copy this photo's whole edit: look, sliders and RAW settings (Ctrl+Shift+C)"),
-                          self.paste_btn))
+                          self.paste_btn, self.part_btn,
+                          button("To more photos...", self.paste_more,
+                                 "Give photos selected in the Library this edit, or parts of it, without saving them "
+                                 "as new files; with none selected, the Library opens so you can pick them")))
         sl.addWidget(foot)
         rl.addWidget(side, 1)
         self.strip = ToolStrip(TOOLS)
@@ -1136,7 +1144,7 @@ class DevelopTab(QtWidgets.QWidget):
         s = self._section("Use this edit elsewhere", "export")
         self.gimp_btn = button("Send to GIMP", self.send_to_gimp,
                                "Save a full-size 16-bit TIFF with this look in <output>/GIMP and open it in GIMP")
-        s.row(even(1, button("Apply to more photos...", self.batch_more,
+        s.row(even(1, button("Apply to more photos and save...", self.batch_more,
                              "Give photos selected in the Library tab these settings and save them (Develop "
                              "selected); with none selected, the Library opens on this photo's folder so you "
                              "can pick them"), self.gimp_btn))
@@ -2021,25 +2029,80 @@ class DevelopTab(QtWidgets.QWidget):
         if self.src is None:
             self.status.emit("Open a photo first.")
             return
-        self._clip_settings = self._snapshot()
+        self.hold_settings(self._snapshot(), self._cur_path())
+        self.status.emit("Settings copied - open another photo and click Paste settings, or select photos in the "
+                         "Library and click Paste edit.")
+
+    def hold_settings(self, settings, path):
+        """Keep an edit ready for pasting, here and in the Library."""
+        self._clip_settings = dict(copy.deepcopy(settings), trim=None)    # (a video's cut is its own)
+        self._clip_path, self._clip_name = str(path), Path(str(path)).name
         self.paste_btn.setEnabled(True)
-        self.status.emit("Settings copied - open another photo and click Paste settings.")
+        self.part_btn.setEnabled(True)
 
     def paste_settings(self):
         if not self._clip_settings or self.src is None:
             self.status.emit("Copy settings from a photo first.")
             return
+        self._take_settings(self._clip_settings)
+        core.alog(f"Develop: pasted settings onto {self.src_info.get('path')}")
+        self.autosave_timer.start()
+
+    def paste_part(self):
+        if not self._clip_settings or self.src is None:
+            self.status.emit("Copy settings from a photo first.")
+            return
+        from . import edit_copy as EC
+        d = PasteDialog(self, self._clip_name, self._clip_settings)
+        if d.exec() != QtWidgets.QDialog.Accepted or self.src is None:
+            return
+        new, left = EC.merge(self._snapshot(), self._clip_settings, d.parts())
+        self._take_settings(new)
+        self.autosave_timer.start()
+        core.alog(f"Develop: pasted {', '.join(d.parts())} onto {self.src_info.get('path')}")
+        self.status.emit("Pasted." if not left else "Pasted, except the " + " and ".join(left) +
+                         ": they are placed for a photo of another size.")
+
+    def _take_settings(self, settings, path=None):
+        """Give the open photo another edit, as one step that can be undone."""
         self._commit_edit()
         before = self._raw_settings()
-        self._apply_snapshot(self._clip_settings)
-        after = self._raw_settings()
+        self.selected_adj = None
+        self._apply_snapshot(settings, path)
+        self._fill_adj_list()
+        if self.canvas.tool in (self.mask_tool, self.brush_tool):
+            self._brush_btn_off()
+            self.canvas.set_tool(None)
+        if self.crop_mode:
+            self._crop_edit = list(self.params.get("crop") or [0, 0, 1, 1])
+        self._commit_edit()
         p = self.src_info.get("path")
-        core.alog(f"Develop: pasted settings onto {p}")
-        if p and H.is_raw(Path(p)) and before != after:
+        if p and H.is_raw(Path(p)) and before != self._raw_settings():
             self.load(p, keep_view=True)           # RAW white balance / engine changed: develop again
         else:
             self.request(True)
-        self.autosave_timer.start()
+
+    def settings_written(self, done):
+        """The Library changed edits ({photo: its edit now, or None}): show them here too."""
+        norm = lambda p: os.path.normcase(os.path.abspath(str(p)))
+        for p, s in done.items():
+            self.film.set_edited(p, s is not None)
+        if self.loading:                           # it may have read the old edit
+            self._late_settings.update(done)
+            return
+        if self.src is None or not self._settings_path:
+            return
+        for p, s in done.items():
+            if norm(p) != norm(self._settings_path):
+                continue
+            if s is None:
+                from . import edit_copy as EC
+                s = EC.fresh(p, LB.tags().get(p))
+            if not DS.same({k: s.get(k) for k in self._snapshot()}, self._snapshot()):
+                self._take_settings(s, p)
+            self.autosave_timer.stop()             # it is saved already
+            self._baseline = self._snapshot()
+            self.remember_lbl.setText(f"{Path(p).name} was given another edit in the Library.")
 
     # ================================================================ raw engine
     def _engine(self):
@@ -2635,6 +2698,9 @@ class DevelopTab(QtWidgets.QWidget):
             self._committed = self._snapshot()
             self._undo_buttons()
         self._suspend_autosave = False
+        if self._late_settings:
+            late, self._late_settings = self._late_settings, {}
+            QtCore.QTimer.singleShot(0, lambda: self.settings_written(late))
         self.src_ver += 1
         self.levels = {}
         with self.ctx_lock:
@@ -2703,18 +2769,41 @@ class DevelopTab(QtWidgets.QWidget):
         if self.src is None:
             QtWidgets.QMessageBox.information(self, "Apply to more photos", "Open a photo first.")
             return
-        cur = str(Path(self.src_info["path"]))
-        sel = [e for e in lib._selected()
-               if cur not in (str(e["path"]), str(e.get("twin") or ""), *map(str, e.get("outputs") or []))]
+        sel = self._others_selected(lib)
         if sel:
             lib.batch_dialog(sel, mode=BT.CURRENT_ALL)
             return
-        folder = Path(cur).parent
+        self._pick_in_library(lib)
+        self.status.emit("Select the photos to give this look (Shift+click, Ctrl+A for all), then "
+                         "'Develop selected...' - or come back and press 'Apply to more photos and save...' again.")
+
+    def _others_selected(self, lib):
+        """The photos selected in the Library, without the open one."""
+        cur = str(Path(self._cur_path()))
+        return [e for e in lib._selected()
+                if cur not in (str(e["path"]), str(e.get("twin") or ""), *map(str, e.get("outputs") or []))]
+
+    def _pick_in_library(self, lib):
+        folder = Path(self._cur_path()).parent
         if folder.is_dir():
             lib.open_folder(folder)
         self.main.tabs.setCurrentWidget(lib)
-        self.status.emit("Select the photos to give this look (Shift+click, Ctrl+A for all), then "
-                         "'Develop selected...' - or come back and press 'Apply to more photos...' again.")
+
+    def paste_more(self):
+        """This photo's edit for other photos, without saving them as new files."""
+        lib = getattr(self.main, "library", None)
+        if lib is None:
+            return
+        if self.src is None:
+            self.status.emit("Open a photo first.")
+            return
+        self.copy_settings()
+        sel = self._others_selected(lib)
+        if sel:
+            lib.paste_edit(sel)
+            return
+        self._pick_in_library(lib)
+        self.status.emit("Select the photos to give this edit (Shift+click, Ctrl+A for all), then click 'Paste edit...'.")
 
     def save_dialog(self):
         if self._video_stop is not None:           # the button reads "Stop video export" meanwhile
