@@ -182,6 +182,21 @@ class TagStore:
                     self.tags.pop(_key(p), None)
             self._save()
 
+    def renamed(self, moved, stay=()):
+        """Photos have other names now, {old path: new path}. stay: files that weren't renamed,
+        such as the JPEG of a RAW that was: they keep their tag."""
+        with self.lock:
+            now = {_key(b): self.tags.get(_key(a)) for a, b in moved.items()}
+            stay = {_key(p) for p in stay}
+            tags = {k: v for k, v in self.tags.items() if k not in now}
+            for a in moved:
+                if _key(a) not in stay and _key(a) not in now:
+                    tags.pop(_key(a), None)
+            tags.update({k: v for k, v in now.items() if v})
+            if tags != self.tags:
+                write_json(self.path, {"tags": tags}, indent=0)
+                self.tags = tags
+
     def _save(self):
         write_json(self.path, {"tags": self.tags}, indent=0)
 

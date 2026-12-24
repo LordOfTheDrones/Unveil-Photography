@@ -366,6 +366,339 @@ def _():
         app.processEvents()
 
 
+@check("rename: names from parts, RAW+JPEG together, names in use, and what isn't a name")
+def _():
+    from unveil import rename as RN
+    d = TMP / "renameplan"
+    d.mkdir()
+    for n in ("DSC_0001.NEF", "DSC_0001.JPG", "DSC_0002.NEF", "DSC_0003.jpg", "trip_2.jpg", "day_1.NEF.xmp", "day_2.xmp"):
+        (d / n).write_bytes(b"x")
+    es = [{"path": d / "DSC_0001.NEF", "twin": d / "DSC_0001.JPG", "tag": "720"},
+          {"path": d / "DSC_0002.NEF", "twin": None, "tag": ""}, {"path": d / "DSC_0003.jpg", "twin": None, "tag": "uv"}]
+    about = {str(d / "DSC_0001.NEF"): {"taken": "2026-05-02 09:08:07", "sure": True, "camera": "NIKON D90"},
+             str(d / "DSC_0002.NEF"): {"taken": "2026-05-01 23:00:00", "sure": True, "camera": "a/b:c"},
+             str(d / "DSC_0003.jpg"): {"taken": "2026-05-03 00:00:00", "sure": False, "camera": ""}}
+
+    def names(pattern, **kw):
+        p = RN.plan(es, pattern, about=about, **kw)
+        assert not p["problem"], p["problem"]
+        return [r.names for r in p["rows"]], p
+    got, p = names("{date} {time}_{number}", start=9, digits=2)
+    assert got == [("2026-05-02 090807_09.NEF", "2026-05-02 090807_09.JPG"), ("2026-05-01 230000_10.NEF",),
+                   ("2026-05-03 000000_11.jpg",)], got
+    assert (p["changed"], p["taken"], p["unsure"]) == (3, 0, 1), p
+    assert names("{number}", order=RN.TAKEN, digits=1)[0] == [("1.NEF",), ("2.NEF", "2.JPG"), ("3.jpg",)]
+    # an empty part takes its separator with it; what a photo says can't break the name
+    assert names("{camera}_{filter}_{name}")[0] == [("NIKON D90_720nm_DSC_0001.NEF", "NIKON D90_720nm_DSC_0001.JPG"),
+                                                    ("a-b-c_DSC_0002.NEF",), ("uv_DSC_0003.jpg",)]
+    # the same name for all, and names other files have, also with another ending or only a sidecar left
+    assert [n[0] for n in names("trip")[0]] == ["trip.NEF", "trip_3.NEF", "trip_4.jpg"]
+    assert [n[0] for n in names("Day_{number}", digits=1)[0]] == ["Day_1_2.NEF", "Day_2_2.NEF", "Day_3.jpg"]
+    assert [n[0] for n in names("day_1")[0]] == ["day_1_2.NEF", "day_1_3.NEF", "day_1.jpg"]
+    # a photo that has its name already keeps it
+    got, p = names("DSC_0002")
+    assert got == [("DSC_0002_2.NEF", "DSC_0002_2.JPG"), ("DSC_0002.NEF",), ("DSC_0002_3.jpg",)] and p["changed"] == 2, got
+    assert names("{name}")[1]["changed"] == 0
+    assert names("con")[0][0][0] == "_con.NEF"
+    for bad in ("", " ", "{wrong}", "a{", "a/b", "a:b", "x\n", ".hidden", "n" * 300):
+        assert RN.plan(es, bad, about=about)["problem"], bad
+    assert not RN.needs_reading("{name}_{number}") and RN.needs_reading("{number}", RN.TAKEN) and RN.needs_reading("{camera}")
+    # shown apart, a RAW and its JPEG still get one name
+    apart = [{"path": d / n, "twin": None, "tag": ""} for n in ("DSC_0001.JPG", "DSC_0001.NEF")]
+    assert [r.names for r in RN.plan(apart, "a{number}")["rows"]] == [("a0001.JPG", "a0001.NEF")]
+
+
+@check("rename: sidecars, edit, history, tag, blur check, cleaning history and thumbnails follow, swaps too, and undo")
+def _():
+    import html
+    from unveil import develop_store as DS, edit_history as EH, library as LB, rename as RN, review_util as RU
+    d, out = TMP / "renamerun", TMP / "renameout"
+    d.mkdir()
+    out.mkdir()
+    for i, n in enumerate(("A.NEF", "A.JPG", "B&B.NEF", "C.jpg")):
+        (d / n).write_bytes(bytes([65 + i]) * 5000)
+        os.utime(d / n, (1.7e9, 1.7e9))                              # same size and date, as in a burst
+    LB.write_sidecar(d / "A.NEF", rating=4)
+    LB.write_sidecar(d / "A.JPG", rating=4)
+    LB.write_sidecar(d / "B&B.NEF", rating=2)
+    (d / "A_01.NEF.xmp").write_text('<x xmpMM:DerivedFrom="A.NEF"/>')   # Darktable's duplicate
+    (d / "A.xmp").write_text("adobe")
+    (d / "A.NEF.pp3").write_text("rawtherapee")
+    (d / "notes.txt").write_text("stays")
+    before = {p.name: p.read_bytes() for p in d.iterdir()}
+    DS.put(d / "A.NEF", {"params": {"hue": 11}})
+    DS.put(d / "B&B.NEF", {"params": {"hue": 22}})
+    EH.write(d / "A.NEF", [{"name": "Mine", "when": "", "settings": {"params": {"hue": 1}}}], [], 0)
+    LB.tags().set([d / "A.NEF"], "720")
+    LB.tags().set([d / "B&B.NEF"], "590")
+    svc = core.focus_service()
+    for n, s in (("A.NEF", 10), ("B&B.NEF", 20)):
+        svc.store.data[svc.store.key(d / n)] = {"src": str(d / n), "score": s, "name": n, "decision": "keep"}
+    svc.registry.folder.mkdir(parents=True, exist_ok=True)
+    svc.registry.add_label({"src": str(d / "A.NEF"), "camera": "RENAME CAM"}, "sharp")
+    hist = H.History(out)
+    (out / "A_clean.tif").write_bytes(b"clean")
+    hist.record(d / "A.NEF", out / "A_clean.tif")
+    thumbs = core.data_dir() / "thumbs"
+    thumbs.mkdir(exist_ok=True)
+    for n in ("A.NEF", "B&B.NEF"):
+        RU.thumb_path(d / n, thumbs).write_bytes(n.encode())
+
+    class Albums:
+        calls = []
+
+        def store(self):
+            return self
+
+        def renamed(self, moved):
+            self.calls.append(moved)
+    real, RN.albums = RN.albums, Albums()
+    row = lambda files, *names: RN.Row(tuple(d / f for f in files), names)
+    try:
+        # A and B swap, C joins the queue for a name that comes free
+        steps = []
+        res = RN.run([row(["C.jpg"], "C2.jpg"), row(["A.NEF", "A.JPG"], "B&B.NEF", "B&B.JPG"), row(["B&B.NEF"], "A.NEF")],
+                     lambda i, n: steps.append((i, n)))
+        assert res["photos"] == 3 and not res["failed"] and not res["problems"], res
+        assert steps == [(1, 3), (2, 3), (3, 3)]
+        assert res["moved"] == {str(d / a): str(d / b) for a, b in (("A.NEF", "B&B.NEF"), ("A.JPG", "B&B.JPG"),
+                                                                   ("B&B.NEF", "A.NEF"), ("C.jpg", "C2.jpg"))}, res["moved"]
+        assert Albums.calls == [res["moved"]]
+        assert sorted(p.name for p in d.iterdir()) == sorted((
+            "A.NEF", "A.NEF.xmp", "B&B.NEF", "B&B.JPG", "B&B.NEF.xmp", "B&B.JPG.xmp", "B&B_01.NEF.xmp", "B&B.xmp",
+            "B&B.NEF.pp3", "C2.jpg", "notes.txt"))
+        assert (d / "B&B.NEF").read_bytes() == before["A.NEF"] and (d / "A.NEF").read_bytes() == before["B&B.NEF"]
+        assert LB.read_sidecar(d / "B&B.NEF")[0] == 4 and LB.read_sidecar(d / "A.NEF")[0] == 2
+        assert f'DerivedFrom="{html.escape("B&B.NEF")}"' in LB.sidecar_text(d / "B&B.NEF")
+        assert 'DerivedFrom="A.NEF"' in LB.sidecar_text(d / "A.NEF")
+        assert "B&amp;B.NEF" in (d / "B&B_01.NEF.xmp").read_text()
+        assert DS.get(d / "B&B.NEF")["params"]["hue"] == 11 and DS.get(d / "A.NEF")["params"]["hue"] == 22
+        assert DS.get(d / "A.NEF")["path"] == str(d / "A.NEF")
+        assert EH.read(d / "B&B.NEF")["versions"][0]["name"] == "Mine" and not EH.read(d / "A.NEF")["versions"]
+        assert LB.tags().get(d / "B&B.NEF") == "720" and LB.tags().get(d / "A.NEF") == "590"
+        got = svc.store.get(d / "B&B.NEF")
+        assert got["score"] == 10 and got["src"] == str(d / "B&B.NEF") and got["name"] == "B&B.NEF"
+        assert json.loads(Path(svc.registry.labels_path).read_text().splitlines()[-1])["src"] == str(d / "B&B.NEF")
+        assert RU.thumb_path(d / "B&B.NEF", thumbs).read_bytes() == b"A.NEF"
+        assert RU.thumb_path(d / "A.NEF", thumbs).read_bytes() == b"B&B.NEF"
+        assert LB.cleaned_outputs_of(d / "B&B.NEF", LB.cleaned_index(d, out)) == [out / "A_clean.tif"]
+        # and back
+        res = RN.run(res["undo"])
+        assert res["photos"] == 3 and not res["failed"], res
+        assert {p.name: p.read_bytes() for p in d.iterdir()} == before
+        assert DS.get(d / "A.NEF")["params"]["hue"] == 11 and LB.tags().get(d / "A.NEF") == "720"
+        assert svc.store.get(d / "A.NEF")["score"] == 10 and EH.read(d / "A.NEF")["versions"]
+        # a cleaned copy with another name is still that photo's copy
+        assert RN.run([RN.Row((out / "A_clean.tif",), ("done.tif",))])["photos"] == 1
+        assert LB.cleaned_outputs_of(d / "A.NEF", LB.cleaned_index(d, out)) == [out / "done.tif"]
+        # only the RAW: its JPEG keeps its tag, and the RAW takes one along
+        res = RN.run([row(["A.NEF"], "raw.NEF")])
+        assert LB.tags().get(d / "raw.NEF") == LB.tags().get(d / "A.JPG") == "720"
+        assert (d / "raw.xmp").exists() and (d / "A.JPG.xmp").exists() and not (d / "A.NEF").exists()
+        res = RN.run(res["undo"])
+        assert res["photos"] == 1 and {p.name: p.read_bytes() for p in d.iterdir()} == before, res
+        # an edit left by an earlier photo of that name isn't taken over
+        DS.put(d / "gone.jpg", {"params": {"hue": 99}})
+        RN.run([row(["C.jpg"], "gone.jpg")])
+        assert DS.get(d / "gone.jpg") is None
+        # capitals only
+        res = RN.run([row(["A.NEF", "A.JPG"], "a.NEF", "a.JPG")])
+        assert res["photos"] == 1, res
+        assert DS.get(d / "a.NEF")["params"]["hue"] == 11 and LB.tags().get(d / "a.NEF") == "720"
+    finally:
+        RN.albums = real
+        LB.tags().set([d / n for n in ("A.NEF", "a.NEF", "B&B.NEF", "raw.NEF")], "")
+        for k in [k for k in svc.store.data if "renamerun" in k]:
+            del svc.store.data[k]
+
+
+@check("rename: a photo that can't be renamed keeps everything, the others go on, nothing is overwritten")
+def _():
+    from unveil import develop_store as DS, library as LB, rename as RN
+    d = TMP / "renamefail"
+    d.mkdir()
+
+    def fresh(*names):
+        for p in d.iterdir():
+            p.unlink()
+        for n in names:
+            (d / n).write_text(n)
+    has = lambda: {p.name: p.read_text() for p in d.iterdir()}
+    row = lambda files, *names: RN.Row(tuple(d / f for f in files), names)
+    real = os.rename
+    stuck = set()
+
+    def rename(a, b):
+        if Path(a).name in stuck:
+            raise PermissionError(13, "in use")
+        real(a, b)
+    waits, RN._WAITS = RN._WAITS, ()
+    try:
+        os.rename = rename
+        # the JPEG is in use: the RAW and its sidecar go back too
+        fresh("1.NEF", "1.JPG", "1.NEF.xmp", "2.jpg")
+        DS.put(d / "1.NEF", {"params": {"hue": 5}})
+        stuck = {"1.JPG"}
+        res = RN.run([row(["1.NEF", "1.JPG"], "x.NEF", "x.JPG"), row(["2.jpg"], "y.jpg")])
+        assert res["photos"] == 1 and [n for n, _w in res["failed"]] == ["1.NEF"] and "in use" not in res["failed"][0][1], res
+        assert set(has()) == {"1.NEF", "1.JPG", "1.NEF.xmp", "y.jpg"} and DS.get(d / "1.NEF")["params"]["hue"] == 5
+        # 1 -> 2 -> 3 with 2 in use: 1 stays as well
+        fresh("1.jpg", "2.jpg")
+        stuck = {"2.jpg"}
+        res = RN.run([row(["1.jpg"], "2.jpg"), row(["2.jpg"], "3.jpg")])
+        assert len(res["failed"]) == 2 and has() == {"1.jpg": "1.jpg", "2.jpg": "2.jpg"} and not res["undo"], res
+        # a swap that stops halfway: back to the old names
+        res = RN.run([row(["1.jpg"], "2.jpg"), row(["2.jpg"], "1.jpg")])
+        assert len(res["failed"]) == 2 and has() == {"1.jpg": "1.jpg", "2.jpg": "2.jpg"} and not res["moved"], (res, has())
+        # the edit can't be saved (disk full): the photo keeps its name
+        stuck = set()
+        fresh("1.NEF")
+        restore = DS.restore
+
+        def full(*_a):
+            raise OSError(28, "No space left on device")
+        DS.restore = full
+        try:
+            res = RN.run([row(["1.NEF"], "x.NEF")])
+        finally:
+            DS.restore = restore
+        assert res["failed"] == [("1.NEF", "the disk is full")] and set(has()) == {"1.NEF"} and DS.get(d / "1.NEF"), res
+        # a file that came since the names were worked out
+        fresh("1.jpg", "x.jpg", "2.jpg", "z.jpg.xmp")
+        res = RN.run([row(["1.jpg"], "x.jpg"), row(["2.jpg"], "z.jpg")])
+        assert len(res["failed"]) == 2 and has()["x.jpg"] == "x.jpg" and "1.jpg" in has(), res
+        # tags that can't be saved are reported; the photo has its name
+        fresh("1.jpg")
+        LB.tags().set([d / "1.jpg"], "uv")
+        write, LB.write_json = LB.write_json, full
+        try:
+            res = RN.run([row(["1.jpg"], "x.jpg")])
+        finally:
+            LB.write_json = write
+        assert res["photos"] == 1 and "filter tags" in res["problems"][0], res
+        LB.tags().set([d / "1.jpg"], "")
+        # a long queue for each other's names, in the worst order
+        fresh(*(f"{i}.jpg" for i in range(300)))
+        t0 = time.time()
+        res = RN.run([row([f"{i}.jpg"], f"{i + 1}.jpg") for i in range(300)])
+        assert res["photos"] == 300 and has() == {f"{i + 1}.jpg": f"{i}.jpg" for i in range(300)}, res["failed"][:3]
+        return f"300 in a row in {time.time() - t0:.1f}s"
+    finally:
+        os.rename, RN._WAITS = real, waits
+
+
+@check("Library: Rename window, the photo open in Develop, lists in other tabs, undo (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtWidgets
+        from PySide6.QtTest import QTest
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import develop_store as DS, library as LB, rename as RN, rename_dialog as RD
+    from unveil.app import MainWindow
+    d = TMP / "renametab"
+    d.mkdir()
+    for i in range(4):
+        cv2.imwrite(str(d / f"P{i}.jpg"), scene(300, 200, 90 + i))
+    w = MainWindow()
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    real, seen = RD.RenameDialog.exec, {}
+
+    def answer(dlg):
+        dlg.show()
+        wait(lambda: dlg.plan is not None or dlg.note.text().startswith("There is"), "names worked out")
+        seen["first"] = dlg.edit.text(), dlg.note.text()
+        dlg.edit.setText("{wrong}")
+        assert not dlg.ok.isEnabled()
+        dlg.accept()                                          # Enter: not with names that are out of date
+        assert dlg.isVisible()
+        wait(lambda: "wrong" in dlg.note.text())
+        dlg.edit.setText("Lake ")
+        dlg._add("number")
+        dlg.digits.setValue(2)
+        dlg.start.setValue(1)
+        wait(lambda: dlg.plan is not None and dlg.ok.isEnabled())
+        seen["names"] = [dlg.list.topLevelItem(i).text(1) for i in range(dlg.list.topLevelItemCount())]
+        seen["button"] = dlg.ok.text()
+        dlg.accept()
+        return dlg.result()
+    RD.RenameDialog.exec = answer
+    try:
+        core.save_state({"rename": None})
+        lib, dv = w.library, w.develop
+        w.resize(1400, 900)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        lib.show_box.setCurrentIndex(0)
+        lib.open_folder(d)
+        wait(lambda: len(getattr(lib, "entries", [])) == 4 and lib.entries[0]["path"] == d / "P0.jpg", "read")
+        dv.load(d / "P1.jpg")
+        wait(lambda: not dv.loading and dv.src is not None and dv.film.list.count() == 4, "opened")
+        dv._slider_moved("hue", 33, False)                         # not saved yet when the rename starts
+        dv.hold_settings(dv._snapshot(), d / "P2.jpg")
+        w.clean.add_paths([str(d / "P1.jpg")])
+        w.clean.runner.add_job(core.make_job(w.clean.settings(), [d / "P2.jpg"]))
+        w.combine.stack_list.addItem(str(d / "P2.jpg"))
+        lib.grid.clearSelection()
+        lib.rename_photos()
+        assert not seen, "nothing selected: not asked"
+        for i in (2, 1):                                           # the clicked one last: numbers still follow the grid
+            lib.grid.item(i).setSelected(True)
+        lib.grid.setCurrentItem(lib.grid.item(1), QtCore.QItemSelectionModel.NoUpdate)
+        lib.renaming = 5
+        lib.rename_photos()
+        assert not seen and "busy" in w.status_text(), w.status_text()
+        lib.renaming = 0
+        QTest.keyClick(lib.grid, QtCore.Qt.Key_R, QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier)
+        assert seen["first"][0] == RN.FIRST and "2 photos don't say" in seen["first"][1], seen
+        assert seen["names"] == ["Lake 01.jpg", "Lake 02.jpg"] and seen["button"] == "Rename 2 photos", seen
+        assert lib.busy_tasks() and lib._working.isVisible()
+        lib._working.reject()
+        assert lib._working.isVisible(), "Esc doesn't let go of photos being renamed"
+        wait(lambda: not lib.renaming, "renamed")
+        names = lambda: [e["path"].name for e in lib.entries]
+        wait(lambda: names() == ["Lake 01.jpg", "Lake 02.jpg", "P0.jpg", "P3.jpg"], "read again")
+        assert {e["path"].name for e in lib._selected()} == {"Lake 01.jpg", "Lake 02.jpg"}, "still selected"
+        assert "Renamed 2 photos" in lib.batch_lbl.text() and not lib.unrename_btn.isHidden()
+        new = d / "Lake 01.jpg"
+        assert DS.get(new)["params"]["hue"] == 33 and not DS.exists(d / "P1.jpg")
+        assert dv._cur_path() == dv._settings_path == str(new) and dv.info_lbl.text().startswith("Lake 01.jpg")
+        assert dv._clip_name == "Lake 02.jpg"
+        wait(lambda: dv.film._index() == 0, "the filmstrip follows")
+        dv._slider_moved("hue", 44, False)                         # the open photo's edit goes on under its new name
+        dv.flush_settings()
+        assert DS.get(new)["params"]["hue"] == 44 and not DS.exists(d / "P1.jpg")
+        assert [Path(f).name for f in w.clean.files] == ["Lake 01.jpg"]
+        assert [Path(f).name for f in w.clean.runner.jobs[-1]["files"]] == ["Lake 02.jpg"]
+        assert w.combine._stack_files()[-1] == str(d / "Lake 02.jpg")
+        assert core.load_state()["rename"]["pattern"] == "Lake {number}"
+        lib.undo_rename()
+        wait(lambda: not lib.renaming and names() == ["P0.jpg", "P1.jpg", "P2.jpg", "P3.jpg"], "back")
+        assert DS.get(d / "P1.jpg")["params"]["hue"] == 44 and dv._cur_path() == str(d / "P1.jpg")
+        assert lib.unrename_btn.isHidden() and "old names back" in lib.batch_lbl.text(), lib.batch_lbl.text()
+        lib._grid_menu(lib.grid.visualItemRect(lib.grid.item(1)).center())
+        assert any(a.text().startswith("Rename") for a in lib._menu.actions())
+        lib._menu.close()
+    finally:
+        RD.RenameDialog.exec = real
+        core.save_state({"rename": None, "combine": {}})
+        w.clean.runner.jobs.clear()
+        core.L.save_queue([])
+        for n in ("P1.jpg", "Lake 01.jpg"):
+            DS.forget(d / n)
+        w.server.close()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
 @check("library: RAW+JPEG pairing, filter tags, cleaned copies matched by content")
 def _():
     from unveil import library as LB
@@ -5583,7 +5916,7 @@ def _():
         assert all(now[a.id] == list(a.keys) and not SC.changed(a.id) for a in SC.ACTIONS), "defaults clash"
         assert len(SC.BY_ID) == len(SC.ACTIONS)
         # the keys people know from before they could be changed
-        for place, keys in (("library", "0 1 2 3 4 5 R F1 F2 F3 F4 F5 C F11 Ctrl+Shift+C Ctrl+Shift+V Ctrl+R"),
+        for place, keys in (("library", "0 1 2 3 4 5 R F1 F2 F3 F4 F5 C F11 Ctrl+Shift+C Ctrl+Shift+V Ctrl+R Ctrl+Shift+R"),
                             ("review", "K D U"),
                             ("develop", "L E C S M H Y J W Left Right F11 \\ Shift+Left Shift+Right Ctrl+Z Ctrl+Shift+Z "
                                         "Ctrl+Y Ctrl+E Ctrl+Shift+C Ctrl+Shift+V"),

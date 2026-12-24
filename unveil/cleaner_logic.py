@@ -815,6 +815,16 @@ class Runner:
             self.jobs.append(job)
             save_queue(self.jobs)
 
+    def photos_renamed(self, new):
+        """Photos have other names now; new(path) gives it, or None. Returns whether the queue had any."""
+        with self.jobs_lock:
+            hit = [j for j in self.jobs if any(new(f) for f in j.get("files") or ())]
+            for j in hit:
+                j["files"] = [new(f) or f for f in j["files"]]
+            if hit:
+                save_queue(self.jobs)
+        return bool(hit)
+
     def check_overlaps_async(self):
         """After a set is added: warn in the log if files are in several sets."""
         with self.jobs_lock:

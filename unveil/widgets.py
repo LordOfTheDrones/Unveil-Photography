@@ -1378,6 +1378,14 @@ class ThumbCache:
             dropped.append(k)
         return dropped
 
+    def renamed(self, moved):
+        """Photos have other names now, {old path: new path}: their pictures go with them."""
+        had = {b: self.d.pop(a, None) for a, b in moved.items()}
+        for b, icon in had.items():
+            self.d.pop(b, None)
+            if icon is not None:
+                self.d[b] = icon
+
     def clear(self):
         self.d.clear()
         self.stale.clear()

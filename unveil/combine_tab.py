@@ -3,6 +3,7 @@ automatically) into a UV colour blend, bee view, tricolour or IR colour blend;
 and stack night-sky frames."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
@@ -191,6 +192,19 @@ class CombineTab(QtWidgets.QWidget):
                              "Develop to colour it further."))
         panel.addStretch(1)
         self._mode_changed(self.mode_box.currentText())
+
+    def photos_renamed(self, moved):
+        """The Library gave photos other names, {old path: new path}: follow in the lists."""
+        now = {os.path.normcase(os.path.abspath(a)): b for a, b in moved.items()}
+        new = lambda f: now.get(os.path.normcase(os.path.abspath(f)), f)
+        for lst in (self.stack_list, self.burst_list, *(m["list"] for m in self.multi.values())):
+            for i in range(lst.count()):
+                lst.item(i).setText(new(lst.item(i).text()))
+        for e in self.edits.values():
+            if new(e.text()) != e.text():
+                e.setText(new(e.text()))
+        self.cal = {kind: [new(f) for f in fs] for kind, fs in self.cal.items()}
+        self._remember()
 
     def busy_tasks(self):
         return [("Combining frames (Combine tab)", True)] if self.busy else []

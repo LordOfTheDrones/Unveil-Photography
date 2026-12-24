@@ -62,6 +62,18 @@ def forget(path):
         pass
 
 
+def renamed(old, new):
+    """The photo has another name now: its settings go with it. Settings left there by an
+    earlier photo of that name are kept out of the way."""
+    d, a, b = get(old), _file(old), _file(new)
+    if a != b and b.exists():
+        set_aside(new)
+    if d:
+        restore(new, dict(d, path=str(new)))
+        if a != b:
+            forget(old)
+
+
 def same(a, b):
     """Whether two settings snapshots are the same edit."""
     return json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
@@ -90,4 +102,4 @@ def describe(settings):
     return ", ".join(bits) + (f" (saved {settings['when'][:16]})" if settings.get("when") else "")
 
 
-__all__ = ["exists", "get", "put", "restore", "forget", "same", "all_paths", "describe", "Path"]
+__all__ = ["exists", "get", "put", "restore", "forget", "renamed", "same", "all_paths", "describe", "Path"]

@@ -49,7 +49,7 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [x] Apply an edit to many photos without exporting them, choosing which settings to copy (M)
 - [x] Keywords on one or many photos, and text search in the Library (M)
 - [ ] Albums (M)
-- [ ] Batch rename (M)
+- [x] Batch rename (M)
 - [ ] Keywords that other programs saved inside a JPEG or in `DSC_0001.xmp`, and keywords in exported files (S-M)
 - [x] Export: colour space, sharpening, watermark and metadata choices (M)
 - [x] Customisable shortcuts (S-M)

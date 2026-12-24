@@ -182,6 +182,26 @@ def write(path, versions, steps, at):
     tmp.replace(f)
 
 
+def renamed(old, new):
+    """The photo has another name now: its steps and versions go with it."""
+    a, b = _file(old), _file(new)
+    if a != b and b.exists():                          # left by an earlier photo of that name
+        os.replace(b, b.with_suffix(".bad"))
+    try:
+        text = a.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return
+    try:
+        text = json.dumps(dict(json.loads(text), path=str(new)))
+    except (ValueError, TypeError):                    # damaged: read() says so when it is opened
+        pass
+    tmp = b.with_suffix(".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(b)
+    if a != b:
+        a.unlink(missing_ok=True)
+
+
 def free_name(versions, name=""):
     """A version name that isn't taken: 'Version 3', or 'Sunset (2)'."""
     names = {v["name"].casefold() for v in versions}

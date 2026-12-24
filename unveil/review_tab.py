@@ -227,6 +227,13 @@ class ReviewTab(QtWidgets.QWidget):
         bind_key(self, "review.delete", lambda: self.decide("delete"))
         bind_key(self, "review.undecided", lambda: self.decide(None))
 
+    def photos_renamed(self, moved):
+        """The Library gave photos other names, {old path: new path}."""
+        self.thumbs.renamed(moved)
+        self._status_cache.clear()
+        self.spot = type(self.spot)(moved.get(p, p) for p in self.spot)
+        self.refresh(keep_sel=False)
+
     def busy_tasks(self):
         return [("Checking photos for blur (Review tab)", True)] if self.stop_btn.isEnabled() else []
 

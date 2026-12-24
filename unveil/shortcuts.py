@@ -41,6 +41,7 @@ ACTIONS = [
     Action("library.paste", "library", "Paste edit", ("Ctrl+Shift+V",)),
     Action("library.search", "library", "Search", ("Ctrl+F",)),
     Action("library.keywords", "library", "Add keywords", ("Ctrl+K",)),
+    Action("library.rename", "library", "Rename photos", ("Ctrl+Shift+R",)),
     Action("library.refresh", "library", "Refresh", ("Ctrl+R",)),
     *_stars("library"),
     *(Action(f"library.{c}", "library", f"{c.capitalize()} label", (f"F{i}",))

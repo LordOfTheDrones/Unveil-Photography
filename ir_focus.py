@@ -953,6 +953,26 @@ class ModelRegistry:
         with open(self.labels_path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(e) + "\n")
 
+    def renamed(self, moved):
+        """Photos have other names now: the decisions about them stay theirs."""
+        now = {os.path.normcase(os.path.abspath(str(a))): str(b) for a, b in moved.items()}
+        try:
+            lines = Path(self.labels_path).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return
+        out = []
+        for line in lines:
+            try:
+                e = json.loads(line)
+                b = now.get(os.path.normcase(os.path.abspath(str(e["src"]))))
+                out.append(line if b is None else json.dumps(dict(e, src=b)))
+            except (ValueError, KeyError, TypeError):
+                out.append(line)
+        if out != lines:
+            tmp = Path(str(self.labels_path) + ".tmp")
+            tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
+            os.replace(tmp, self.labels_path)
+
     def label_counts(self):
         """{camera: {"blurry": n, "sharp": n}} - latest label per photo."""
         latest = {}
@@ -1395,6 +1415,23 @@ class FocusStore:
     def forget(self, src):
         self.data.pop(self.key(src), None)
 
+    def renamed(self, moved):
+        """Photos (or cleaned copies) have other names now, {old path: new path}. Returns whether
+        anything here was about them."""
+        now = {self.key(a): str(b) for a, b in moved.items()}
+        recs = {b: self.data.pop(k, None) for k, b in now.items()}
+        hit = any(recs.values())
+        for b, r in recs.items():
+            hit = self.data.pop(self.key(b), None) is not None or hit    # an earlier photo of that name
+            if r is not None:
+                self.data[self.key(b)] = dict(r, src=b, **({"name": Path(b).name} if "name" in r else {}))
+        for r in self.data.values():
+            outs = r.get("outputs") or []
+            if any(self.key(o) in now for o in outs):
+                r["outputs"] = sorted(now.get(self.key(o), str(o)) for o in outs)
+                hit = True
+        return hit
+
 
 def _mtime(p):
     try:
@@ -1644,6 +1681,14 @@ class FocusService:
         """Find bursts across everything checked (cheap: uses stored measurements)."""
         with self.lock:
             return group_bursts(self.store.records(), lambda r: self.registry.get(r.get("camera", "Unknown camera")))
+
+    def renamed(self, moved):
+        """Photos have other names now, {old path: new path}: their results go with them."""
+        with self.lock:
+            if self.store.renamed(moved):
+                self.regroup()                         # bursts name their best photo
+                self.save_soon()
+            self.registry.renamed(moved)
 
     def training_set(self, camera):
         """(records, labels) for training this camera's model from your decisions:

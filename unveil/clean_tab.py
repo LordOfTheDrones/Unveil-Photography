@@ -5,6 +5,7 @@ IR_Hotpixel_Cleaner.pyw), so both clean identically and share the queue,
 settings and history."""
 from __future__ import annotations
 
+import os
 import queue
 import time
 from pathlib import Path
@@ -257,6 +258,16 @@ class CleanTab(QtWidgets.QWidget):
         self.files, n = L.merge_selection(self.files, new)
         self._show_files()
         self.status.emit(f"Added {n} file{'s' if n != 1 else ''}." if n else "No new photos or videos there.")
+
+    def photos_renamed(self, moved):
+        """The Library gave photos other names, {old path: new path}: follow in the lists."""
+        now = {os.path.normcase(os.path.abspath(a)): b for a, b in moved.items()}
+        new = lambda f: now.get(os.path.normcase(os.path.abspath(str(f))))
+        if any(new(f) for f in self.files):
+            self.files = [type(f)(new(f) or f) for f in self.files]
+            self._show_files()
+        if self.runner.photos_renamed(new):
+            self.refresh_queue()
 
     def _add_files_dialog(self):
         exts = " ".join(f"*{e}" for e in sorted(core.CLEANABLE_EXTS))
