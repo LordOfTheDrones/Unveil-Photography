@@ -18,6 +18,16 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.19
+  - Keywords from other programs show in the Library and are found by its search: those
+    saved inside a JPEG, PNG, TIFF, DNG or RAW file (not CR3 or HEIC), and those in a
+    DSC_0001.xmp file from Lightroom, Bridge and others. Unveil only reads them there. If
+    you remove one, that is noted in Unveil's own .xmp file, and the photo and the other
+    program's file stay as they are.
+  - Saved photos carry their keywords (Export and Develop selected, under Metadata), so
+    other programs and websites can find them. Untick Keywords to leave them out. If you
+    had chosen to save less than everything, they stay out until you tick it.
+
 New in 1.18.1
   A clean-up version: no new tools, but many problems fixed.
   - Broken files: an empty, cut-off or wrongly named photo or video is refused with the

@@ -1704,10 +1704,11 @@ def _run_banded(cur, steps, c, lo_all, hi_all, rows, progress, workers):
     return cur
 
 
-def save_result(path, img, src_path=None, quality=95, icc=b"", tags=None, keep_tags=()):
+def save_result(path, img, src_path=None, quality=95, icc=b"", tags=None, keep_tags=(), xmp=b""):
     """Save as 16-bit TIFF/PNG or 8-bit JPEG; copy EXIF from the source if exiftool exists.
     icc: colour profile to put in the file; tags: (main, exposure) tags to write
-    (ir_export.exif_tags); keep_tags: names of tags the copied EXIF must not replace."""
+    (ir_export.exif_tags); keep_tags: names of tags the copied EXIF must not replace;
+    xmp: an XMP block to put in the file (ir_xmp.packet)."""
     path = Path(path)
     ext = path.suffix.lower()
     # written under a temporary name and renamed when complete, so an interrupted
@@ -1720,6 +1721,8 @@ def save_result(path, img, src_path=None, quality=95, icc=b"", tags=None, keep_t
             main, sub = tags or ((), ())
             if icc:
                 main = [*main, (34675, 7, len(icc), icc)]
+            if xmp:
+                main = [*main, (700, 1, len(xmp), xmp)]
             ir_tiff.write_rgb16(tmp, data, main_tags=main, exif_tags=sub)
             ok = True
         except OSError:
@@ -1733,9 +1736,9 @@ def save_result(path, img, src_path=None, quality=95, icc=b"", tags=None, keep_t
         else:
             data = (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)
         ok = write_picture(tmp, cv2.cvtColor(data, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
-    if ok and (icc or tags) and ext not in (".tif", ".tiff"):
+    if ok and (icc or tags or xmp) and ext not in (".tif", ".tiff"):
         import ir_export
-        ir_export.embed(tmp, icc, ir_export.exif_block(*tags) if tags else b"")
+        ir_export.embed(tmp, icc, ir_export.exif_block(*tags) if tags else b"", xmp)
     if not ok:
         try:
             tmp.unlink()

@@ -312,12 +312,13 @@ def exif_block(main, sub):
     return bytes(out)
 
 
-def embed(path, icc=b"", exif=b""):
-    """Add a colour profile and an EXIF block to a JPEG or PNG file. The picture itself is
+def embed(path, icc=b"", exif=b"", xmp=b""):
+    """Add a colour profile, an EXIF block and an XMP block (ir_xmp.packet) to a JPEG or PNG file. The picture itself is
     copied as it is, not compressed again."""
     path = Path(path)
-    if not icc and not exif:
+    if not icc and not exif and not xmp:
         return
+    import ir_xmp
     d = path.read_bytes()
     if d[:2] == b"\xff\xd8":
         at = 2
@@ -326,6 +327,8 @@ def embed(path, icc=b"", exif=b""):
         parts = []
         if exif:
             parts.append((b"\xff\xe1", b"Exif\0\0" + exif))
+        if xmp:
+            parts.append((b"\xff\xe1", ir_xmp.jpeg_part(xmp)))
         if icc:
             parts.append((b"\xff\xe2", b"ICC_PROFILE\0\x01\x01" + icc))
         for _, p in parts:
@@ -336,7 +339,8 @@ def embed(path, icc=b"", exif=b""):
         at = 8 + 25                                    # after the header chunk
         chunk = lambda t, p: struct.pack(">I", len(p)) + t + p + struct.pack(">I", zlib.crc32(t + p))
         add = (chunk(b"iCCP", b"ICC profile\0\0" + zlib.compress(icc, 9)) if icc else b"") + \
-              (chunk(b"eXIf", exif) if exif else b"")
+              (chunk(b"eXIf", exif) if exif else b"") + \
+              (chunk(b"iTXt", ir_xmp.png_part(xmp)) if xmp else b"")
     else:
         raise ValueError("not a JPEG or PNG")
     path.write_bytes(d[:at] + add + d[at:])

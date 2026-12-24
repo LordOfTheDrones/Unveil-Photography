@@ -5,8 +5,10 @@ No GUI here (the controls are in export_panel.py)."""
 from __future__ import annotations
 
 import ir_export as X
+import ir_xmp
 
 from . import core
+from . import keywords as KW
 from .core import C
 
 SPACES = {"srgb": "sRGB", "srgb_icc": "sRGB, with its profile", "p3": "Display P3", "adobe": "Adobe RGB (1998)",
@@ -21,18 +23,19 @@ META = {"all": "Everything", "camera": "Camera details, no location", "copyright
         "none": "None"}
 DEFAULTS = {"space": "srgb", "sharpen": "off", "strength": "standard",
             "mark": "none", "mark_text": "", "mark_file": "", "mark_pos": "br", "mark_size": 4.0, "mark_opacity": 60.0,
-            "mark_colour": "auto", "meta": "all", "author": "", "copyright": ""}
+            "mark_colour": "auto", "meta": "all", "keywords": True, "author": "", "copyright": ""}
 _LISTS = {"space": SPACES, "sharpen": SHARPEN, "strength": STRENGTH, "mark": MARKS, "mark_pos": POSITIONS,
           "mark_colour": COLOURS, "meta": META}
 _RANGES = {"mark_size": (1, 50), "mark_opacity": (5, 100)}
 MARK_KEYS = tuple(k for k in DEFAULTS if k.startswith("mark"))
-META_KEYS = ("meta", "author", "copyright")
+META_KEYS = ("meta", "keywords", "author", "copyright")
 
 
 def clean(d):
     """All the choices, with the default for any that is missing or not understood."""
     out = dict(DEFAULTS)
-    for k, v in (d if isinstance(d, dict) else {}).items():
+    d = d if isinstance(d, dict) else {}
+    for k, v in d.items():
         if k in _LISTS:
             if isinstance(v, str) and v in _LISTS[k]:
                 out[k] = v
@@ -41,8 +44,12 @@ def clean(d):
                 out[k] = min(_RANGES[k][1], max(_RANGES[k][0], float(v)))
             except (TypeError, ValueError):
                 pass
+        elif k == "keywords":
+            out[k] = bool(v)
         elif k in out:
             out[k] = str(v or "").strip()
+    if "keywords" not in d and out["meta"] in ("camera", "copyright"):
+        out["keywords"] = False                         # chosen before Unveil 1.19, to say less
     return out
 
 
@@ -94,6 +101,8 @@ def describe(o):
         bits.append(f"metadata: {META[o['meta']][0].lower() + META[o['meta']][1:]}")
     elif o["author"] or o["copyright"]:
         bits.append("your author and copyright")
+    if o["meta"] != "none" and o["keywords"] != (o["meta"] == "all"):
+        bits.append("with keywords" if o["keywords"] else "without keywords")
     return ", ".join(bits)
 
 
@@ -134,10 +143,25 @@ def tags(o, meta):
     return (main, sub) if main or sub else None
 
 
+def _keywords(src):
+    """(the photo's keywords, whether the photo has any inside)."""
+    try:
+        return KW.for_export(src), bool(KW.inside(src))
+    except Exception as e:                              # the photo itself is still saved
+        core.alog(f"Couldn't read the keywords of {src}: {e}", "error", exc=True)
+        return [], False
+
+
 def save_photo(out, img, src, o=None, quality=95, meta=None):
-    """C.save_result with these choices (o: None or the defaults: exactly as without)."""
+    """C.save_result with these choices and the photo's keywords (o: None or the defaults, and
+    no keywords: exactly as without)."""
+    o = o or DEFAULTS
+    words, had = ([], False) if o["meta"] == "none" else _keywords(src)
+    xmp = ir_xmp.packet(words) if o["keywords"] else b""
+    # keywords are written here, never copied: some may have been taken away in the Library
+    no_copy = list(ir_xmp.EXIFTOOL_NAMES) if words or had else []
     if plain(o):
-        return C.save_result(out, img, src, quality=quality)
+        return C.save_result(out, img, src, quality=quality, keep_tags=no_copy, xmp=xmp)
     if meta is None:
         from . import lenses as LN
         meta = LN.meta_for(src)
@@ -147,4 +171,5 @@ def save_photo(out, img, src, o=None, quality=95, meta=None):
     if o["space"] != "srgb":
         keep += ["ColorSpace", "InteropIndex"]
     return C.save_result(out, apply(img, o), src if o["meta"] == "all" else None, quality=quality,
-                         icc=b"" if o["space"] == "srgb" else X.icc_profile(space), tags=tags(o, meta), keep_tags=keep)
+                         icc=b"" if o["space"] == "srgb" else X.icc_profile(space), tags=tags(o, meta),
+                         keep_tags=keep + no_copy, xmp=xmp)
