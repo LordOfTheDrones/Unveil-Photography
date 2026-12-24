@@ -33,7 +33,7 @@ from . import batch as BT
 from .develop_panels import Filmstrip, LookBrowser, ToolStrip
 from .widgets import (Section, SliderRow, FillSlider, Bridge, ElideLabel, PhotoCanvas, Toast, WrapBar, accent, button, choose_wb,
                       even, flat,
-                      hbox, hint, np_to_qimage, scroll_panel, title, tool_button, COLORS)
+                      hbox, hint, np_to_qimage, photo_hub, scroll_panel, title, tool_button, COLORS)
 
 Qt = QtCore.Qt
 
@@ -1276,6 +1276,7 @@ class DevelopTab(QtWidgets.QWidget):
         self._commit_edit()
         fresh = not self._undo and not DS.exists(path)
         LB.tags().set([path], tag)
+        photo_hub().looksChanged.emit([path])
         self._show_tag(tag)
         lib = getattr(self.main, "library", None)
         if lib is not None:
@@ -1612,6 +1613,7 @@ class DevelopTab(QtWidgets.QWidget):
             DS.put(self._settings_path, snap)
             self._baseline = snap
             self._remember_error = None
+            photo_hub().looksChanged.emit([self._settings_path])
             self.remember_lbl.setText(f"Settings for {Path(self._settings_path).name} remembered.")
             self.film.set_edited(self.src_info.get("original") or self._settings_path, True)
         except OSError as e:
@@ -1804,6 +1806,7 @@ class DevelopTab(QtWidgets.QWidget):
         try:
             g = C.measure_raw_wb(path, x / w, y / h, radius)
             name = LB.filter_wb().add(camera, tag, g, path)
+            photo_hub().looksChanged.emit(None)      # new photos with this filter look different now
         except (ValueError, OSError) as e:
             self._warn("White balance not saved", f"{str(e)[:1].upper()}{str(e)[1:]}. Click 'Save for this filter' and "
                        "try another spot.")
@@ -1830,6 +1833,7 @@ class DevelopTab(QtWidgets.QWidget):
             self.status.emit(f"Couldn't change the saved white balance: {e}")
             return
         core.alog(f"Develop: forgot the white balance for {camera}, {tag}")
+        photo_hub().looksChanged.emit(None)
         self._refresh_wb_lists()
         text = f"New photos with {what} start with the built-in white balance. This photo hasn't changed."
         self.toast.say("Saved white balance forgotten", text)

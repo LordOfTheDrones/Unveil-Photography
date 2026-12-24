@@ -18,6 +18,13 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.10
+  - Infrared thumbnails: the Library, Review and Develop's filmstrip show photos the way
+    you edited them. RAW photos with a filter tag but no edit show a quick look for that
+    filter (a red/blue swap for 550 to 720nm, black and white for 850nm). The camera's
+    picture shows until the new one is ready; each is made once and kept.
+    Library > "Infrared thumbnails" switches it off.
+
 New in 1.9
   - Your own white balance for each camera and filter: open a RAW photo of a grey or
     white card (or sunlit foliage) taken with the filter, choose the filter in the Look

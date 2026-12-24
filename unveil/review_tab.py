@@ -6,22 +6,17 @@ Deleting only ever removes the cleaned copies recorded in the cleaning
 history (to the Recycle Bin / Trash). Original photos are never touched."""
 from __future__ import annotations
 
-import hashlib
 import os
-import queue
 import threading
 import time
 from pathlib import Path
-
-import cv2
-import numpy as np
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
 from .core import F
-from .widgets import (Bridge, COLORS, ElideLabel, FillSlider, PhotoCanvas, Section, ThumbCache, accent, bar, button, even,
-                      hbox, hint, np_to_qimage, photo_grid, scrolled, splitter)
+from .widgets import (Bridge, COLORS, ElideLabel, FillSlider, PhotoCanvas, Section, ThumbCache, ThumbLoader, accent, bar, button,
+                      even, hbox, hint, np_to_qimage, photo_grid, scrolled, splitter)
 
 from . import review_util as RU  # photo loading and status texts
 
@@ -60,8 +55,6 @@ class ReviewTab(QtWidgets.QWidget):
         self.view = []
         self.items = {}               # src -> QListWidgetItem
         self.thumbs = ThumbCache()    # src -> QIcon, capped
-        self.thumb_q = queue.Queue()
-        self.wanted = set()
         self.stop = threading.Event()
         self.worker = None
         self.preview_token = 0
@@ -71,15 +64,10 @@ class ReviewTab(QtWidgets.QWidget):
         self.recs = []
         self._status_cache = {}
         self.spot = list(core.load_state().get("review_spot", []))
-        self.thumb_dir = core.data_dir() / "thumbs"
-        try:
-            self.thumb_dir.mkdir(parents=True, exist_ok=True)
-            core.alog(f"Review: thumbnail cache in {self.thumb_dir}")
-        except Exception as e:
-            core.alog(f"Review: no thumbnail cache ({e})", "warning")
-            self.thumb_dir = None
-        for _ in range(max(2, min(6, (os.cpu_count() or 4) // 2))):
-            threading.Thread(target=self._thumb_worker, daemon=True, name="review-thumbs").start()
+        self.loader = ThumbLoader(self.thumbs, max(2, min(4, (os.cpu_count() or 4) // 2)), False, "review-thumbs")
+        self.loader.ready.connect(self._thumb_ready)
+        self.loader.again.connect(lambda: self.isVisible() and self.want_timer.start())
+        self.thumb_dir = self.loader.dir
         threading.Thread(target=self._prune_thumb_cache, daemon=True, name="thumb-prune").start()
         QtCore.QTimer.singleShot(0, self.refresh)
 
@@ -333,16 +321,6 @@ class ReviewTab(QtWidgets.QWidget):
         elif kind == "scan_done":
             self.scan_btn.setEnabled(True)
             self.stop_btn.setEnabled(False)
-        elif kind == "thumb":
-            src, img = payload
-            icon = QtGui.QIcon(QtGui.QPixmap.fromImage(img))
-            for gone in self.thumbs.put(src, icon):
-                old = self.items.get(gone)
-                if old is not None:
-                    old.setIcon(self.thumbs.placeholder())
-            it = self.items.get(src)
-            if it is not None:
-                it.setIcon(icon)
         elif kind == "preview":
             token, img, box = payload
             if token == self.preview_token:
@@ -528,23 +506,7 @@ class ReviewTab(QtWidgets.QWidget):
             rows.update(range(last + 1, min(g.count(), last + 1 + cols * 2)))
         for row in sorted(rows):
             src = g.item(row).data(Qt.UserRole)["src"]
-            if src in self.thumbs:
-                self.thumbs.touch(src)
-                continue
-            if src in self.wanted:
-                continue
-            self.wanted.add(src)
-            self.thumb_q.put(src)
-
-    def _cache_path(self, src):
-        if self.thumb_dir is None:
-            return None
-        try:
-            st = os.stat(src)
-        except OSError:
-            return None
-        key = f"{os.path.normcase(os.path.abspath(src))}|{st.st_size}|{int(st.st_mtime)}|{TW}x{TH}|upright" + ("|colour" if str(src).lower().endswith(".cr3") else "")   # CR3 were grey before 1.7.2
-        return self.thumb_dir / (hashlib.md5(key.encode("utf-8")).hexdigest() + ".jpg")
+            self.loader.want(src)
 
     def _prune_thumb_cache(self, keep=20000):
         """Keep the thumbnail cache from growing without limit (oldest go first)."""
@@ -559,31 +521,19 @@ class ReviewTab(QtWidgets.QWidget):
         except OSError:
             pass
 
-    def _thumb_worker(self):
-        while True:
-            src = self.thumb_q.get()
-            try:
-                cp = self._cache_path(src)
-                rgb = None
-                if cp is not None and cp.exists():
-                    bgr = cv2.imdecode(np.fromfile(str(cp), np.uint8), cv2.IMREAD_COLOR)
-                    if bgr is not None:
-                        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                if rgb is None:
-                    rgb = RU.fit(RU.load_rgb(src, max(TW, TH) * 2), TW, TH)
-                    if cp is not None:
-                        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR),
-                                               [cv2.IMWRITE_JPEG_QUALITY, 85])
-                        if ok:
-                            try:
-                                buf.tofile(str(cp))
-                            except Exception as e:
-                                core.alog(f"Review: can't cache thumbnail {cp}: {e}", "warning")
-                self.bridge.message.emit("thumb", (src, np_to_qimage(rgb)))
-            except Exception as e:
-                core.alog(f"Review: thumbnail failed for {src}: {e}", "warning")
-            finally:
-                self.wanted.discard(src)
+    def _thumb_ready(self, src, img):
+        icon = QtGui.QIcon(QtGui.QPixmap.fromImage(img))
+        for gone in self.thumbs.put(src, icon):
+            old = self.items.get(gone)
+            if old is not None:
+                old.setIcon(self.thumbs.placeholder())
+        it = self.items.get(src)
+        if it is not None:
+            it.setIcon(icon)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.want_timer.start()
 
     def _current(self):
         it = self.grid.currentItem()

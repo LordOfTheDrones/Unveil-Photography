@@ -3,7 +3,6 @@ browser (a thumbnail of the photo in every look) and the filmstrip below the pho
 from __future__ import annotations
 
 import os
-import queue
 import threading
 from pathlib import Path
 
@@ -13,7 +12,7 @@ from . import core
 from . import develop_store as DS
 from . import library as LB
 from . import review_util as RU
-from .widgets import COLORS, Bridge, Section, ThumbCache, icon, np_to_qimage, tool_button
+from .widgets import COLORS, Bridge, Section, ThumbCache, ThumbLoader, icon, tool_button
 
 Qt = QtCore.Qt
 
@@ -301,9 +300,9 @@ class Filmstrip(QtWidgets.QWidget):
         self.token = 0
         self.thumbs = ThumbCache(400)
         self.items = {}
-        self.wanted = set()
-        self.q = queue.LifoQueue()
-        self.worker = None
+        self.loader = ThumbLoader(self.thumbs, 1, name="filmstrip-thumbs")
+        self.loader.ready.connect(self._thumb_ready)
+        self.loader.again.connect(lambda: self.isVisible() and self.timer.start())
         self.bridge = Bridge()
         self.bridge.message.connect(self._on_message)
         lay = QtWidgets.QHBoxLayout(self)
@@ -434,36 +433,24 @@ class Filmstrip(QtWidgets.QWidget):
         vis = self.list.viewport().rect().adjusted(-200, 0, 400, 0)
         for i in range(self.list.count()):
             it = self.list.item(i)
-            p = it.data(NAME)["path"]
-            if p in self.wanted or p in self.thumbs or not vis.intersects(self.list.visualItemRect(it)):
-                continue
-            self.wanted.add(p)
-            self.q.put(p)
-        if self.wanted and self.worker is None:
-            self.worker = threading.Thread(target=self._work, daemon=True, name="filmstrip-thumbs")
-            self.worker.start()
+            if vis.intersects(self.list.visualItemRect(it)):
+                e = it.data(NAME)
+                self.loader.want(e["path"], (e["twin"],))
 
     def showEvent(self, e):
         self.timer.start()
         super().showEvent(e)
 
-    def _work(self):
-        d = core.data_dir() / "thumbs"
-        try:
-            d.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            d = None
-        while True:
-            p = self.q.get()
-            if p is None:
-                return
-            try:
-                self.bridge.message.emit("thumb", (p, np_to_qimage(RU.thumbnail(p, d))))
-            except Exception as e:
-                core.alog(f"Develop: thumbnail failed for {p}: {e}", "warning")
-
     def close_strip(self):
-        self.q.put(None)
+        self.loader.close()
+
+    def _thumb_ready(self, p, img):
+        ic = QtGui.QIcon(QtGui.QPixmap.fromImage(img))
+        for gone in self.thumbs.put(p, ic):
+            if gone in self.items:
+                self.items[gone].setIcon(QtGui.QIcon())
+        if p in self.items:
+            self.items[p].setIcon(ic)
 
     def _on_message(self, kind, payload):
         if kind == "folder":
@@ -472,12 +459,3 @@ class Filmstrip(QtWidgets.QWidget):
                 self._fill(entries)
             else:
                 self._buttons()
-        elif kind == "thumb":
-            p, img = payload
-            self.wanted.discard(p)
-            ic = QtGui.QIcon(QtGui.QPixmap.fromImage(img))
-            for gone in self.thumbs.put(p, ic):
-                if gone in self.items:
-                    self.items[gone].setIcon(QtGui.QIcon())
-            if p in self.items:
-                self.items[p].setIcon(ic)
