@@ -58,10 +58,13 @@ class LibraryTab(QtWidgets.QWidget):
         self.importing = 0              # photos being copied from a card
         self.batch_left = 0             # photos still to develop in a batch
         self.batch_stop = threading.Event()
+        self.pasting = 0                # photos an edit is being pasted onto
+        self._pastes = []               # what the last pastes changed, for Undo paste
         self._build()
         self.loader = ThumbLoader(self.thumbs, 2, name="library-thumbs")
         self.loader.ready.connect(self._thumb_ready)
         self.loader.again.connect(self._thumbs_again)
+        photo_hub().looksChanged.connect(self._mark_edited)
         QtCore.QTimer.singleShot(0, self._restore)
 
     # ================================================================ layout
@@ -154,6 +157,14 @@ class LibraryTab(QtWidgets.QWidget):
         s.row(even(2, button("Compare", self.compare, "Look at the selected photos side by side with linked zoom (C)"),
                    button("Full screen", lambda: self.view_large(True),
                           "The selected photo on the whole screen; Left / Right for the others (F11)")))
+        self.paste_btn = button("Paste edit...", self.paste_edit,
+                                "Give the selected photos the copied edit, or parts of it. Nothing is exported "
+                                "(Ctrl+Shift+V)")
+        self.unpaste_btn = button("Undo paste", self.undo_paste, "Give the photos of the last paste their own edits back")
+        self.unpaste_btn.hide()
+        s.row(even(2, button("Copy edit", self.copy_edit,
+                             "Copy the Develop settings of the photo you clicked last (Ctrl+Shift+C)"), self.paste_btn,
+                   (self.unpaste_btn, 2)))
         s.row(even(2, button("Clean selected...", self.clean_selected), self.batch_btn,
                    button("Send to GIMP", self.send_gimp), button("Show in folder", self.show_in_folder),
                    (self.batch_stop_btn, 2)))
@@ -251,7 +262,8 @@ class LibraryTab(QtWidgets.QWidget):
 
         keys = [(Qt.Key_0 + n, lambda n=n: self.rate(n)) for n in range(6)] + [(Qt.Key_R, lambda: self.rate(-1))]
         keys += [(Qt.Key_F1 + i, lambda lab=lab: self.toggle_label(lab)) for i, lab in enumerate(LB.LABELS)]
-        keys += [(Qt.Key_C, self.compare), (Qt.Key_F11, lambda: self.view_large(True))]
+        keys += [(Qt.Key_C, self.compare), (Qt.Key_F11, lambda: self.view_large(True)),
+                 ("Ctrl+Shift+C", self.copy_edit), ("Ctrl+Shift+V", self.paste_edit)]
         for key, fn in keys:
             sc = QtGui.QShortcut(QtGui.QKeySequence(key), self)
             sc.setContext(Qt.WidgetWithChildrenShortcut)
@@ -261,6 +273,8 @@ class LibraryTab(QtWidgets.QWidget):
         out = []
         if self.importing:
             out.append((f"Copying {self.importing} photos from the memory card (Library tab)", True))
+        if self.pasting:
+            out.append((f"Pasting an edit onto {self.pasting} photos (Library tab)", True))
         if self.batch_left:
             out.append((f"Developing {self.batch_left} more photos (Library tab, Develop selected)", True))
         return out
@@ -714,6 +728,10 @@ class LibraryTab(QtWidgets.QWidget):
             self.batch_left = left
             self.batch_lbl.setText(f"Developing {i} of {n}: {Path(src).name}" + (f" - failed: {err}" if err else ""))
             self.status.emit(f"Develop selected: {i} of {n} done")
+        elif kind == "paste_progress":
+            self.status.emit("Pasting the edit: {} of {}".format(*payload))
+        elif kind == "paste_done":
+            self._paste_done(*payload)
         elif kind == "batch_done":
             self._batch_done(*payload)
         elif kind == "sim_progress":
@@ -753,6 +771,7 @@ class LibraryTab(QtWidgets.QWidget):
         n = len(sel)
         same = {e.get("tag") or "" for e in sel}
         menu = QtWidgets.QMenu(self)
+        menu.setToolTipsVisible(True)
         head = menu.addAction(f"Filter for {n} photo{'s' if n != 1 else ''}:" if n > 1 else "Filter:")
         head.setEnabled(False)
         grp = QtGui.QActionGroup(menu)
@@ -766,6 +785,10 @@ class LibraryTab(QtWidgets.QWidget):
             menu.addSeparator()
             note = menu.addAction("(the selection has mixed filters)")
             note.setEnabled(False)
+        menu.addSeparator()
+        menu.addAction("Copy edit", self.copy_edit)
+        a = menu.addAction(f"Paste edit onto {n} photos..." if n > 1 else "Paste edit...", self.paste_edit)
+        a.setEnabled(bool(self.main.develop._clip_settings))
         self._menu = menu                                      # kept for the self-test
         menu.popup(self.grid.viewport().mapToGlobal(pos))
 
@@ -1035,6 +1058,119 @@ class LibraryTab(QtWidgets.QWidget):
                          "run it from the Clean tab.")
 
     # ================================================================ batch develop
+    # ================================================================ copying edits between photos
+    def copy_edit(self):
+        """Hold the clicked photo's Develop settings, for pasting here or in Develop."""
+        sel = self._selected()
+        if not sel:
+            self.status.emit("Select a photo first.")
+            return
+        dev = self.main.develop
+        dev.flush_settings()
+        path, own = BT.source_for(sel[-1])
+        if own is None:
+            self.status.emit(f"{Path(sel[-1]['path']).name} has no edit yet: open it in Develop first.")
+            return
+        dev.hold_settings({k: v for k, v in own.items() if k not in ("path", "when")}, path)
+        self.status.emit(f"Copied the edit of {Path(path).name}. Select the photos to give it to and click "
+                         "'Paste edit...'.")
+
+    def paste_edit(self, sel=None):
+        from . import edit_copy as EC
+        from .develop_panels import PasteDialog
+        sel = self._selected() if not isinstance(sel, list) else sel
+        dev = self.main.develop
+        if self.pasting:
+            self.status.emit("The last paste is still running.")
+            return
+        if not dev._clip_settings:
+            self.status.emit("Copy an edit first: select a photo you have edited and click 'Copy edit'.")
+            return
+        dev.flush_settings()
+        source = dev._clip_settings
+        todo = EC.targets(sel, dev._clip_path)
+        if not todo:
+            self.status.emit("Select the photos to give the edit to first." if not sel else
+                             "That is the photo the edit comes from: select other photos.")
+            return
+        d = PasteDialog(self, dev._clip_name, source, len(todo), sum(1 for t in todo if t[2]))
+        if d.exec() != QtWidgets.QDialog.Accepted:
+            return
+        parts = d.parts()
+        self.pasting = len(todo)
+        self.paste_btn.setEnabled(False)
+        core.alog(f"Library: pasting the edit of {dev._clip_name} onto {len(todo)} photos ({', '.join(parts)})")
+
+        def work():
+            step = max(1, len(todo) // 20)
+            res = EC.paste(todo, source, parts, lambda i, n: self.bridge.message.emit("paste_progress", (i, n))
+                           if i % step == 0 else None)
+            self.bridge.message.emit("paste_done", (res, len(todo)))
+        threading.Thread(target=work, daemon=False, name="paste-edit").start()
+
+    def _paste_done(self, res, n):
+        from . import edit_copy as EC
+        self.pasting = 0
+        self.paste_btn.setEnabled(True)
+        done = res["done"]
+        text = f"Pasted the edit onto {len(done)} photo{'s' if len(done) != 1 else ''}."
+        if res["same"]:
+            text += f" {res['same']} already had it."
+        labels = {p[0]: p[1].lower() for p in EC.PARTS}
+        for part, k in res["left"].items():
+            text += f" {k} kept without the {labels[part]}, which are placed for a photo of another size."
+        if res["failed"]:
+            text += f" {len(res['failed'])} failed - see the log."
+            for p, err in res["failed"]:
+                core.alog(f"Library: couldn't paste onto {p}: {err}", "error")
+        self.batch_lbl.setText(text)
+        self.status.emit(text)
+        if done:
+            self._pastes.append(done)
+            del self._pastes[:-10]
+            self._edits_changed({p: after for p, (_b, after) in done.items()})
+        self._show_unpaste()
+
+    def undo_paste(self):
+        from . import edit_copy as EC
+        if not self._pastes or self.pasting:
+            return
+        self.main.develop.flush_settings()
+        back, kept = EC.take_back(self._pastes.pop())
+        text = f"{len(back)} photo{'s have their' if len(back) != 1 else ' has its'} own edit back."
+        if kept:
+            text += f" {len(kept)} edited again since then {'were' if len(kept) != 1 else 'was'} left as {'they are' if len(kept) != 1 else 'it is'}."
+        self.batch_lbl.setText(text)
+        self.status.emit(text)
+        core.alog(f"Library: undid a paste ({len(back)} photos, {len(kept)} kept)")
+        self._edits_changed(back)
+        self._show_unpaste()
+
+    def _show_unpaste(self):
+        self.unpaste_btn.setVisible(bool(self._pastes))
+
+    def _edits_changed(self, now):
+        """These photos ({path: edit or None}) have another edit: Develop, the marks and thumbnails follow."""
+        self.main.develop.settings_written(now)
+        photo_hub().looksChanged.emit(list(now))
+
+    def _mark_edited(self, paths):
+        """Show which of these photos have an edit now (also after a change in Develop)."""
+        if not paths:
+            return
+        norm = lambda p: os.path.normcase(os.path.abspath(str(p)))
+        keys = {norm(p) for p in paths}
+        hit = []
+        for e in getattr(self, "entries", []):
+            files = [f for f in (e["path"], e["twin"], *e["outputs"]) if f]
+            if keys & {norm(f) for f in files}:
+                dev = any(DS.exists(f) for f in files)
+                if dev != e["dev"]:
+                    e["dev"] = dev
+                    hit.append(e)
+        if hit:
+            self._update_items(hit)
+
     def batch_dialog(self, sel=None, mode=None):
         sel = self._selected() if sel is None else sel
         if not sel:

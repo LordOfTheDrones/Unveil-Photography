@@ -2394,6 +2394,213 @@ def _():
     return "3 photos tagged 720nm in one go; mixed selection flagged; untag works"
 
 
+@check("paste edit: chosen parts only, own edits kept, undo, spots of another size")
+def _():
+    from unveil import develop_store as DS, edit_copy as EC, library as LB
+    d = TMP / "pasteparts"
+    d.mkdir(exist_ok=True)
+    files = [d / f"DSC_{1500 + i}.jpg" for i in range(4)]
+    for f in files:
+        f.write_bytes(b"x")
+    # every setting belongs to exactly one part
+    keys = [k for p in EC.NAMES for k in EC.keys_of(p)]
+    assert sorted(keys + ["spots_ref"]) == sorted(C.default_params()), set(C.default_params()) ^ set(keys)
+    top = [k for p in EC.PARTS for k in p[4]]
+    assert sorted(top + ["params", "trim"]) == sorted(EC.fresh(files[0])), top
+    ell = {"type": "ellipse", "x": 0, "y": 0, "rx": 50, "ry": 50, "angle": 0, "feather": 0.3}
+    src = EC.fresh(files[0])
+    src.update(look="A look", steps=[{"op": "x"}], raw_wb="Hoya R72 infrared")
+    src["params"].update(hue=40, exposure=1.0, crop=[0.1, 0.1, 0.9, 0.9], sharpen=30, vignette=-20, foliage_hue=15,
+                         spots=[{"x": 5, "y": 5, "r": 9}], spots_ref=[600, 400])
+    own = EC.fresh(files[1])
+    own["params"].update(exposure=-0.5, sharpen=80, angle=2.0, local=[{"name": "m", "shapes": [ell]}],
+                         spots_ref=[3000, 2000])
+    own["trim"] = [1, 5]
+    got, left = EC.merge(own, src, ["look", "raw_wb"])
+    p = got["params"]
+    assert not left and (got["look"], got["raw_wb"], got["steps"]) == ("A look", "Hoya R72 infrared", [{"op": "x"}])
+    assert (p["hue"], p["vignette"], p["foliage_hue"]) == (40, -20, 15) and got["trim"] == [1, 5]
+    assert (p["exposure"], p["sharpen"], p["angle"], p["crop"], p["spots"]) == (-0.5, 80, 2.0, None, [])
+    assert own["params"]["hue"] == 0 and own["look"] == EC.NO_LOOK, "the originals aren't touched"
+    # spots placed for a 600 px photo don't go beside masks placed for a 3000 px one
+    got, left = EC.merge(own, src, ["spots", "crop"])
+    assert left == ["spots"] and got["params"]["spots"] == [] and got["params"]["spots_ref"] == [3000, 2000]
+    assert got["params"]["crop"] == [0.1, 0.1, 0.9, 0.9]
+    got, left = EC.merge(own, src, ["spots", "masks"])
+    assert not left and got["params"]["spots_ref"] == [600, 400] and got["params"]["local"] == []
+    got, left = EC.merge(EC.fresh(files[2]), src, ["spots"])
+    assert not left and got["params"]["spots_ref"] == [600, 400] and len(got["params"]["spots"]) == 1
+    assert EC.used(src, "look") and EC.used(src, "crop") and not EC.used(src, "masks") and not EC.used(src, "tone")
+    # onto photos: one with an edit, one tagged, one without anything; the edit's own photo is left out
+    DS.put(files[0], src)
+    DS.put(files[1], own)
+    before = DS.get(files[1])
+    LB.tags().set([files[2]], "590")
+    entries = [{"path": f, "twin": None, "outputs": [], "tag": LB.tags().get(f)} for f in files]
+    todo = EC.targets(entries, files[0])
+    assert [t[0] for t in todo] == files[1:]
+    res = EC.paste(todo, src, ["look"])
+    assert len(res["done"]) == 3 and not res["failed"] and not res["same"]
+    assert DS.get(files[1])["params"]["sharpen"] == 80 and DS.get(files[1])["look"] == "A look"
+    assert DS.get(files[2])["raw_wb"] == LB.wb_for(files[2], "590") and DS.get(files[3])["raw_wb"] == "As shot (camera)"
+    assert DS.get(files[2])["params"]["gamut"] == "soft"
+    again = EC.paste(EC.targets(entries, files[0]), src, ["look"])
+    assert again["same"] == 3 and not again["done"]
+    # taking it back: a photo edited since then stays; the others are exactly as before
+    later = dict(DS.get(files[3]), look="changed later")
+    DS.put(files[3], later)
+    back, kept = EC.take_back(res["done"])
+    assert kept == [str(files[3])] and DS.get(files[3])["look"] == "changed later"
+    assert DS.get(files[1]) == before and not DS.exists(files[2])
+    LB.tags().set([files[2]], "")
+    # one that can't be written doesn't stop the others
+    real = DS.put
+
+    def put(path, s):
+        if Path(path) == files[1]:
+            raise OSError("disk full")
+        real(path, s)
+    DS.put = put
+    try:
+        res = EC.paste(EC.targets(entries, files[0]), src, ["look"])
+    finally:
+        DS.put = real
+    assert [f for f, _e in res["failed"]] == [str(files[1])] and str(files[2]) in res["done"]
+    for f in files:
+        DS.forget(f)
+
+
+@check("Library: copy an edit, paste it onto several photos, Undo paste; the open photo follows (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import core, develop_store as DS, library_tab as LT, develop_panels as DP, edit_copy as EC
+    from unveil.app import MainWindow
+
+    def wait(cond, secs=30):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            if cond():
+                return
+            time.sleep(0.01)
+        raise AssertionError("timed out")
+    d = TMP / "pasteui"
+    d.mkdir(exist_ok=True)
+    files = [d / f"DSC_{1600 + i}.png" for i in range(4)]
+    for i, f in enumerate(files):
+        cv2.imwrite(str(f), cv2.cvtColor(scene(300, 200, 90 + i), cv2.COLOR_RGB2BGR))
+    w = MainWindow()
+    real = DP.PasteDialog.exec
+    asked = []
+
+    def answer(dlg):
+        asked.append((dlg.windowTitle(), dlg.parts()))
+        for k, b in dlg.boxes.items():
+            b.setChecked(k in want)
+        dlg.accept()
+        return QtWidgets.QDialog.Accepted
+    DP.PasteDialog.exec = answer
+    try:
+        core.save_state({"paste_parts": None})
+        lib, dv = w.library, w.develop
+        w.show()
+        lib.open_folder(d)
+        wait(lambda: len(getattr(lib, "entries", [])) == 4)
+
+        def select(*names):
+            lib.grid.clearSelection()
+            for i in range(lib.grid.count()):
+                it = lib.grid.item(i)
+                if Path(lib._entry(it)["path"]) in names:
+                    it.setSelected(True)
+        # nothing copied, or nothing to copy: said, not asked
+        dv._clip_settings = None
+        select(files[1])
+        lib.paste_edit()
+        lib.copy_edit()
+        assert not asked and dv._clip_settings is None
+        # an edit made in Develop, copied in the Library
+        dv.load(files[0])
+        wait(lambda: not dv.loading and dv.src is not None)
+        dv._slider_moved("hue", 50, False)
+        dv._slider_moved("sharpen", 40, False)
+        dv._commit_edit()
+        select(files[0])
+        lib.copy_edit()
+        assert dv._clip_name == files[0].name and dv.paste_btn.isEnabled() and dv.part_btn.isEnabled()
+        # the photo open in Develop is one of those that get it
+        dv.load(files[1])
+        wait(lambda: not dv.loading and str(dv.src_info["path"]) == str(files[1]))
+        dv._reset_look_params() if dv.params["hue"] else None
+        dv._slider_moved("hue", 0, False)
+        dv._slider_moved("sharpen", 7, False)
+        dv._commit_edit()
+        want = ["look"]
+        select(*files)
+        lib.paste_edit()
+        wait(lambda: not lib.pasting)
+        # parts this edit doesn't use aren't ticked: pasting them would only clear the others' own
+        assert asked[0][1] == ["look", "raw_wb", "raw", "detail"] and len(asked) == 1, asked
+        assert set(EC.FIRST) - set(asked[0][1]) <= set(core.load_state()["paste_parts"]), "but stay the usual choice"
+        assert dv.params["hue"] == 50 and dv.params["sharpen"] == 7 and dv.sliders["hue"].value() == 50
+        for f in files[1:]:
+            assert DS.get(f)["params"]["hue"] == 50, f
+        assert DS.get(files[2])["params"]["sharpen"] == 0
+        marked = lambda: {Path(e["path"]) for e in lib.entries if e["dev"]}
+        assert marked() == set(files) and not lib.unpaste_btn.isHidden()
+        assert "3 photos" in lib.batch_lbl.text(), lib.batch_lbl.text()
+        dv.undo()                                                # in Develop it is one step
+        assert (dv.params["hue"], dv.params["sharpen"]) == (0, 7), (dv.params["hue"], dv.params["sharpen"])
+        dv.redo()
+        assert dv.params["hue"] == 50, "redo"
+        dv.flush_settings()
+        # Undo paste: everything as before, also on screen
+        lib.undo_paste()
+        assert dv.params["hue"] == 0 and dv.params["sharpen"] == 7, (dv.params["hue"], lib.batch_lbl.text())
+        assert DS.get(files[1])["params"]["hue"] == 0 and not DS.exists(files[2]) and not DS.exists(files[3]), \
+            [bool(DS.exists(f)) for f in files]
+        assert lib.unpaste_btn.isHidden() and marked() == set(files[:2]), marked()
+        # pasted while a photo is opening: it still ends up with the new edit
+        want = ["look", "detail"]
+        dv.load(files[2])
+        select(files[2])
+        lib.paste_edit()
+        assert asked[-1][1] == ["look"], ("the ticks are remembered", asked)
+        wait(lambda: not lib.pasting and not dv.loading and not dv._late_settings
+             and str(dv.src_info["path"]) == str(files[2]) and dv.params["hue"] == 50)
+        dv.flush_settings()
+        assert dv.params["sharpen"] == 40 and DS.get(files[2])["params"]["hue"] == 50, dv.params["sharpen"]
+        # part of an edit in Develop, and from Develop onto the Library's selection
+        dv.load(files[3])
+        wait(lambda: not dv.loading and str(dv.src_info["path"]) == str(files[3]))
+        dv._slider_moved("hue", 5, False)
+        dv._slider_moved("sharpen", 0, False)
+        want = ["detail"]
+        dv.paste_part()
+        assert dv.params["sharpen"] == 40 and dv.params["hue"] == 5
+        select(files[1], files[3])
+        dv.paste_more()
+        wait(lambda: not lib.pasting)
+        got = DS.get(files[1])["params"]
+        assert got["sharpen"] == 40 and got["hue"] == 0 and dv._clip_name == files[3].name
+        # the menu
+        lib._grid_menu(lib.grid.visualItemRect(lib.grid.item(0)).center())
+        assert any(a.text().startswith("Paste edit") and a.isEnabled() for a in lib._menu.actions())
+        lib._menu.close()
+    finally:
+        DP.PasteDialog.exec = real
+        core.save_state({"paste_parts": None})
+        for f in files:
+            DS.forget(f)
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+
+
 @check("start-up: splash shows first, steps through loading, then closes on the window (needs Qt)")
 def _():
     try:

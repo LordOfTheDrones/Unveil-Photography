@@ -18,6 +18,11 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.14
+  - Copy edit and Paste edit (Library): give any number of photos another photo's edit without
+    exporting them, and tick which parts they get (look, white balance, crop, masks ...).
+    Undo paste gives them their own edits back. In Develop: Paste part, and To more photos.
+
 New in 1.13.1
   - Pick skin takes several places (Add skin), as a face and a hand are often in different
     light, and reaches less far around each, so clothes and walls keep more of the look.
