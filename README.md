@@ -41,6 +41,19 @@ Unveil is free software under the GNU General Public License v3.0; see [LICENSE]
 
 ## Third-party parts
 
-- `Models/face_detection_yunet_2023mar.onnx`: YuNet face detector from [OpenCV Zoo](https://github.com/opencv/opencv_zoo) (MIT licence).
+- `Models/face_detection_yunet_2023mar.onnx`: YuNet face detector from [OpenCV Zoo](https://github.com/opencv/opencv_zoo), copyright (c) 2020 Shiqi Yu, MIT licence. The licence text is in [Models/face_detection_yunet_LICENSE.txt](Models/face_detection_yunet_LICENSE.txt).
 - The Photoshop action packs Unveil can read (Kolari Vision, Rob Shea) aren't included; see [Actions/README.md](Actions/README.md).
 - Lens and noise profiles come from a local Darktable install (lensfun, noiseprofiles.json), when present.
+- The Python libraries in [requirements.txt](requirements.txt) are installed separately, each under its own licence.
+
+## Credits
+
+Ideas and published methods Unveil builds on, with its own code:
+
+- [Lightcraft IR](https://github.com/irchrome/lightcraft): ideas for features and for the Develop layout; see [ROADMAP.md](ROADMAP.md).
+- [Darktable](https://www.darktable.org): the ideas behind the sigmoid tone curve, the tone equalizer and the scopes.
+- [lensfun](https://lensfun.github.io): the lens correction formulas and profile format.
+- Tutorials and actions by Kolari Vision, LifePixel and Rob Shea: the starting points for many of the built-in looks. The looks are Unveil's own recreations.
+- Published work: the guided filter and dark-channel haze removal (He et al.), the blur measure of Crete-Roffet et al. (2007), patch-based filling (Wexler, Shechtman and Irani, 2007) with PatchMatch (Barnes et al., 2009), and the ACES 1.3 Reference Gamut Compression curve.
+
+Unveil is an independent project. It is not affiliated with, sponsored by or endorsed by Kolari Vision, LifePixel, Rob Shea, Adobe or anyone else named here or in the program. Their names only describe which filter, method or style a setting is meant for, and trademarks belong to their owners.

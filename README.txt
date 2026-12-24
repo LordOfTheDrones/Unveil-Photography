@@ -348,3 +348,9 @@ Videos (AVI, MOV, MP4)
 
 Your original photos are never changed. Deleting in Review only sends cleaned
 copies to the Recycle Bin.
+
+Credits
+  Face detection: YuNet, copyright (c) 2020 Shiqi Yu, MIT licence (see
+  Models/face_detection_yunet_LICENSE.txt). README.md lists the other sources.
+  Unveil is not affiliated with or endorsed by Kolari Vision, LifePixel, Rob Shea,
+  Adobe or anyone else it names; the names only describe a filter, method or style.

@@ -74,6 +74,7 @@ cp -f "$SRC/Unveil.pyw" "$SRC"/ir_*.py "$SRC/hotpixels_D90.npz" "$SRC/icon.png" 
 [[ -f "$SRC/README-Linux.md" ]] && cp -f "$SRC/README-Linux.md" "$APP/"
 mkdir -p "$APP/Models"                # optional face model files go here (kept on reinstall)
 [[ -f "$SRC/Models/README.txt" ]] && cp -f "$SRC/Models/README.txt" "$APP/Models/"
+cp -f "$SRC"/Models/*LICENSE.txt "$APP/Models/" 2>/dev/null || true
 cp -f "$SRC"/Models/*.onnx "$SRC"/Models/*.xml "$APP/Models/" 2>/dev/null || true
 if [[ -d "$SRC/Models/blur" ]]; then       # starting blur models (copied into your settings only if missing)
     mkdir -p "$APP/Models/blur" && cp -f "$SRC"/Models/blur/*.json "$APP/Models/blur/" 2>/dev/null || true
