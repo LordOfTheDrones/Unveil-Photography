@@ -170,6 +170,202 @@ def _():
     assert LB.read_sidecar(g) == (2, ["blue"]) and "darktable:history" in t
 
 
+@check("keywords: saved in the sidecar beside ratings and Darktable's own data, the photo untouched")
+def _():
+    import threading
+    import xml.etree.ElementTree as ET
+    from unveil import keywords as KW
+    from unveil import library as LB
+    assert KW.split(" Forest, winter ;forest,, two  words\n a|b ") == ["Forest", "winter", "two words", "a b"]
+    d = TMP / "keywords"
+    d.mkdir()
+    f = d / "Tom & Ann.NEF"
+    f.write_bytes(b"raw")
+    KW.edit(f, ["Café", "R&D <x>", "sea"])
+    ET.fromstring(LB.sidecar(f).read_bytes())
+    assert KW.of_photo([f]) == ["Café", "R&D <x>", "sea"]
+    before = LB.sidecar(f).read_bytes()
+    KW.edit(f, ["SEA"], ["nothing"])                             # there already: the file isn't written again
+    assert LB.sidecar(f).read_bytes() == before
+    LB.write_sidecar(f, rating=3, labels=["blue"])
+    KW.edit(f, ["night"], ["café"])
+    assert KW.of_photo([f]) == ["R&D <x>", "sea", "night"] and LB.read_sidecar(f) == (3, ["blue"])
+    KW.edit(f, (), ["r&d <x>", "sea", "night"])
+    assert KW.of_photo([f]) == [] and LB.read_sidecar(f) == (3, ["blue"])
+    ET.fromstring(LB.sidecar(f).read_bytes())
+    assert f.read_bytes() == b"raw"
+    # Darktable's sidecar: its history stays, its tag tree follows, line endings stay
+    g = d / "b.NEF"
+    g.write_bytes(b"raw")
+    head = ('<x:xmpmeta xmlns:x="adobe:ns:meta/">\r\n<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description rdf:about="a > b" xmlns:dc="http://purl.org/dc/elements/1.1/" '
+            'xmlns:lr="http://ns.adobe.com/lightroom/1.0/" xmlns:darktable="http://darktable.sf.net/"')
+    LB.sidecar(g).write_bytes((head + '><darktable:history><rdf:Seq><rdf:li darktable:num="0"/></rdf:Seq>'
+                               '</darktable:history><dc:subject><rdf:Seq><rdf:li>places</rdf:li><rdf:li>France</rdf:li>'
+                               '<rdf:li>Nice</rdf:li></rdf:Seq></dc:subject><lr:hierarchicalSubject><rdf:Bag><rdf:li>'
+                               'places|France|Nice</rdf:li></rdf:Bag></lr:hierarchicalSubject></rdf:Description>'
+                               '</rdf:RDF></x:xmpmeta>').encode())
+    KW.edit(g, ["beach"], ["nice"])
+    t = LB.sidecar(g).read_bytes().decode()
+    ET.fromstring(t)
+    assert KW.read(t) == ["places", "France", "beach"] and 'darktable:num="0"' in t and "\r\n" in t
+    assert "<rdf:li>places|France</rdf:li><rdf:li>beach</rdf:li></rdf:Bag></lr:" in t, t
+    # nothing but attributes, as other programs write it
+    LB.sidecar(g).write_text(head + "/></rdf:RDF></x:xmpmeta>")
+    KW.edit(g, ["one"])
+    ET.fromstring(LB.sidecar(g).read_bytes())
+    assert KW.of_photo([g]) == ["one"]
+    # files it can't add to are left alone and named; the others still get theirs
+    odd = {"x.NEF": b"not xmp", "y.NEF": b"<rdf:Description>\xff</rdf:Description>"}
+    for n, b in odd.items():
+        (d / n).write_bytes(b"raw")
+        LB.sidecar(d / n).write_bytes(b)
+    now, failed = KW.edit_many([[d / "x.NEF"], [d / "gone.NEF"], [d / "y.NEF"], [g]], ["two"])
+    assert [Path(p).name for p, _e in failed] == ["x.NEF", "gone.NEF", "y.NEF"] and now[str(g)] == ["one", "two"]
+    assert all(LB.sidecar(d / n).read_bytes() == b for n, b in odd.items()) and not LB.sidecar(d / "gone.NEF").exists()
+    # rating while keywords are being saved: both arrive
+    th = threading.Thread(target=lambda: [KW.edit(g, [f"k{i}"]) for i in range(60)])
+    th.start()
+    for i in range(60):
+        LB.write_sidecar(g, rating=i % 6)
+    th.join()
+    assert len(KW.of_photo([g])) == 62 and LB.read_sidecar(g)[0] == 5
+
+
+@check("Library search: every word must be found, in names, keywords, filter and subfolder")
+def _():
+    from unveil import keywords as KW
+    root = Path("/photos/2026")
+
+    def e(name, words=(), tag="", twin=None):
+        return {"path": root / name, "twin": root / twin if twin else None, "keywords": list(words), "tag": tag}
+    es = [e("DSC_0001.NEF", ["Café", "night sky"], "720", "DSC_0001.JPG"), e("Iceland/DSC_0002.NEF", ["sky", "night"]),
+          e("b.jpg", ["forest"], "590")]
+
+    def find(q):
+        return [i for i, x in enumerate(es) if KW.matches(x, KW.terms(q), root)]
+    assert find("") == find('  "" ') == [0, 1, 2]
+    assert find("cafe") == find("CAFÉ") == [0] and find("jpg") == [0, 2]
+    assert find("sky night") == [0, 1] and find('"night sky"') == [0] == find('"night sky')
+    assert find("iceland") == [1] and find("2026") == [] and find("r72") == [0] and find("dsc forest") == []
+    es[2]["keywords"] = ["sea"]                                  # changed since the last search
+    assert find("forest") == [] and find("sea") == [2]
+    assert KW.count(es)[0] == ("Café", 1)
+    many = [e(f"DSC_{i}.NEF", ["Café"]) for i in range(20000)]
+    KW.matches(many[0], ["x"], root)
+    t0 = time.time()
+    assert sum(KW.matches(x, KW.terms("dsc_1999"), root) for x in many) == 11
+    assert time.time() - t0 < 5
+    return f"20000 photos in {time.time() - t0:.2f} s"
+
+
+@check("Library: keywords on several photos, search while typing, keys typed in a field don't rate (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtWidgets
+        from PySide6.QtTest import QTest
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import keywords as KW
+    from unveil import library as LB
+    from unveil.app import MainWindow
+    d = TMP / "kwtab"
+    d.mkdir()
+    for i in range(4):
+        cv2.imwrite(str(d / f"P{i}.jpg"), scene(300, 200, 90 + i))
+    shutil.copy(d / "P0.jpg", d / "P0.NEF")                       # a RAW and its JPEG
+    photos = {p.name: p.read_bytes() for p in d.iterdir()}
+    KW.edit(d / "P1.jpg", ["lake"])
+    w = MainWindow()
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    try:
+        lib = w.library
+        w.resize(1400, 900)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        w.activateWindow()
+        lib.show_box.setCurrentIndex(0)
+        lib.open_folder(d)
+        wait(lambda: len(getattr(lib, "entries", [])) == 4 and str(lib.entries[0]["path"]).startswith(str(d)), "read")
+        by = {e["path"].stem: e for e in lib.entries}
+        assert by["P1"]["keywords"] == ["lake"] and "lake" in lib.keywords.known and not lib.keywords.edit.isEnabled()
+
+        def select(*stems):
+            lib.grid.clearSelection()
+            for i in range(lib.grid.count()):
+                it = lib.grid.item(i)
+                it.setSelected(lib._entry(it)["path"].stem in stems)
+            app.processEvents()
+
+        def chips():
+            return [b.text() for b in lib.keywords.buttons]
+        select("P0", "P1")
+        assert chips() == ["lake  1 of 2"]
+        lib.focus_keywords()
+        QTest.keyClicks(lib.keywords.edit, "river 3, Lake, " + ", ".join(f"long keyword {i}" for i in range(12)))       # r and 3 would reject and rate
+        QTest.keyClick(lib.keywords.edit, QtCore.Qt.Key_Return)
+        wait(lambda: not lib.keywording, "saved")
+        assert chips()[0] == "Lake" and chips()[-1] == "river 3" and len(chips()) == 14 and lib.keywords.edit.text() == "", chips()
+        area, last = lib.panel_area, lib.keywords.buttons[-1]
+        wait(lambda: area.viewport().rect().contains(last.mapTo(area.viewport(), last.rect().bottomRight())),
+             "the keywords just added are in view")
+        lib.change_keywords(remove=[f"long keyword {i}" for i in range(12)])
+        wait(lambda: not lib.keywording, "taken away again")
+        assert chips() == ["Lake", "river 3"], chips()
+        assert KW.of_photo([d / "P0.jpg"]) == KW.of_photo([d / "P0.NEF"]) == ["river 3", "Lake"]
+        assert KW.of_photo([d / "P1.jpg"]) == ["lake", "river 3"] and not LB.sidecar(d / "P2.jpg").exists()
+        assert by["P0"]["rating"] == by["P1"]["rating"] == 0
+        # two changes right after each other are both saved, in order
+        select("P2", "P3")
+        lib.change_keywords(add=["sea", "sand"])
+        lib.change_keywords(remove=["sand"])
+        lib.load_folder()                                         # and reading the folder meanwhile loses nothing
+        assert lib.busy_tasks()
+        token = lib.load_token
+        old = lib.entries
+        wait(lambda: not lib.keywording and lib.entries is not old and lib.load_token == token, "saved and read")
+        assert [e["keywords"] for e in lib.entries[2:]] == [["sea"], ["sea"]]
+        # search
+        lib.focus_search()
+        QTest.keyClicks(lib.search, "river")
+        wait(lambda: lib.grid.count() == 2, "found while typing")
+        assert all(e["rating"] == 0 for e in lib.entries)
+        QTest.keyClicks(lib.search, "zz")
+        wait(lambda: lib.grid.count() == 0, "nothing found")
+        assert "Nothing found" in lib.count_lbl.text()
+        QTest.keyClick(lib.search, QtCore.Qt.Key_Escape)
+        wait(lambda: lib.grid.count() == 4, "Esc clears the search")
+        select("P1", "P2")
+        i = chips().index("river 3  1 of 2")
+        lib.keywords.buttons[i].click()
+        acts = {a.text(): a for a in lib.keywords.menu.actions()}
+        assert "Add 'river 3' to all 2 photos" in acts and "Remove 'river 3' from 1 photo" in acts, list(acts)
+        acts["Find photos with 'river 3'"].trigger()
+        lib.keywords.menu.close()
+        assert lib.search.text() == '"river 3"' and lib.grid.count() == 2
+        lib.search.clear()
+        # a sidecar that can't be changed is reported
+        LB.sidecar(d / "P3.jpg").write_text("something else")
+        wait(lambda: lib.grid.count() == 4, "search cleared")
+        select("P3")
+        lib.change_keywords(add=["x"])
+        wait(lambda: not lib.keywording)
+        assert "P3.jpg" in lib.keywords.note.text() and lib.keywords.note.isVisible()
+        assert {n: (d / n).read_bytes() for n in photos} == photos, "a photo was changed"
+    finally:
+        w.server.close()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
 @check("library: RAW+JPEG pairing, filter tags, cleaned copies matched by content")
 def _():
     from unveil import library as LB
@@ -5375,6 +5571,211 @@ def _():
         w.develop.close()
         DS.forget(f)
         w.close()
+
+
+@check("shortcuts: defaults, own keys, clashes, reset and a damaged file")
+def _():
+    from unveil import shortcuts as SC
+    keep = core.load_state().get("shortcuts")
+    try:
+        SC.reset_all()
+        now = SC.current()
+        assert all(now[a.id] == list(a.keys) and not SC.changed(a.id) for a in SC.ACTIONS), "defaults clash"
+        assert len(SC.BY_ID) == len(SC.ACTIONS)
+        # the keys people know from before they could be changed
+        for place, keys in (("library", "0 1 2 3 4 5 R F1 F2 F3 F4 F5 C F11 Ctrl+Shift+C Ctrl+Shift+V Ctrl+R"),
+                            ("review", "K D U"),
+                            ("develop", "L E C S M H Y J W Left Right F11 \\ Shift+Left Shift+Right Ctrl+Z Ctrl+Shift+Z "
+                                        "Ctrl+Y Ctrl+E Ctrl+Shift+C Ctrl+Shift+V"),
+                            ("paint", "[ ] X Del Backspace"), ("photo", "F 1 + = -"),
+                            ("viewer", "F11 F Z + = - Left Right L Del Return 0 1 2 3 4 5 R")):
+            assert all(SC.find(k, place) for k in keys.split()), place
+        assert SC.find("Ctrl+Y", "develop") == "develop.redo" and SC.find("C", "library") == "library.compare"
+        assert SC.find("C", "review") is None and SC.find("", "develop") is None
+        # a clash is only where both keys work at once
+        assert [a.id for _k, a in SC.clashes("develop.crop", ["L"])] == ["develop.look"]
+        assert [a.id for _k, a in SC.clashes("develop.crop", ["X"])] == ["paint.erase"]
+        assert [a.id for _k, a in SC.clashes("review.keep", ["F"])] == ["photo.fit"]
+        assert not SC.clashes("library.compare", ["L"]) and not SC.clashes("develop.crop", ["C"])
+        # taking a default key: its owner goes without, and gets it back when the taker is reset
+        SC.set_keys("develop.crop", ["L", "Ctrl+K"])
+        assert SC.find("L", "develop") == "develop.crop" and SC.current()["develop.look"] == []
+        assert SC.changed("develop.look") and SC.find("C", "develop") is None
+        SC.set_keys("develop.crop", ["C"])
+        assert SC.find("L", "develop") == "develop.look" and not core.load_state()["shortcuts"]
+        # taking a key someone chose
+        SC.set_keys("develop.crop", ["Q", "T"])
+        SC.set_keys("paint.erase", ["Q"])
+        assert SC.current()["develop.crop"] == ["T"] and SC.find("Q", "develop", "paint") == "paint.erase"
+        SC.set_keys("photo.fit", [])
+        assert SC.current()["photo.fit"] == [] and SC.shown("photo.fit") == ""
+        # still there after closing
+        core.flush_state()
+        core._STATE["data"] = None
+        assert SC.current()["develop.crop"] == ["T"] and SC.current()["photo.fit"] == []
+        # keys in texts
+        assert SC.fill("Crop ({develop.crop})") == "Crop (T)" and SC.fill("Fit ({photo.fit})") == "Fit"
+        assert SC.fill("a ({photo.fit}, or double-click)") == "a (no key, or double-click)"
+        assert SC.fill("{\"x\": 1} {no.thing}") == "{\"x\": 1} no key"
+        assert [SC.show(k) for k in ("Ctrl++", "+", "Del", "Shift+Return", "Ctrl+Shift+Z")] == \
+            ["Ctrl++", "+", "Delete", "Shift+Enter", "Ctrl+Shift+Z"]
+        for i, k in (("develop.crop", "Esc"), ("viewer.fit", "Tab"), ("develop.crop", "Space"), ("library.compare", "Up"),
+                     ("library.compare", "Ctrl+A")):
+            assert SC.refused(i, k), (i, k)
+        assert not SC.refused("viewer.develop", "Space") and not SC.refused("library.compare", "A")
+        SC.reset_all()
+        assert SC.current() == now
+        for bad in (["x"], {"develop.crop": "Q", "gone.away": ["Q"], "develop.look": [3, None, ""]}, "x"):
+            core.save_state({"shortcuts": bad})
+            got = SC.current()
+            assert got["develop.crop"] == ["C"] and set(got) == set(now), bad
+    finally:
+        core.save_state({"shortcuts": keep or {}})
+    return f"{len(SC.ACTIONS)} shortcuts"
+
+
+@check("shortcuts: the window, and new keys at work in every tab (needs Qt)")
+def _():
+    try:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtCore, QtGui, QtWidgets
+        from PySide6.QtTest import QTest
+    except ImportError:
+        raise _Skip("PySide6 is not installed in this Python")
+    from unveil import compare as CP, shortcuts as SC
+    from unveil.app import MainWindow
+    from unveil.shortcut_panel import ShortcutDialog
+    from unveil.widgets import key_text, refresh_keys
+    Qt = QtCore.Qt
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    ctrl, shift, alt, none = Qt.ControlModifier, Qt.ShiftModifier, Qt.AltModifier, Qt.NoModifier
+
+    def ev(k, m=none, text="", kind=QtCore.QEvent.KeyPress, again=False):
+        return QtGui.QKeyEvent(kind, k, m, text, again)
+    for a in SC.ACTIONS:                     # written the way Qt writes them, or they would never match
+        for k in a.keys:
+            c = QtGui.QKeySequence(k)[0]
+            assert key_text(ev(c.key(), c.keyboardModifiers())) == k, (a.id, k)
+    assert key_text(ev(Qt.Key_Shift, shift)) == "" and key_text(ev(Qt.Key_Plus, shift, "+")) == "+"
+    assert key_text(ev(Qt.Key_BracketLeft, ctrl | alt, "[")) == "[", "AltGr"
+    assert key_text(ev(Qt.Key_BracketLeft, ctrl | alt)) == "Ctrl+Alt+["
+    assert key_text(ev(Qt.Key_1, Qt.KeypadModifier, "1")) == "1" and key_text(ev(Qt.Key_Enter)) == "Return"
+
+    keep = core.load_state().get("shortcuts")
+    SC.reset_all()
+    w = MainWindow()
+    d = v = None
+    try:
+        w.show()
+        w.activateWindow()
+        dv = w.develop
+        tip = dv.strip.btns["crop"].toolTip()
+        assert tip.endswith("(C)") and w.review.keep_btn.text() == "Keep  (K)", tip
+        done = []
+        w.review.decide = done.append
+        d = ShortcutDialog(w)
+        d.show()
+        d.activateWindow()
+        app.processEvents()
+
+        def pick(i):
+            d.tree.setCurrentItem(d.items[i])
+        # a free key
+        pick("develop.crop")
+        d.change()
+        QTest.keyClick(d.catch, Qt.Key_Q)
+        assert SC.current()["develop.crop"] == ["Q"] and d.items["develop.crop"].text(1) == "Q"
+        assert dv.strip.btns["crop"].toolTip().endswith("(Q)") and not d.catch.listening
+        # a key in use: nothing changes until the user says so
+        d.change()
+        QTest.keyClick(d.catch, Qt.Key_L)
+        assert d.pending and "already used" in d.catch.text() and "Look" in d.catch.text() and not d.answer.isHidden()
+        assert SC.current()["develop.crop"] == ["Q"]
+        d.keep_btn.click()
+        assert not d.pending and d.answer.isHidden() and SC.current()["develop.crop"] == ["Q"]
+        d.change(add=True)
+        QTest.keyClick(d.catch, Qt.Key_L)
+        d.take_btn.click()
+        assert SC.current()["develop.crop"] == ["Q", "L"] and d.items["develop.look"].text(1) == "None"
+        assert "no keys now" in d.catch.text() and dv.strip.btns["look"].toolTip().endswith("actions")
+        # keys that can't be used, and Esc
+        d.change()
+        QTest.keyClick(d.catch, Qt.Key_Tab)
+        assert d.catch.listening and "can't be used" in d.catch.text()
+        QTest.keyClick(d.catch, Qt.Key_Escape)
+        assert not d.catch.listening and d.isVisible() and SC.current()["develop.crop"] == ["Q", "L"]
+        # in Develop
+        w.tabs.setCurrentWidget(dv)
+        dv.show_tool("adjust")
+        dv.keyPressEvent(ev(Qt.Key_C))
+        assert dv.tool == "adjust", "the old key still works"
+        dv.keyPressEvent(ev(Qt.Key_Q))
+        assert dv.tool == "crop"
+        dv.keyPressEvent(ev(Qt.Key_E))
+        assert dv.tool == "adjust"
+        SC.set_keys("develop.original", ["O"])
+        dv.keyPressEvent(ev(Qt.Key_O))
+        dv.keyPressEvent(ev(Qt.Key_O, again=True))
+        assert dv.orig_chk.isChecked()
+        dv.keyReleaseEvent(ev(Qt.Key_O, kind=QtCore.QEvent.KeyRelease))
+        assert not dv.orig_chk.isChecked()
+        # while painting
+        sizes = []
+        dv.brush_size_change = sizes.append
+        SC.set_keys("paint.larger", ["."])
+        assert dv.brush_tool.key(ev(Qt.Key_Period)) and dv.brush_tool.key(ev(Qt.Key_BracketLeft))
+        assert not dv.brush_tool.key(ev(Qt.Key_BracketRight)) and sizes == [1.2, 1 / 1.2]
+        # Library and Review, whose keys Qt finds itself
+        pick("review.keep")
+        d.change()
+        QTest.keyClick(d.catch, Qt.Key_G, ctrl)
+        assert w.review.keep_btn.text() == "Keep  (Ctrl+G)"
+        d.accept()
+        w.activateWindow()
+        w.tabs.setCurrentWidget(w.review)
+        w.review.grid.setFocus()
+        app.processEvents()
+        QTest.keyClick(w.review.grid, Qt.Key_K)
+        assert done == []
+        QTest.keyClick(w.review.grid, Qt.Key_G, ctrl)
+        QTest.keyClick(w.review.grid, Qt.Key_D)
+        assert done == ["keep", "delete"], done
+        # Compare
+        f = TMP / "keys.jpg"
+        cv2.imwrite(str(f), scene(300, 200))
+        SC.set_keys("viewer.reject", ["B"])
+        SC.set_keys("viewer.rate3", ["Alt+3"])
+        e, rated = {"path": f, "name": f.name, "rating": 0}, []
+        v = CP.Viewer([e], [e], lambda es, n: rated.append(n))
+        for k, m in ((Qt.Key_R, none), (Qt.Key_B, none), (Qt.Key_3, alt), (Qt.Key_5, none)):
+            v.keyPressEvent(ev(k, m))
+        assert rated == [-1, 3, 5], rated
+        # everything back
+        d.show()
+        pick("review.keep")
+        d.reset()
+        assert SC.current()["review.keep"] == ["K"] and w.review.keep_btn.text() == "Keep  (K)"
+        old, QtWidgets.QMessageBox.question = QtWidgets.QMessageBox.question, lambda *a: QtWidgets.QMessageBox.Yes
+        try:
+            d.reset_all()
+        finally:
+            QtWidgets.QMessageBox.question = old
+        assert not any(SC.changed(a.id) for a in SC.ACTIONS) and dv.strip.btns["crop"].toolTip() == tip
+        assert not d.all_btn.isEnabled()
+        d.search.setText("label red")
+        assert not d.items["library.red"].isHidden() and d.items["library.blue"].isHidden()
+    finally:
+        core.save_state({"shortcuts": keep or {}})
+        refresh_keys()
+        for x in (d, v):
+            if x is not None:
+                x.close()
+                x.deleteLater()
+        w.develop.flush_settings()
+        w.server.close()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
 
 
 def main():

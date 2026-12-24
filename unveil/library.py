@@ -1,7 +1,7 @@
 """Library logic (no GUI): filter tags, star ratings and colour labels in XMP
 sidecars Darktable also reads, each photo's status, and SD-card import.
 
-Original photos are only ever read. Ratings and labels go into a sidecar next
+Original photos are only ever read. Ratings, labels and keywords (keywords.py) go into a sidecar next
 to the photo named the way Darktable names them ("DSC_0001.NEF.xmp"); an
 existing sidecar keeps everything else in it (Darktable's edit history etc.).
 Filter tags are Unveil's own, kept in the data folder (library.json).
@@ -9,6 +9,7 @@ Filter tags are Unveil's own, kept in the data folder (library.json).
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import os
 import re
@@ -336,12 +337,26 @@ _RATING = re.compile(r'xmp:Rating\s*=\s*"(-?\d+)"|<xmp:Rating>(-?\d+)</xmp:Ratin
 _LABELS = re.compile(r"<darktable:colorlabels>.*?</darktable:colorlabels>", re.S)
 
 
+# a sidecar is read, changed and written back as a whole, from the window and from the
+# background thread that saves keywords: one at a time, so neither undoes the other
+SIDECAR_LOCK = threading.RLock()
+
+
+def sidecar_text(path):
+    """The photo's XMP sidecar, "" if it has none."""
+    try:
+        return sidecar(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def read_sidecar(path):
     """(rating 0-5 or -1 rejected, [labels]) from the photo's XMP sidecar."""
-    try:
-        t = sidecar(path).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return 0, []
+    return parse_sidecar(sidecar_text(path))
+
+
+def parse_sidecar(t):
+    """read_sidecar for a sidecar's text."""
     m = _RATING.search(t)
     rating = int(m.group(1) or m.group(2)) if m else 0
     labs = []
@@ -358,8 +373,31 @@ def _labels_xml(labels):
     return f"<darktable:colorlabels><rdf:Seq>{lis}</rdf:Seq></darktable:colorlabels>"
 
 
+def new_sidecar(path, rating=0, labels=()):
+    """The text of a sidecar for a photo that has none."""
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 4.4.0-Exiv2">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"
+    xmlns:darktable="http://darktable.sf.net/"
+   xmp:Rating="{rating}"
+   xmpMM:DerivedFrom="{html.escape(Path(path).name)}">
+   {_labels_xml(labels)}
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+"""
+
+
 def write_sidecar(path, rating=None, labels=None):
     """Set the rating and/or colour labels, keeping the rest of an existing sidecar."""
+    with SIDECAR_LOCK:
+        _write_sidecar(path, rating, labels)
+
+
+def _write_sidecar(path, rating, labels):
     sc = sidecar(path)
     if sc.exists():
         t = sc.read_text(encoding="utf-8", errors="replace")
@@ -388,20 +426,7 @@ def write_sidecar(path, rating=None, labels=None):
         r0, l0 = (0, [])
         rating = r0 if rating is None else rating
         labels = l0 if labels is None else labels
-        t = f"""<?xml version="1.0" encoding="UTF-8"?>
-<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 4.4.0-Exiv2">
- <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-  <rdf:Description rdf:about=""
-    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
-    xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"
-    xmlns:darktable="http://darktable.sf.net/"
-   xmp:Rating="{rating}"
-   xmpMM:DerivedFrom="{Path(path).name}">
-   {_labels_xml(labels)}
-  </rdf:Description>
- </rdf:RDF>
-</x:xmpmeta>
-"""
+        t = new_sidecar(path, rating, labels)
     tmp = sc.with_name(sc.name + ".tmp")
     tmp.write_text(t, encoding="utf-8")
     tmp.replace(sc)

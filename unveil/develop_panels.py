@@ -13,7 +13,7 @@ from . import develop_store as DS
 from . import library as LB
 from . import review_util as RU
 from .widgets import (COLORS, Bridge, Section, ThumbCache, ThumbLoader, accent, button, flat, hbox, hint, icon,
-                      tool_button)
+                      set_tip, tool_button)
 
 Qt = QtCore.Qt
 
@@ -26,7 +26,7 @@ class ToolStrip(QtWidgets.QWidget):
     picked = QtCore.Signal(str)
 
     def __init__(self, tools):
-        """tools: [(key, name, shortcut, tooltip)]"""
+        """tools: [(key, name, tooltip)]"""
         super().__init__()
         self.setObjectName("strip")
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -36,7 +36,7 @@ class ToolStrip(QtWidgets.QWidget):
         lay.setSpacing(2)
         self.group = QtWidgets.QButtonGroup(self)
         self.btns = {}
-        for key, name, short, tip in tools:
+        for key, name, tip in tools:
             b = QtWidgets.QToolButton()
             b.setObjectName("tool")
             b.setCheckable(True)
@@ -46,7 +46,7 @@ class ToolStrip(QtWidgets.QWidget):
             b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
             b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
             b.setMinimumHeight(56)
-            b.setToolTip(f"{tip} ({short})")
+            set_tip(b, tip + " ({develop." + key + "})")
             b.setAccessibleName(name)
             b.clicked.connect(lambda _=False, k=key: self.picked.emit(k))
             self.group.addButton(b)

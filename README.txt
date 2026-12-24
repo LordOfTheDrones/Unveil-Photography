@@ -18,6 +18,19 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.18
+  - Keywords (Library, Ctrl+K): type keywords for one or many selected photos. Click a
+    keyword to remove it, give it to the whole selection, or find the photos that have it.
+    They are saved in the .xmp file next to each photo, with its rating; the photo itself
+    isn't changed.
+  - Search (Library, Ctrl+F): finds photos in the open folder by file name, keyword, filter
+    or subfolder. Tick "Include subfolders" to search those too.
+
+New in 1.17
+  - Keyboard shortcuts (Settings > Keyboard shortcuts): see every shortcut, give it your own
+    keys, more than one, or none. Unveil warns you when keys are already in use, and you can
+    go back to the original keys for one shortcut or all of them.
+
 New in 1.16
   - Export and Develop selected: choose the colour space (sRGB, Display P3, Adobe RGB,
     ProPhoto RGB; the profile is put in the file) and sharpen for a screen or for glossy or
@@ -313,12 +326,13 @@ Your settings and data
   remembered Develop settings and thumbnails live in %APPDATA%\IR Hotpixel Cleaner
   (Linux: ~/.config/ir-hotpixel-cleaner), not in this folder. A new computer starts
   with the blur models shipped in Models\blur. To bring everything across, copy that
-  data folder to the same place on the new computer (Unveil closed). Ratings and
-  colour labels are in .xmp files next to your photos, so they travel with them.
+  data folder to the same place on the new computer (Unveil closed). Ratings,
+  colour labels and keywords are in .xmp files next to your photos, so they travel
+  with them.
 
 Tabs (hover over a tab for a reminder)
   Library   browse folders; cleaned / blurry / edited status; filter tags, ratings,
-            labels; import from a memory card; Clean selected; Develop selected
+            labels, keywords; search; import from a memory card; Clean selected; Develop selected
   Clean     remove hot pixels into the output folder (photos and videos); queue; watch
   Review    blur check, missed focus, soft burst frames; Keep/Delete; train per camera
   Develop   colour a photo or video; highlight roll-off + tone equalizer; lens

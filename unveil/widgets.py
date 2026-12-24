@@ -14,6 +14,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
+from . import shortcuts as SC
 
 Qt = QtCore.Qt
 
@@ -150,7 +151,7 @@ def apply_dark_theme(app):
         QListWidget::item:hover:!selected, QTreeWidget::item:hover:!selected {{ background: {c['panel']}; }}
         QListWidget:focus, QTreeWidget:focus, QPlainTextEdit:focus {{ border-color: {c['track']}; }}
         QListWidget#photoGrid {{ padding: 8px; }}
-        QListWidget#roomy::item {{ padding: 4px 4px; }}
+        QListWidget#roomy::item, QTreeWidget#roomy::item {{ padding: 4px 4px; }}
         QToolButton#star {{ background: transparent; border: none; border-radius: 6px; color: {c['faint']};
                             font-size: 15pt; min-width: 28px; min-height: 30px; }}
         QToolButton#star[on="true"] {{ color: {c['accent']}; }}
@@ -259,6 +260,67 @@ def guard_all(root):
     guard_wheel(*root.findChildren(QtWidgets.QSlider), *combos, *root.findChildren(QtWidgets.QAbstractSpinBox))
 
 
+# ------------------------------------------------------------------ keyboard shortcuts (shortcuts.py)
+_MODIFIER_KEYS = {Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta, Qt.Key_AltGr, Qt.Key_CapsLock, Qt.Key_NumLock,
+                  Qt.Key_ScrollLock, Qt.Key_Super_L, Qt.Key_Super_R, Qt.Key_Mode_switch, Qt.Key_Multi_key,
+                  Qt.Key_unknown}
+
+
+def key_text(e):
+    """A key press the way shortcuts.py writes it, or "" for Shift, Ctrl and so on alone."""
+    k, m = Qt.Key(e.key()), e.modifiers()
+    if not k or k in _MODIFIER_KEYS:
+        return ""
+    ctrl, alt, shift = (bool(m & x) for x in (Qt.ControlModifier | Qt.MetaModifier, Qt.AltModifier, Qt.ShiftModifier))
+    char = chr(k) if 0x20 < k < 0x100 else ""
+    if char and ctrl and alt and e.text().upper() == char.upper():
+        ctrl = alt = False                    # AltGr: how [ ] and \ are typed on many keyboards
+    if char and not char.isalpha():
+        shift = False                         # Shift is only how the sign is typed: + on most keyboards
+    if k == Qt.Key_Enter:
+        k = Qt.Key_Return                     # the number pad's
+    mods = Qt.NoModifier
+    for on, mod in ((ctrl, Qt.ControlModifier), (alt, Qt.AltModifier), (shift, Qt.ShiftModifier)):
+        if on:
+            mods |= mod
+    return QtGui.QKeySequence(QtCore.QKeyCombination(mods, k)).toString(QtGui.QKeySequence.PortableText)
+
+
+def bind_key(parent, action, fn):
+    """Run fn for an action's keys while the keyboard is anywhere in parent."""
+    sc = QtGui.QShortcut(parent)
+    sc.setContext(Qt.WidgetWithChildrenShortcut)
+    sc.setProperty("action", action)
+    sc.setKeys([QtGui.QKeySequence(k) for k in SC.current()[action]])
+    sc.activated.connect(fn)
+    return sc
+
+
+def set_tip(w, tip):
+    """A tooltip in which {library.compare} stands for that action's key."""
+    w.setProperty("keyTip", tip if SC.has_marks(tip) else None)
+    w.setToolTip(SC.fill(tip))
+
+
+def set_key_text(w, text):
+    """The same for the text of a button."""
+    w.setProperty("keyText", text)
+    w.setText(SC.fill(text))
+
+
+def refresh_keys():
+    """After a change of shortcuts: put the new keys to work and into the tooltips."""
+    now = SC.current()
+    for w in QtWidgets.QApplication.allWidgets():
+        if w.property("keyTip"):
+            w.setToolTip(SC.fill(w.property("keyTip")))
+        if w.property("keyText"):
+            w.setText(SC.fill(w.property("keyText")))
+        for sc in w.findChildren(QtGui.QShortcut, options=Qt.FindDirectChildrenOnly):
+            if sc.property("action"):
+                sc.setKeys([QtGui.QKeySequence(k) for k in now[sc.property("action")]])
+
+
 def hint(text, wrap=True):
     lab = QtWidgets.QLabel(text)
     lab.setProperty("hint", True)
@@ -295,7 +357,7 @@ def tool_button(name, tip, slot=None, size=20):
     b.setObjectName("plain")
     b.setIcon(icon(name, size=size))
     b.setIconSize(QtCore.QSize(size, size))
-    b.setToolTip(tip)
+    set_tip(b, tip)
     b.setAccessibleName(tip.split(" (")[0])
     if slot:
         b.clicked.connect(lambda *_: slot())
@@ -463,7 +525,7 @@ def button(text, slot=None, tip=None):
     if slot:
         b.clicked.connect(slot)
     if tip:
-        b.setToolTip(tip)
+        set_tip(b, tip)
     return b
 
 
@@ -1187,16 +1249,22 @@ class PhotoCanvas(QtWidgets.QWidget):
         if self.tool is not None and hasattr(self.tool, "key") and self.tool.key(e):
             self.update()
             return
-        if e.key() == Qt.Key_F:
+        if not self.zoom_key(SC.find(key_text(e), "photo")):
+            super().keyPressEvent(e)
+
+    def zoom_key(self, action):
+        """Do one of the Zoom shortcuts; False if it isn't one."""
+        if action == "photo.fit":
             self.fit()
-        elif e.key() == Qt.Key_1:
+        elif action == "photo.full":
             self.set_zoom(1.0)
-        elif e.key() in (Qt.Key_Plus, Qt.Key_Equal):
+        elif action == "photo.zoom_in":
             self.set_zoom(self.zoom * 1.25)
-        elif e.key() == Qt.Key_Minus:
+        elif action == "photo.zoom_out":
             self.set_zoom(self.zoom * 0.8)
         else:
-            super().keyPressEvent(e)
+            return False
+        return True
 
     def start_pick(self):
         self.picking = True
