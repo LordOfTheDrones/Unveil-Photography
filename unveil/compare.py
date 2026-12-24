@@ -12,8 +12,9 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
 from . import ir_thumbs as IT
-from .widgets import (COLORS, ElideLabel, PhotoCanvas, WrapBar, accent, button, np_to_qimage, photo_hub,
-                      tool_button)
+from . import shortcuts as SC
+from .widgets import (COLORS, ElideLabel, PhotoCanvas, WrapBar, accent, button, key_text, np_to_qimage, photo_hub,
+                      set_tip, tool_button)
 
 Qt = QtCore.Qt
 MOST = 6                          # photos side by side
@@ -200,20 +201,20 @@ class Viewer(QtWidgets.QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         self.bar = WrapBar((12, 8, 12, 8), 8)
-        self.fit_btn = button("Fit", self.fit, "Show the whole photo (F, or double-click)")
-        self.full_btn = button("100%", lambda: self.zoom_to(1.0), "Actual size (Z, or double-click a spot)")
+        self.fit_btn = button("Fit", self.fit, "Show the whole photo ({viewer.fit}, or double-click)")
+        self.full_btn = button("100%", lambda: self.zoom_to(1.0), "Actual size ({viewer.toggle_zoom}, or double-click a spot)")
         self.link_chk = QtWidgets.QCheckBox("Link zoom")
         self.link_chk.setChecked(True)
-        self.link_chk.setToolTip("Zoom and move all photos together (L). Switch it off to line one photo up with the "
+        set_tip(self.link_chk, "Zoom and move all photos together ({viewer.link}). Switch it off to line one photo up with the "
                                  "others, then on again: it keeps its place.")
         self.link_chk.toggled.connect(self._link_toggled)
         self.note = ElideLabel("")
         self.note.setProperty("hint", True)
-        self.screen_btn = button("Full screen", self.toggle_screen, "Full screen on or off (F11)")
+        self.screen_btn = button("Full screen", self.toggle_screen, "Full screen on or off ({viewer.full_screen})")
         for w in (self.fit_btn, self.full_btn, self.link_chk):
             self.bar.addWidget(w)
         self.bar.addWidget(self.note, 1)
-        self.dev_btn = accent(button("Open in Develop", self._develop, "Edit the photo with the gold frame (Enter)"))
+        self.dev_btn = accent(button("Open in Develop", self._develop, "Edit the photo with the gold frame ({viewer.develop})"))
         self.close_btn = button("Close", self.close, "Close (Esc)")
         for w in (self.screen_btn, self.dev_btn, self.close_btn):
             self.bar.addWidget(w)
@@ -270,7 +271,7 @@ class Viewer(QtWidgets.QWidget):
             t = "Drag to move, Ctrl+wheel to zoom"
         else:
             i, n = self._place()
-            t = f"{i + 1} of {n}  (Left / Right for the others)" if n > 1 and i >= 0 else ""
+            t = f"{i + 1} of {n}" + SC.fill("  ({viewer.previous} / {viewer.next} for the others)") if n > 1 and i >= 0 else ""
         self.note.setText(t)
 
     def _place(self):
@@ -472,33 +473,31 @@ class Viewer(QtWidgets.QWidget):
         self.openInDevelop.emit(path)
 
     def keyPressEvent(self, e):
-        k = e.key()
+        k = key_text(e)
+        do = (SC.find(k, "viewer") or "").rpartition(".")[2]
         p = self.active.pane
-        if e.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
-            super().keyPressEvent(e)
-            return
-        if k == Qt.Key_Escape:
+        if k == "Esc":
             self.close()
-        elif k == Qt.Key_F11:
+        elif do == "full_screen":
             self.toggle_screen()
-        elif k == Qt.Key_F:
+        elif do == "fit":
             self.fit()
-        elif k == Qt.Key_Z:
+        elif do == "toggle_zoom":
             self.zoom_to(1.0) if p.fit_mode else self.fit()
-        elif k in (Qt.Key_Plus, Qt.Key_Equal):
+        elif do == "zoom_in":
             self.zoom_to(p.zoom * 1.25)
-        elif k == Qt.Key_Minus:
+        elif do == "zoom_out":
             self.zoom_to(p.zoom * 0.8)
-        elif k in (Qt.Key_Left, Qt.Key_Right):
-            self.step(1 if k == Qt.Key_Right else -1)
-        elif k == Qt.Key_L and len(self.cards) > 1:
+        elif do in ("previous", "next"):
+            self.step(1 if do == "next" else -1)
+        elif do == "link" and len(self.cards) > 1:
             self.link_chk.toggle()
-        elif k == Qt.Key_Delete:
+        elif do == "drop":
             self.drop()
-        elif k in (Qt.Key_Return, Qt.Key_Enter):
+        elif do == "develop":
             self._develop()
-        elif self._rate and (Qt.Key_0 <= k <= Qt.Key_5 or k == Qt.Key_R):
-            self._rate_card(self.active, -1 if k == Qt.Key_R else k - Qt.Key_0)
+        elif self._rate and (do == "reject" or do.startswith("rate")):
+            self._rate_card(self.active, -1 if do == "reject" else int(do[-1]))
         else:
             super().keyPressEvent(e)
 

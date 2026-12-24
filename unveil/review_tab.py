@@ -15,9 +15,10 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
 from .core import F
-from .widgets import (Bridge, COLORS, ElideLabel, FillSlider, PhotoCanvas, Section, ThumbCache, ThumbLoader, accent, bar, button,
-                      even, hbox, hint, np_to_qimage, photo_grid, scrolled, splitter)
+from .widgets import (Bridge, COLORS, ElideLabel, FillSlider, PhotoCanvas, Section, ThumbCache, ThumbLoader, accent, bar,
+                      bind_key, button, even, hbox, hint, np_to_qimage, photo_grid, scrolled, set_key_text, splitter)
 
+from . import shortcuts as SC
 from . import review_util as RU  # photo loading and status texts
 
 Qt = QtCore.Qt
@@ -154,9 +155,12 @@ class ReviewTab(QtWidgets.QWidget):
         self.info.setWordWrap(True)
         self.info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         rl.addWidget(self.info)
-        self.keep_btn = button("Keep  (K)", lambda: self.decide("keep"))
-        self.del_btn = button("Mark for deletion  (D)", lambda: self.decide("delete"))
-        self.undo_btn = button("Undecided  (U)", lambda: self.decide(None))
+        self.keep_btn = button("", lambda: self.decide("keep"))
+        self.del_btn = button("", lambda: self.decide("delete"))
+        self.undo_btn = button("", lambda: self.decide(None))
+        set_key_text(self.keep_btn, "Keep  ({review.keep})")
+        set_key_text(self.del_btn, "Mark for deletion  ({review.delete})")
+        set_key_text(self.undo_btn, "Undecided  ({review.undecided})")
         rl.addWidget(even(3, self.keep_btn, self.del_btn, self.undo_btn))
         self.skip_chk = QtWidgets.QCheckBox("Skip this photo when cleaning into its output folder")
         self.skip_chk.toggled.connect(self._toggle_skip)
@@ -218,11 +222,9 @@ class ReviewTab(QtWidgets.QWidget):
         outer.addWidget(self.vsplit, 1)
         QtCore.QTimer.singleShot(0, self._fit_models_pane)
 
-        for key, fn in ((Qt.Key_K, lambda: self.decide("keep")), (Qt.Key_D, lambda: self.decide("delete")),
-                        (Qt.Key_U, lambda: self.decide(None))):
-            sc = QtGui.QShortcut(QtGui.QKeySequence(key), self)
-            sc.setContext(Qt.WidgetWithChildrenShortcut)
-            sc.activated.connect(fn)
+        bind_key(self, "review.keep", lambda: self.decide("keep"))
+        bind_key(self, "review.delete", lambda: self.decide("delete"))
+        bind_key(self, "review.undecided", lambda: self.decide(None))
 
     def busy_tasks(self):
         return [("Checking photos for blur (Review tab)", True)] if self.stop_btn.isEnabled() else []
@@ -391,8 +393,8 @@ class ReviewTab(QtWidgets.QWidget):
         self.spot_btn.setVisible(mode == "spot")
         self.burst_btn.setVisible(mode in ("burst", "bursts", "todo", "flagged"))
         self._mode_txt = {
-            "spot": "Spot check: a random sample of photos the check passed. Press K if a photo is fine, D if it's "
-                    "blurry, U to skip. Each answer teaches this camera's model (Camera models > Train).",
+            "spot": "Spot check: a random sample of photos the check passed. Press {review.keep} if a photo is fine, "
+                    "{review.delete} if it's blurry, {review.undecided} to skip. Each answer teaches this camera's model (Camera models > Train).",
             "burst": "Frames clearly softer than a similar frame shot moments before or after. The sharpest frame "
                      "of each burst is marked \u2605.",
             "bursts": "Shots taken within 2 s of each other (or similar shots within 10 s). \u2605 = sharpest.",
@@ -428,7 +430,7 @@ class ReviewTab(QtWidgets.QWidget):
         old = sum(1 for r in recs if r.get("extras_version") != F.EXTRAS_VERSION)
         note = (f"{old} photos were checked before burst, EXIF and face checks existed - run Check for blur "
                 "again on their folder to add them." if old else "")
-        mode_txt = getattr(self, "_mode_txt", "")
+        mode_txt = SC.fill(getattr(self, "_mode_txt", ""))
         self.mode_hint.setText("  ".join(x for x in (mode_txt, note) if x))
         self.mode_hint.setVisible(bool(self.mode_hint.text()))
 

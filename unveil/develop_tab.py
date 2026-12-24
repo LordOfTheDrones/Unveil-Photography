@@ -26,6 +26,7 @@ from . import darktable as DT
 from . import develop_store as DS
 from . import edit_history as EH
 from . import library as LB
+from . import shortcuts as SC
 from . import video as V
 from . import develop_tools as DTL
 from . import dustmap as DM
@@ -36,7 +37,7 @@ from .develop_panels import Filmstrip, LookBrowser, PasteDialog, ToolStrip
 from .grade_widgets import ColorWheel, CurveEditor, Swatch
 from .widgets import (Section, SliderRow, FillSlider, Bridge, ElideLabel, PhotoCanvas, Toast, WrapBar, accent, button, choose_wb,
                       even, flat,
-                      hbox, hint, np_to_qimage, photo_hub, scroll_panel, title, tool_button, COLORS)
+                      hbox, hint, key_text, np_to_qimage, photo_hub, scroll_panel, set_tip, title, tool_button, COLORS)
 
 Qt = QtCore.Qt
 
@@ -79,18 +80,20 @@ ADJ_SLIDERS = [("Exposure", "exposure", -3, 3, "{:+.2f} EV", 0.01), ("Contrast",
                ("Clarity", "clarity", -100, 100, "{:+.0f}", None), ("Dehaze", "dehaze", -100, 100, "{:+.0f}", None),
                ("Sharpness", "sharpness", 0, 150, "{:.0f}", None)]
 ANALYSIS_SIZE = 900
-TOOLS = [("look", "Look", "L", "Infrared looks and Photoshop actions"),
-         ("adjust", "Adjust", "E", "White balance, channel swap, tone, colour, effects and detail"),
-         ("crop", "Crop", "C", "Crop, straighten and lens correction"),
-         ("retouch", "Retouch", "S", "Remove spots, sensor dust and infrared hotspots"),
-         ("masks", "Masks", "M", "Adjust only part of the photo"),
-         ("history", "History", "H", "Saved versions of this photo's edit, and every step you took"),
-         ("export", "Export", "Ctrl+E", "Save the photo, or give its edit to others")]
+TOOLS = [("look", "Look", "Infrared looks and Photoshop actions"),
+         ("adjust", "Adjust", "White balance, channel swap, tone, colour, effects and detail"),
+         ("crop", "Crop", "Crop, straighten and lens correction"),
+         ("retouch", "Retouch", "Remove spots, sensor dust and infrared hotspots"),
+         ("masks", "Masks", "Adjust only part of the photo"),
+         ("history", "History", "Saved versions of this photo's edit, and every step you took"),
+         ("export", "Export", "Save the photo, or give its edit to others")]
 TITLES = {"look": "Look", "adjust": "Adjust", "crop": "Crop", "retouch": "Retouch", "masks": "Masks",
           "history": "History", "export": "Export"}
 TRACKS = {"temp": ("#3f78d8", "#6a6c72", "#dcb838"), "tint": ("#3fa050", "#6a6c72", "#c04cb8"),
           "shadow_tone": ("#3f78d8", "#6a6c72", "#dcb838"), "highlight_tone": ("#3f78d8", "#6a6c72", "#dcb838")}
 UNDO_STEPS = 100
+REPEATS = {f"develop.{x}" for x in ("previous", "next", "split_left", "split_right", "undo", "redo", "original")} \
+    | {"photo.zoom_in", "photo.zoom_out"}        # shortcuts that go on while the key is held down
 LOOK_THUMB = 260                                 # long side of the look thumbnails, pixels
 PREPARED = ("spots", "spots_ref", "angle", "crop", "persp_v", "persp_h") + CAMERA[:-2]   # settings _reprep applies
 
@@ -130,7 +133,7 @@ def analysis_of(img):
 
 def _tip(row, text):
     for wdg in row.widgets()[:2]:
-        wdg.setToolTip(text + "\n\nDouble-click to reset.")
+        set_tip(wdg, text + "\n\nDouble-click to reset.")
     return row
 GRADE_ZONES = {"shadows": "Shadows", "mid": "Midtones", "high": "Highlights", "all": "Everything"}
 CURVE_NAMES = {"rgb": "All", "r": "Red", "g": "Green", "b": "Blue"}
@@ -292,6 +295,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.mask_tool = DTL.MaskTool(self)
         self.brush_tool = DTL.BrushTool(self)
         self._shape_preview = None
+        self._held_key = None                   # the key that shows the original while it is down
         self._build()
         threading.Thread(target=self._render_loop, daemon=True, name="develop-render").start()
         QtCore.QTimer.singleShot(0, self.restore_state)
@@ -308,9 +312,9 @@ class DevelopTab(QtWidgets.QWidget):
         lay.addWidget(split, 1)
 
         # --- for the window's top bar (app.py puts it there)
-        self.undo_btn = tool_button("undo", "Undo (Ctrl+Z)", self.undo)
-        self.redo_btn = tool_button("redo", "Redo (Ctrl+Shift+Z)", self.redo)
-        self.export_btn = accent(button("Export", lambda: self.show_tool("export"), "Save this photo (Ctrl+E)"))
+        self.undo_btn = tool_button("undo", "Undo ({develop.undo})", self.undo)
+        self.redo_btn = tool_button("redo", "Redo ({develop.redo})", self.redo)
+        self.export_btn = accent(button("Export", lambda: self.show_tool("export"), "Save this photo ({develop.export})"))
         self.header = hbox(self.undo_btn, self.redo_btn, self.export_btn)
         self.header.layout().setContentsMargins(0, 0, 12, 0)
         for b in (self.undo_btn, self.redo_btn, self.export_btn):
@@ -359,18 +363,18 @@ class DevelopTab(QtWidgets.QWidget):
         def toggle(text, tip):
             b = QtWidgets.QPushButton(text)
             b.setCheckable(True)
-            b.setToolTip(tip)
+            set_tip(b, tip)
             b.toggled.connect(lambda _: self.request(True))
             bar.addWidget(b)
             return b
-        self.orig_chk = toggle("Original", "The photo before any colouring (or hold the \\ key)")
-        self.split_chk = toggle("Before / after", "Compare before and after with a divider you can drag (Y). "
-                                "Double-click it to centre it; Shift+Left / Right moves it.")
-        self.clip_chk = toggle("Clipping", "Show where the photo's channels are clipped before colouring (J): clipped "
+        self.orig_chk = toggle("Original", "The photo before any colouring (or hold {develop.original} down)")
+        self.split_chk = toggle("Before / after", "Compare before and after with a divider you can drag ({develop.split}). "
+                                "Double-click it to centre it; {develop.split_left} and {develop.split_right} move it.")
+        self.clip_chk = toggle("Clipping", "Show where the photo's channels are clipped before colouring ({develop.clipping}): clipped "
                                "channels in their own colour, all three white, pure black dark blue")
-        bar.addWidget(button("Fit", lambda: self.canvas.fit(), "The whole photo (F, or double-click the photo)"))
+        bar.addWidget(button("Fit", lambda: self.canvas.fit(), "The whole photo ({photo.fit}, or double-click the photo)"))
         bar.addWidget(button("100%", lambda: self.canvas.set_zoom(1.0),
-                             "Every pixel (1, or double-click the photo). Ctrl+wheel zooms, drag to pan."))
+                             "Every pixel ({photo.full}, or double-click the photo). Ctrl+wheel zooms, drag to pan."))
         self.zoom_lbl = hint("", wrap=False)
         self.zoom_lbl.setMinimumWidth(44)
         self.zoom_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -411,7 +415,7 @@ class DevelopTab(QtWidgets.QWidget):
         row = QtWidgets.QHBoxLayout()
         row.setContentsMargins(16, 4, 12, 4)
         row.addWidget(self.tool_title, 1)
-        row.addWidget(button("Reset photo", self.reset_all, "Sliders back to neutral (Ctrl+Z brings them back). "
+        row.addWidget(button("Reset photo", self.reset_all, "Sliders back to neutral ({develop.undo} brings them back). "
                              "Spots, crop and masks stay; a loaded Photoshop action stays, with its steps off."))
         sl.addLayout(row)
         self.stack = QtWidgets.QStackedWidget()
@@ -431,13 +435,13 @@ class DevelopTab(QtWidgets.QWidget):
         self.remember_lbl = hint("")
         fl.addWidget(self.remember_lbl)
         self.paste_btn = button("Paste settings", self.paste_settings,
-                                "Give this photo the copied edit (Ctrl+Shift+V)")
+                                "Give this photo the copied edit ({develop.paste})")
         self.paste_btn.setEnabled(False)
         self.part_btn = button("Paste part...", self.paste_part,
                                "Choose which parts of the copied edit this photo gets")
         self.part_btn.setEnabled(False)
         fl.addWidget(even(2, button("Copy settings", self.copy_settings,
-                                    "Copy this photo's whole edit: look, sliders and RAW settings (Ctrl+Shift+C)"),
+                                    "Copy this photo's whole edit: look, sliders and RAW settings ({develop.copy})"),
                           self.paste_btn, self.part_btn,
                           button("To more photos...", self.paste_more,
                                  "Give photos selected in the Library this edit, or parts of it, without saving them "
@@ -602,7 +606,7 @@ class DevelopTab(QtWidgets.QWidget):
     def _build_adjust(self):
         s = self._section("White balance and exposure", "adjust", keys=("wb", "temp", "tint", "exposure"))
         self.pick_btn = button("Pick neutral", self.toggle_pick,
-                               "Click something neutral on the photo (W). For colour infrared, pick foliage or a "
+                               "Click something neutral on the photo ({develop.pick}). For colour infrared, pick foliage or a "
                                "grey card before swapping channels.")
         s.row(even(2, self.pick_btn, button("As shot", self.reset_wb, "No white balance change")))
         self.rawwb_box = QtWidgets.QComboBox()
@@ -960,9 +964,9 @@ class DevelopTab(QtWidgets.QWidget):
         self.sec_spots = s
         self.spot_btn = button("Remove spots (click on the photo)", self.toggle_spot_tool)
         self.spot_btn.setCheckable(True)
-        self.spot_btn.setToolTip("Click a spot to remove it. Drag a circle to move it; drag its dashed source "
-                                 "circle to copy from somewhere else. Right-click or Delete removes one, "
-                                 "[ and ] change the size, Ctrl+Z undoes. Shift+drag pans.")
+        set_tip(self.spot_btn, "Click a spot to remove it. Drag a circle to move it; drag its dashed source "
+                                 "circle to copy from somewhere else. Right-click or {paint.remove} removes one, "
+                                 "{paint.smaller} and {paint.larger} change the size, {develop.undo} undoes. Shift+drag pans.")
         s.row(self.spot_btn)
         self.kind_box = QtWidgets.QComboBox()
         self.kind_box.addItems(list(SPOT_KINDS))
@@ -972,7 +976,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.kind_box.activated.connect(self._spot_kind_changed)
         s.row(self.kind_box, label="Type")
         self.size_row = _tip(SliderRow(s, "Size", 2, 300, core.load_state().get("spot_size", 20), "{:.0f} px"),
-                             "Radius of new spots, in pixels of the full-size photo ([ and ] while removing)")
+                             "Radius of new spots, in pixels of the full-size photo ({paint.smaller} and {paint.larger} while removing)")
         self.size_row.default = 20.0
         self.size_row.moved.connect(lambda v: self.canvas.update())
         self.size_row.done.connect(self._size_done)
@@ -990,11 +994,11 @@ class DevelopTab(QtWidgets.QWidget):
         self.fill_btn = button("Paint over something to remove it", self.toggle_fill_tool,
                                "Paint over a person, sign or wire and let go: the area is filled from what is around "
                                "it. Cover it completely, shadow included. Right-click a circle to take that one back, "
-                               "[ and ] change the size, Ctrl+Z undoes. Shift+drag pans.")
+                               "{paint.smaller} and {paint.larger} change the size, {develop.undo} undoes. Shift+drag pans.")
         self.fill_btn.setCheckable(True)
         s.row(self.fill_btn)
         self.fill_size_row = _tip(SliderRow(s, "Brush size", 0.1, 20, float(core.load_state().get("fill_size", 1.5)),
-                                            "{:.1f}%", step=0.1), "Brush radius, in % of the photo's width ([ and ] while painting)")
+                                            "{:.1f}%", step=0.1), "Brush radius, in % of the photo's width ({paint.smaller} and {paint.larger} while painting)")
         self.fill_size_row.default = 1.5
         self.fill_size_row.moved.connect(lambda v: self.canvas.update())
         self.fill_size_row.done.connect(lambda v: core.save_state({"fill_size": float(v)}))
@@ -1108,16 +1112,16 @@ class DevelopTab(QtWidgets.QWidget):
         s = self._section("Brush", "masks")
         st = core.load_state()
         self.paint_btn = button("Paint", self.toggle_brush_tool,
-                                "Paint this adjustment's mask: left-drag paints, right-drag erases, [ ] size, "
-                                "X erase, Ctrl+Z undo, Esc ends")
+                                "Paint this adjustment's mask: left-drag paints, right-drag erases, {paint.smaller} {paint.larger} size, "
+                                "{paint.erase} erase, {develop.undo} undo, Esc ends")
         self.paint_btn.setCheckable(True)
         self.erase_chk = QtWidgets.QCheckBox("Erase")
-        self.erase_chk.setToolTip("Paint away the mask instead (or hold the right mouse button; X switches)")
+        set_tip(self.erase_chk, "Paint away the mask instead (or hold the right mouse button; {paint.erase} switches)")
         s.row(even(2, self.paint_btn, self.erase_chk,
                    button("Undo stroke", self.brush_undo, "Take back the last brush stroke"),
                    button("Clear brush", self.brush_clear, "Remove all brush strokes of this adjustment")))
         self.brush_size_row = _tip(SliderRow(s, "Brush size", 0.2, 25, float(st.get("brush_size", 3.0)), "{:.1f}%",
-                                             step=0.1), "Brush radius, in % of the photo's width ([ and ] while painting)")
+                                             step=0.1), "Brush radius, in % of the photo's width ({paint.smaller} and {paint.larger} while painting)")
         self.brush_size_row.default = 3.0
         self.brush_size_row.moved.connect(lambda v: self.canvas.update())
         self.brush_size_row.done.connect(lambda v: core.save_state({"brush_size": float(v)}))
@@ -1147,7 +1151,7 @@ class DevelopTab(QtWidgets.QWidget):
         self.version_list.currentRowChanged.connect(self._version_buttons)
         s.row(self.version_list)
         self.version_btns = [
-            button("Use version", self.use_version, "Give the photo this version's edit (Ctrl+Z goes back). "
+            button("Use version", self.use_version, "Give the photo this version's edit ({develop.undo} goes back). "
                                                     "Double-clicking it does the same"),
             button("Update", self.update_version, "Replace the version with the photo's edit as it is now"),
             button("Rename...", self.rename_version), button("Delete", self.delete_version)]
@@ -2105,7 +2109,7 @@ class DevelopTab(QtWidgets.QWidget):
         step = EH.Step(v["settings"], f"Version: {v['name']}")
         self._new_step(step)
         self._show_step(step)
-        self.status.emit(f"Now showing '{v['name']}'. Ctrl+Z goes back.")
+        self.status.emit(f"Now showing '{v['name']}'." + SC.fill(" {develop.undo} goes back."))
 
     def update_version(self):
         v = self._picked_version()
@@ -3583,8 +3587,8 @@ class DevelopTab(QtWidgets.QWidget):
             self.toggle_fill_tool(False)
             self.canvas.set_tool(self.spot_tool)
             self.canvas.setFocus()
-            self.status.emit("Click each spot to remove it. Shift+drag pans, [ ] size, right-click removes, "
-                             "Esc ends.")
+            self.status.emit(SC.fill("Click each spot to remove it. Shift+drag pans, {paint.smaller} {paint.larger} size, "
+                                     "right-click removes, Esc ends."))
         elif self.canvas.tool is self.spot_tool:
             self.canvas.set_tool(None)
             self.selected_spot = None
@@ -3603,8 +3607,8 @@ class DevelopTab(QtWidgets.QWidget):
             self.toggle_spot_tool(False)
             self.canvas.set_tool(self.fill_tool)
             self.canvas.setFocus()
-            self.status.emit("Paint over what should go, then let go. [ ] size, right-click a circle takes it back, "
-                             "Shift+drag pans, Esc ends.")
+            self.status.emit(SC.fill("Paint over what should go, then let go. {paint.smaller} {paint.larger} size, right-click "
+                                     "a circle takes it back, Shift+drag pans, Esc ends."))
         elif self.canvas.tool is self.fill_tool:
             self.canvas.set_tool(None)
         self.fill_btn.blockSignals(True)
@@ -4230,8 +4234,8 @@ class DevelopTab(QtWidgets.QWidget):
             self.mask_tool.adding = None
             self.canvas.set_tool(self.brush_tool)
             self.canvas.setFocus()
-            self.status.emit("Paint on the photo: left-drag paints, right-drag erases, [ ] size, X erase, "
-                             "Ctrl+Z undo, Shift+drag pans, Esc ends.")
+            self.status.emit(SC.fill("Paint on the photo: left-drag paints, right-drag erases, {paint.smaller} {paint.larger} "
+                                     "size, {paint.erase} erase, {develop.undo} undo, Shift+drag pans, Esc ends."))
         elif self.canvas.tool is self.brush_tool:
             self.canvas.set_tool(None)
 
@@ -4926,35 +4930,36 @@ class DevelopTab(QtWidgets.QWidget):
             else:
                 self.toggle_spot_tool(False)
             return
-        k, ctrl = e.key(), bool(e.modifiers() & (Qt.ControlModifier | Qt.MetaModifier))
-        shift, alt = bool(e.modifiers() & Qt.ShiftModifier), bool(e.modifiers() & Qt.AltModifier)
-        if ctrl and not alt:
-            act = {(Qt.Key_Z, False): self.undo, (Qt.Key_Z, True): self.redo, (Qt.Key_Y, False): self.redo,
-                   (Qt.Key_E, False): lambda: self.show_tool("export"), (Qt.Key_C, True): self.copy_settings,
-                   (Qt.Key_V, True): self.paste_settings}.get((k, shift))
-        elif alt:
+        do = SC.find(key_text(e), "develop", "photo")
+        act = {"look": lambda: self.show_tool("look"), "adjust": lambda: self.show_tool("adjust"),
+               "crop": lambda: self.show_tool("crop"), "retouch": lambda: self.show_tool("retouch"),
+               "masks": lambda: self.show_tool("masks"), "history": lambda: self.show_tool("history"),
+               "export": lambda: self.show_tool("export"), "undo": self.undo, "redo": self.redo,
+               "copy": self.copy_settings, "paste": self.paste_settings, "pick": self.toggle_pick,
+               "split": self.split_chk.toggle, "clipping": self.clip_chk.toggle, "full_screen": self.view_large,
+               "previous": lambda: self.film.step(-1), "next": lambda: self.film.step(1),
+               "split_left": lambda: self.canvas.set_divider(self.canvas.divider - 0.02),
+               "split_right": lambda: self.canvas.set_divider(self.canvas.divider + 0.02),
+               "original": lambda: self._hold_original(e),
+               }.get(do.partition(".")[2] if do else None)
+        if do in ("develop.split_left", "develop.split_right") and self.canvas.before is None:
             act = None
-        elif shift and k in (Qt.Key_Left, Qt.Key_Right) and self.canvas.before is not None:
-            act = lambda: self.canvas.set_divider(self.canvas.divider + (0.02 if k == Qt.Key_Right else -0.02))
-        elif shift:
-            act = None
-        else:
-            act = {Qt.Key_L: lambda: self.show_tool("look"), Qt.Key_E: lambda: self.show_tool("adjust"),
-                   Qt.Key_C: lambda: self.show_tool("crop"), Qt.Key_S: lambda: self.show_tool("retouch"),
-                   Qt.Key_M: lambda: self.show_tool("masks"), Qt.Key_H: lambda: self.show_tool("history"),
-                   Qt.Key_Y: self.split_chk.toggle,
-                   Qt.Key_J: self.clip_chk.toggle, Qt.Key_W: self.toggle_pick, Qt.Key_F: self.canvas.fit,
-                   Qt.Key_1: lambda: self.canvas.set_zoom(1.0), Qt.Key_Left: lambda: self.film.step(-1),
-                   Qt.Key_Right: lambda: self.film.step(1), Qt.Key_F11: self.view_large}.get(k)
-            if k == Qt.Key_Backslash:
-                act = (lambda: None) if e.isAutoRepeat() else lambda: self.orig_chk.setChecked(True)
-        if act is None or (e.isAutoRepeat() and k not in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Z, Qt.Key_Backslash)):
+        if do and do.startswith("photo."):
+            act = lambda: self.canvas.zoom_key(do)
+        if act is None or (e.isAutoRepeat() and do not in REPEATS):
             super().keyPressEvent(e)
         else:
             act()
 
+    def _hold_original(self, e):
+        """The photo before colouring until this key is let go."""
+        if not e.isAutoRepeat():
+            self._held_key = e.key()
+            self.orig_chk.setChecked(True)
+
     def keyReleaseEvent(self, e):
-        if e.key() == Qt.Key_Backslash and not e.isAutoRepeat():
+        if self._held_key is not None and e.key() == self._held_key and not e.isAutoRepeat():
+            self._held_key = None
             self.orig_chk.setChecked(False)
         else:
             super().keyReleaseEvent(e)

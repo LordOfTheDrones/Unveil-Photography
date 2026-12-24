@@ -24,7 +24,7 @@ TAB_TIPS = {
     "Develop": "Colour one photo: infrared looks, white balance, channel swap, tone and Photoshop actions; "
                "save it at full size or send it to GIMP. Settings are remembered per photo.",
     "Combine": "Blend two shots of the same scene, such as UV + visible or IR + visible, lined up automatically.",
-    "Settings": "Outside programs (Darktable, GIMP), the GIMP plugin, the face model, and where Unveil keeps "
+    "Settings": "Outside programs (Darktable, GIMP), keyboard shortcuts, the GIMP plugin, the face model, and where Unveil keeps "
                 "its data and logs.",
 }
 

@@ -23,7 +23,7 @@ from . import ir_thumbs as IT
 from . import library as LB
 from . import review_util as RU
 from .core import F, H
-from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, button,
+from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, bind_key, button,
                       even, flat, hbox, hint, np_to_qimage, photo_grid, photo_hub, scroll_panel)
 
 Qt = QtCore.Qt
@@ -73,9 +73,6 @@ class LibraryTab(QtWidgets.QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         self.roots_lbl = ElideLabel()                 # (the whole text is its tooltip)
-        sc = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+R"), self)
-        sc.setContext(Qt.WidgetWithChildrenShortcut)
-        sc.activated.connect(self._refresh_now)
         self.show_box = QtWidgets.QComboBox()
         self.show_box.addItems(list(SHOW) + [f"Filter: {v[0]}" for k, v in LB.FILTERS.items() if k])
         self.show_box.setMaxVisibleItems(20)
@@ -101,7 +98,7 @@ class LibraryTab(QtWidgets.QWidget):
                     "Add another folder of photos to the library (e.g. a second camera's folder)"),
              button("Remove...", self._remove_root_dialog,
                     "Take a folder out of the library (the folder and its photos aren't touched)"),
-             button("Refresh", self._refresh_now, "Read the folders and photos again from disk (Ctrl+R)"),
+             button("Refresh", self._refresh_now, "Read the folders and photos again from disk ({library.refresh})"),
              accent(button("Import from card...", self.import_dialog,
                            "Copy new photos from a memory card into your photo folder"))],
             [hint("Show", wrap=False), self.show_box, 6, self.pair_chk, 6, self.sub_chk, 6, self.ir_chk, 10, self.count_lbl]))
@@ -154,16 +151,16 @@ class LibraryTab(QtWidgets.QWidget):
         self.batch_stop_btn = button("Stop developing", self._batch_stop, "Stop after the photo being developed")
         self.batch_stop_btn.setEnabled(False)
         s.row(accent(button("Open in Develop", self.open_develop)))
-        s.row(even(2, button("Compare", self.compare, "Look at the selected photos side by side with linked zoom (C)"),
+        s.row(even(2, button("Compare", self.compare, "Look at the selected photos side by side with linked zoom ({library.compare})"),
                    button("Full screen", lambda: self.view_large(True),
-                          "The selected photo on the whole screen; Left / Right for the others (F11)")))
+                          "The selected photo on the whole screen; Left / Right for the others ({library.full_screen})")))
         self.paste_btn = button("Paste edit...", self.paste_edit,
                                 "Give the selected photos the copied edit, or parts of it. Nothing is exported "
-                                "(Ctrl+Shift+V)")
+                                "({library.paste})")
         self.unpaste_btn = button("Undo paste", self.undo_paste, "Give the photos of the last paste their own edits back")
         self.unpaste_btn.hide()
         s.row(even(2, button("Copy edit", self.copy_edit,
-                             "Copy the Develop settings of the photo you clicked last (Ctrl+Shift+C)"), self.paste_btn,
+                             "Copy the Develop settings of the photo you clicked last ({library.copy})"), self.paste_btn,
                    (self.unpaste_btn, 2)))
         s.row(even(2, button("Clean selected...", self.clean_selected), self.batch_btn,
                    button("Send to GIMP", self.send_gimp), button("Show in folder", self.show_in_folder),
@@ -260,14 +257,12 @@ class LibraryTab(QtWidgets.QWidget):
         split.splitterMoved.connect(lambda *_: core.save_state({"library_split": split.sizes()}))
         lay.addWidget(split, 1)
 
-        keys = [(Qt.Key_0 + n, lambda n=n: self.rate(n)) for n in range(6)] + [(Qt.Key_R, lambda: self.rate(-1))]
-        keys += [(Qt.Key_F1 + i, lambda lab=lab: self.toggle_label(lab)) for i, lab in enumerate(LB.LABELS)]
-        keys += [(Qt.Key_C, self.compare), (Qt.Key_F11, lambda: self.view_large(True)),
-                 ("Ctrl+Shift+C", self.copy_edit), ("Ctrl+Shift+V", self.paste_edit)]
+        keys = [(f"rate{n}", lambda n=n: self.rate(n)) for n in range(6)] + [("reject", lambda: self.rate(-1))]
+        keys += [(lab, lambda lab=lab: self.toggle_label(lab)) for lab in LB.LABELS]
+        keys += [("compare", self.compare), ("full_screen", lambda: self.view_large(True)),
+                 ("copy", self.copy_edit), ("paste", self.paste_edit), ("refresh", self._refresh_now)]
         for key, fn in keys:
-            sc = QtGui.QShortcut(QtGui.QKeySequence(key), self)
-            sc.setContext(Qt.WidgetWithChildrenShortcut)
-            sc.activated.connect(fn)
+            bind_key(self, f"library.{key}", fn)
 
     def busy_tasks(self):
         out = []
