@@ -6356,6 +6356,8 @@ def _():
             dv.request(True)
             dv.flush_settings()
             assert DS.get(good)["params"]["contrast"] == 25, bad
+        load(d / "half.jpg")
+        assert dv.src is not None and "half.jpg is cut off" in said[-1], said[-1]
         # a slider moved while a photo is opening: the picture follows once it's open
         load(good, lambda: dv.params.update(hot_bright=80.0))
         t = time.time()

@@ -593,7 +593,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         if info.get("rotated_from"):
             rep += ", turned upright"
         if info.get("cut_off"):
-            rep += " - THE FILE IS CUT OFF: part of the photo is missing"
+            rep += ", the file is cut off"
         if info.get("darktable"):
             rep += ", hot pixels fixed, developed by Darktable"
         if info.get("kind") == "video":
@@ -621,8 +621,12 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             wbtxt = f" (the hot-pixel-cleaned copy of {Path(info['original']).name})"
         if any(self.params.get(k) != self._opened_with.get(k) for k in PREPARED):
             self._reprep()                          # a slider was moved while the photo was opening
-        self.status.emit(f"Hot pixels weren't removed: {info['map_problem']}." if info.get("map_problem") else
-                         f"Loaded {info['name']}{wbtxt} in {secs:.1f} s.")
+        if info.get("map_problem"):
+            self.status.emit(f"Hot pixels weren't removed: {info['map_problem']}.")
+        elif info.get("cut_off"):
+            self.status.emit(f"{info['name']} is cut off: part of the photo is missing. Copy it again if you can.")
+        else:
+            self.status.emit(f"Loaded {info['name']}{wbtxt} in {secs:.1f} s.")
         core.alog(f"Develop: loaded {info['name']} {w}x{h} {bits}-bit in {secs:.1f}s")
         core.save_state({"develop_last": str(info.get("path", ""))})
         keep = getattr(self, "_keep_view", False) or \
