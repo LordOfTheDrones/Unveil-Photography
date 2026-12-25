@@ -78,7 +78,7 @@ Built in 1.21. Only Pythons the AI features can't run on get the warning; 3.11 t
 - [x] Self-test on your own photos: choose a folder with about 10 photos (RAW and JPEG pairs, one at high ISO, one with sky, portraits of two or more people), and it also runs what it can of the Windows checklist on copies of them: RAW noise reduction, masks, blemishes, People, copying edits, HDR export, renaming, albums, map places, printing to PDF, and finding Darktable and GIMP. The photos stay on the computer. How results look, paper, HDR screens, MIDI controllers and dragging with the mouse stay manual. (M)
 - [ ] Self-test, later: more of the Windows checklist on your own photos, such as skin protection, red eyes and the slideshow (M)
 
-## Later: a tidier program folder
+## Later: a tidier program folder and a real installer
 
 On a branch of its own, once the open pull requests are merged, because it moves files that they change.
 
@@ -86,6 +86,9 @@ On a branch of its own, once the open pull requests are merged, because it moves
   - Shortcuts, `Start_Unveil.bat`, the GIMP plugin and `install.sh` must keep working, and so must saved settings and edits.
   - Someone who unpacks an update over an old folder keeps the old scripts and the old `Install.bat`: those mustn't be used by mistake, and setup should offer to clear them away.
   - The name `Install.bat` is also used in the program's own texts, the start-up check, the read-me files and the tests.
+- [ ] An installer with a window of its own instead of a command prompt: what it will do, choices to tick (Python 3.13, ffmpeg, Darktable, GIMP, shortcuts), progress, and a Start Unveil button at the end (L)
+  - Its window has to show before Python or PySide6 is there, so it can't rely on either. To be decided: a window made with what Windows has (PowerShell and Windows Forms), or a built setup program (such as Inno Setup), which Windows may warn about unless it is signed.
+  - It keeps saying that the AI features are optional, shows plainly what went wrong if a step fails, and can be run again safely. `Install.bat /yes` (no questions) keeps working.
 
 ## Look at later: AI features
 
