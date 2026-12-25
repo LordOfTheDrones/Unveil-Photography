@@ -9829,6 +9829,86 @@ def _models_all():
         app.processEvents()
 
 
+@check("Optional models: a Python that ONNX Runtime doesn't have yet: said plainly, the rest still comes, Install.bat offers another")
+def _models_new_python():
+    import hashlib
+    import importlib.util
+    import types
+    from collections import OrderedDict
+    from unveil import models as MD
+    none = ("ERROR: Could not find a version that satisfies the requirement onnxruntime (from versions: none)\n"
+            "ERROR: No matching distribution found for onnxruntime\n")
+    offline = "WARNING: Retrying (Retry(total=4)) after connection broken by 'NewConnectionError'\n" + none
+    ver = f"Python {sys.version_info[0]}.{sys.version_info[1]} "
+    assert ver in MD._why_not(none) and ver not in MD._why_not(offline) and "internet" in MD._why_not(offline)
+    assert MD._why_not("ERROR: Something odd\n").endswith("Something odd") and "log" in MD._why_not("")
+    # one pack can't be used: the other is downloaded all the same, and nothing is fetched for the first
+    was = MD.PACKS, MD.runtime_ready, MD._install_runtime
+    MD.PACKS, MD.runtime_ready = OrderedDict(), lambda: False
+
+    def fails(stop=None):
+        raise RuntimeError(MD._why_not(none))
+    MD._install_runtime = fails
+    try:
+        for i, runtime in enumerate((True, False)):
+            data = bytes([75 + i]) * 1000
+            src = TMP / f"newpy_{i}.onnx"
+            src.write_bytes(data)
+            MD.Pack(f"newpy{i}", "Model", (MD.File(f"newpy_{i}.onnx", src.as_uri(), hashlib.sha256(data).hexdigest(), 1000),),
+                    runtime=runtime)
+        a, b = MD.PACKS.values()
+        try:
+            MD.Missing().download()
+            raise AssertionError("no error")
+        except RuntimeError as e:
+            assert ver in str(e), e
+        assert b.ready() and not MD.have(a.files[0])
+    finally:
+        for p in MD.PACKS.values():
+            p.remove()
+        MD.PACKS, MD.runtime_ready, MD._install_runtime = was
+    # the setup program
+    spec = importlib.util.spec_from_file_location("install_unveil", HERE.parent / "setup" / "install_unveil.py")
+    S = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(S)
+    said, ran = [], []
+
+    def pip(cmd, **_k):
+        text = {"3.13": "", "offline": offline}.get(next((k for k in ("3.13", "offline") if k in cmd[0]), ""), none)
+        return types.SimpleNamespace(returncode=1 if text else 0, stdout="", stderr=text)
+    S.subprocess = types.SimpleNamespace(run=pip, TimeoutExpired=S.subprocess.TimeoutExpired)
+    S.print, S.say = lambda *a: said.append(" ".join(a)), said.append
+    assert S.runs_models("py3.13") and S.runs_models("py3.15") is False and S.runs_models("offline") is None
+    env, exe, home = dict(os.environ), sys.executable, TMP / "newpy"
+    try:
+        os.environ.update(LOCALAPPDATA=str(home), ProgramFiles=str(home / "none"))
+        os.environ.pop("UNVEIL_PYTHON_CHOSEN", None)
+        sys.executable = "py3.15"
+        S.ask = lambda q, default=True: said.append(q) or True
+        S.winget = lambda: None
+        assert S.better_python() is None and "python.org" in said[-1], "no winget: it says what to do, and goes on"
+        there = home / "Python" / "pythoncore-3.13-64" / "python.exe"
+
+        def winget_run(cmd, **_k):
+            ran.append(cmd)
+            there.parent.mkdir(parents=True)
+            there.write_bytes(b"")
+        S.winget, S.run = lambda: "winget", winget_run
+        assert S.better_python() == there and "Python.Python.3.13" in ran[0]
+        assert S.better_python() == there and len(ran) == 1, "one that is here already is used"
+        S.ask = lambda q, default=True: False
+        assert S.better_python() is None
+        sys.executable = "py3.13"
+        S.ask = None                                       # nothing to ask
+        assert S.better_python() is None
+        sys.executable, os.environ["UNVEIL_PYTHON_CHOSEN"] = "py3.15", "1"
+        assert S.better_python() is None, "it would start itself again and again"
+    finally:
+        sys.executable = exe
+        os.environ.clear()
+        os.environ.update(env)
+
+
 # ================================================================ 1.20: the three new parts with each other and the rest
 @check("together: one downloader for every AI model; a smart mask, RAW noise, healed spots and HDR in one saved photo")
 def _together_ai():

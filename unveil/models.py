@@ -96,13 +96,16 @@ class Pack:
         error whose text can be shown. Call it from a background thread."""
         with _downloading:
             todo, total, done = [f for f in self.files if not have(f)], self.missing_bytes(), 0
+            if self._needs_runtime():                      # (first: without it the files are no use)
+                _check_stop(stop)
+                _install_runtime(stop)
+                done = RUNTIME_BYTES
+                if progress:
+                    progress(done, total)
             for f in todo:
                 _fetch(f, (lambda n, d=done: progress(d + n, total)) if progress else None, stop)
                 done += f.to_fetch
                 _write_note(self)
-            if self._needs_runtime():
-                _check_stop(stop)
-                _install_runtime(stop)
             if progress:
                 progress(total, total)
 
@@ -138,12 +141,21 @@ class Missing:
             (RUNTIME_BYTES if any(p._needs_runtime() for p in todo) else 0)
 
     def download(self, progress=None, stop=None):
-        """As Pack.download, one pack after another."""
-        total = self.missing_bytes()
+        """As Pack.download, one pack after another. One that fails doesn't keep the others from coming."""
+        total, failed = self.missing_bytes(), []
         for p in self.packs():
             _check_stop(stop)
             done = total - self.missing_bytes()
-            p.download((lambda n, _all, d=done: progress(d + n, total)) if progress else None, stop)
+            try:
+                p.download((lambda n, _all, d=done: progress(d + n, total)) if progress else None, stop)
+            except Stopped:
+                raise
+            except Exception as e:
+                core.alog(f"Download of {p.name} failed: {e}", "warning")
+                if str(e) not in failed:
+                    failed.append(str(e))
+        if failed:
+            raise RuntimeError("\n".join(failed))
 
     def about(self):
         return "\n".join(f"{p.label}: {p.licence}" for p in self.packs())
@@ -267,6 +279,21 @@ def _python():
     return str(plain if plain.exists() else exe)
 
 
+def _why_not(text):
+    """What to tell the user, from what pip said when it couldn't install ONNX Runtime."""
+    if "No space left" in text or "not enough space" in text:
+        return "There isn't enough free space for ONNX Runtime, which runs the models."
+    if "Retrying" in text or "ConnectionError" in text or "Temporary failure" in text:
+        return "ONNX Runtime, which runs the models, couldn't be downloaded. Check the internet connection and try again."
+    if "No matching distribution" in text:                 # pip was online, and there is none: a very new Python
+        return (f"ONNX Runtime, which runs the models, doesn't work with Python {sys.version_info[0]}.{sys.version_info[1]} "
+                "yet. " + ("Close Unveil and run Install.bat in its folder: it offers to set up a Python that works."
+                           if os.name == "nt" else "Install Unveil again with an older Python, for example: "
+                                                   "PYTHON=python3.13 bash install.sh"))
+    last = next((x for x in reversed(text.splitlines()) if x.startswith("ERROR:")), "")
+    return "ONNX Runtime, which runs the models, couldn't be installed. " + (last[6:].strip()[:200] or "The log says why.")
+
+
 def _install_runtime(stop=None):
     new = _runtime_dir().with_name("runtime.new")
     shutil.rmtree(new, ignore_errors=True)
@@ -283,7 +310,7 @@ def _install_runtime(stop=None):
                 _check_stop(stop)
         if p.returncode:
             core.alog(f"Installing ONNX Runtime failed: {text}", "warning")
-            raise RuntimeError("ONNX Runtime, which runs the models, couldn't be installed. The log says why.")
+            raise RuntimeError(_why_not(text))
         shutil.rmtree(_runtime_dir(), ignore_errors=True)
         new.replace(_runtime_dir())
     finally:

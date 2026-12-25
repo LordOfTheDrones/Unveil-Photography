@@ -6,7 +6,8 @@ TIFF and video files).
 Setting up on a computer (Windows 10/11)
   1. Copy this whole Unveil folder anywhere you like (e.g. Documents\Unveil).
   2. Double-click Install.bat. It:
-       - finds Python 3.10+ or offers to install Python 3.13 (with winget),
+       - finds Python 3.10+ or offers to install Python 3.13 (with winget); also when
+         yours is too new for the optional AI models (such as 3.15),
        - installs the libraries Unveil needs (requirements.txt),
        - offers ffmpeg (videos with sound), Darktable and GIMP (all optional),
        - makes Start menu / desktop shortcuts called Unveil,

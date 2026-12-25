@@ -49,6 +49,58 @@ def run(cmd, **kw):
     return subprocess.run(cmd, **kw).returncode
 
 
+# ------------------------------------------------------------------ the Python to use
+def runs_models(python):
+    """Whether ONNX Runtime, which runs the optional AI models, exists for this Python. It comes out
+    months after a new Python. None: can't tell (no internet)."""
+    try:
+        r = subprocess.run([str(python), "-m", "pip", "install", "--dry-run", "--quiet", "--no-deps", "--only-binary=:all:",
+                            "--disable-pip-version-check", "onnxruntime"],
+                           capture_output=True, text=True, errors="replace", timeout=180)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode == 0:
+        return True
+    text = r.stdout + r.stderr
+    return False if "No matching distribution" in text and "Retrying" not in text else None
+
+
+def other_pythons():
+    """Pythons on this computer that are a little older, the likeliest first."""
+    base = Path(os.environ.get("LOCALAPPDATA") or "?")
+    return [p for v in (13, 14, 12, 11)
+            for d in (base / "Programs" / "Python", base / "Python", Path(os.environ.get("ProgramFiles") or "?"))
+            if d.is_dir()
+            for name in (f"Python3{v}*", f"pythoncore-3.{v}-*")
+            for p in sorted(d.glob(f"{name}/python.exe"))]
+
+
+def better_python():
+    """Another Python to set Unveil up with, if this one is too new for the AI models; else None."""
+    if os.environ.get("UNVEIL_PYTHON_CHOSEN") or runs_models(sys.executable) is not False:
+        return None
+    ver = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    say("Python")
+    print(f"   Unveil's optional AI models (smart masks, AI noise reduction) don't work with\n"
+          f"   Python {ver} yet. Everything else does.")
+    good = next((p for p in other_pythons() if runs_models(p)), None)
+    if good:
+        return good if ask(f"Use {good} for Unveil instead?") else None
+    wg = winget()
+    if not wg:
+        print("   To use them, install Python 3.13 from https://www.python.org/downloads/ and run\n"
+              "   Install.bat again.")
+        return None
+    if not ask(f"Install Python 3.13 for Unveil now? Python {ver} stays as it is"):
+        return None
+    run([wg, "install", "-e", "--id", "Python.Python.3.13", "--scope", "user", "--silent",
+         "--accept-package-agreements", "--accept-source-agreements"])
+    good = next((p for p in other_pythons() if runs_models(p)), None)
+    if not good:
+        print(f"!! Python 3.13 wasn't found afterwards, so Unveil is set up with Python {ver}.")
+    return good
+
+
 # ------------------------------------------------------------------ libraries
 def install_libraries():
     say(f"Python libraries (Python {sys.version.split()[0]} at {sys.executable})")
@@ -186,6 +238,9 @@ def self_check():
 
 def main():
     print(f"Unveil setup - folder: {HERE}")
+    other = better_python()
+    if other:
+        return run([str(other), "-u", str(Path(__file__).resolve())], env=dict(os.environ, UNVEIL_PYTHON_CHOSEN="1"))
     if not install_libraries():
         check_libraries()
         return 1
