@@ -8849,6 +8849,49 @@ def _models_download():
         MD.PACKS.pop("test", None)
 
 
+@check("Optional models: the download window and the list in Settings")
+def _models_window():
+    import hashlib
+    from PySide6 import QtTest, QtWidgets
+    from unveil import model_download as MW, models as MD
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    data = b"model" * 1000
+    src = TMP / "window_model.onnx"
+    src.write_bytes(data)
+    f = MD.File("w.onnx", src.as_uri(), hashlib.sha256(data).hexdigest(), len(data))
+    pack = MD.Pack("test_window", "Test model", (f,), licence="MIT", credit="Somebody", runtime=False)
+    d = lst = None
+    try:
+        d = MW.ModelDialog(None, pack)
+        d.start()
+        for _ in range(100):
+            QtTest.QTest.qWait(20)
+            if d.result() == QtWidgets.QDialog.Accepted:
+                break
+        assert d.result() == QtWidgets.QDialog.Accepted and pack.ready() and MW.ensure(None, pack)
+        lst = MW.ModelList()
+        lbl, btn = lst.rows["test_window"]
+        assert lbl.text().startswith("Downloaded") and btn.text() == "Remove"
+        pack.remove()
+        lst.refresh()
+        assert lbl.text().startswith("Not downloaded") and btn.text() == "Download..."
+        src.unlink()                                      # the source is gone: said in the window, and can be tried again
+        d2 = MW.ModelDialog(None, pack)
+        d2.start()
+        for _ in range(100):
+            QtTest.QTest.qWait(20)
+            if d2.go.isEnabled():
+                break
+        assert d2.go.text() == "Try again" and "couldn't be downloaded" in d2.lbl.text(), d2.lbl.text()
+        d2.reject()
+    finally:
+        MD.PACKS.pop("test_window", None)
+        for w in (d, lst):
+            if w is not None:
+                w.deleteLater()
+        app.processEvents()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]
