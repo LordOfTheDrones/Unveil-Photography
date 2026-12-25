@@ -6,7 +6,7 @@ import copy
 import os
 from pathlib import Path
 
-from . import batch as BT, core, develop_store as DS, library as LB
+from . import batch as BT, core, develop_store as DS, library as LB, smart_masks as SM
 from .core import C, R
 
 NO_LOOK = "Original (no changes)"
@@ -36,7 +36,8 @@ PARTS = [
      ("angle", "crop", "aspect", "persp_v", "persp_h"), (), False),
     ("spots", "Removed spots, filled areas and red eyes", "At the same places, so for photos of the same view, or dust that "
      "sits in the same place on all of them", ("spots",), (), False),
-    ("masks", "Masks", "At the same places and with the same settings, for photos of the same shape", ("local",), (),
+    ("masks", "Masks", "With the same settings. A sky, subject or background is found again on each photo; drawn "
+     "shapes and picked objects stay at the same places, so for photos of the same shape", ("local",), (),
      False),
     ("skin", "Picked skin", "The skin that keeps out of the look, for photos in the same light",
      ("skin", "skin_amount", "skin_size"), (), False),
@@ -89,12 +90,12 @@ def merge(own, source, parts):
     out = copy.deepcopy(own)
     a, b = C.merge_params(out.get("params")), C.merge_params(copy.deepcopy(source.get("params")))
     left = []
-    kept = any(a[k] for part, k in PLACED.items() if part not in parts)
+    kept = any(_placed(k, a[k]) for part, k in PLACED.items() if part not in parts)
     same = _same_size(a["spots_ref"], b["spots_ref"])
     for name, _label, _tip, _keys, extra, _on in PARTS:
         if name not in parts:
             continue
-        if b.get(PLACED.get(name)):
+        if _placed(PLACED.get(name), b.get(PLACED.get(name))):
             if kept and not same:
                 left.append(name)
                 continue
@@ -107,6 +108,11 @@ def merge(own, source, parts):
                 out[k] = copy.deepcopy(source[k])
     out["params"] = a
     return out, left
+
+
+def _placed(key, value):
+    """Whether this setting has anything at a place of its own (a sky mask is found, not placed)."""
+    return SM.placed(value) if key == "local" else bool(value)
 
 
 def _same_size(a, b):
@@ -143,9 +149,10 @@ def paste(todo, source, parts, progress=None):
     """Give each photo of targets() these parts of the edit. Returns {"done": {path: (before, after)},
     "same": n, "left": {part: n}, "failed": [(path, error)]}."""
     done, same, left, failed = {}, 0, {}, []
+    found_again = dict(source, params=SM.for_another_photo(source.get("params")))
     for i, (path, tag, own) in enumerate(todo):
         try:
-            new, out = merge(own or fresh(path, tag), source, parts)
+            new, out = merge(own or fresh(path, tag), found_again, parts)
             for p in out:
                 left[p] = left.get(p, 0) + 1
             if own is not None and DS.same(_core(own), _core(new)):

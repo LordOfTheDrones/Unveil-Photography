@@ -8892,6 +8892,241 @@ def _models_window():
         app.processEvents()
 
 
+@check("Smart masks: finding, keeping, copying, placing, and brush strokes on top")
+def _():
+    import copy
+    import ir_smart as S
+    import ir_tone as T
+    from unveil import batch as BT, edit_copy as EC, models as MD, smart_masks as SM
+    real = S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready
+    half = np.zeros((400, 600), np.float32)
+    half[:200] = 1
+    calls = []
+    S.find_sky = lambda x, run: calls.append("sky") or half
+    S.find_subject = lambda x, run: calls.append("subject") or half[::-1].copy()
+    S.look_at = lambda x, run: calls.append("look") or "seen"
+    S.find_object = lambda x, seen, run, box, points: half * (0.5 if points else 1.0)
+    MD.Pack.ready = lambda self: True
+    try:
+        # brush strokes and drawn shapes without a smart mask come out as they always did
+        Y, X = np.mgrid[0:400, 0:600].astype(np.float32)
+        st = lambda y, erase=False: {"pts": [[-50, y], [50, y]], "r": 40, "feather": 0.3, "strength": 1.0, "erase": erase}
+        brush = {"type": "brush", "strokes": [st(-100), st(-100, True)]}
+        assert T.shape_mask([brush], X, Y, (600, 400), 600, 400)[100, 300] < 0.05
+        img = np.full((400, 600, 3), 0.4, np.float32)
+        f = SM.Finder(img)
+        sky = SM.new_shape("sky")
+        assert abs(f.fill(sky) - 0.5) < 0.01 and sky["size"] == [600, 400] and len(sky["mask"]) == 20
+        assert f.find("sky")[0] == sky["mask"] and calls == ["sky"], "only worked out once"
+        back = SM.new_shape("background")
+        f.fill(back)
+        m = T.shape_mask([sky], X, Y, (600, 400), 600, 400)
+        assert m[50].min() > 0.98 and m[350].max() < 0.02
+        assert np.allclose(T.shape_mask([back], X, Y, (600, 400), 600, 400)[[50, 350]].mean(1), [1, 0], atol=0.02)
+        # the same mask on the photo at half the size
+        m = T.shape_mask([sky], X / 2 - 0.25, Y / 2 - 0.25, (600, 400), 300, 200)
+        assert m[50].min() > 0.98 and m[350].max() < 0.02
+        # the brush takes away from it and adds to it, whatever comes first in the list
+        for order in (1, -1):
+            shapes = [sky, {"type": "brush", "strokes": [st(-100, True), st(100)]}][::order]
+            m = T.shape_mask(shapes, X, Y, (600, 400), 600, 400)
+            assert m[100, 300] < 0.05 and m[300, 300] > 0.95 and m[100, 20] > 0.95 and m[300, 20] < 0.05, order
+        # a mask that isn't found yet changes nothing, not even inverted
+        adj = {"name": "a", "on": True, "shapes": [SM.new_shape("sky")], "invert": True, "exposure": -2.0, "opacity": 100}
+        assert T.adjustment_mask(adj, img, {}).max() == 0
+        # copying: found again on the other photo; an object and drawn shapes keep their place
+        obj = dict(SM.new_shape("object"), box=[0, 0, 1, 1], points=[])
+        f.fill(obj)
+        params = dict(C.default_params(), local=[dict(adj, invert=False, shapes=[sky, back, obj])], spots_ref=[600, 400])
+        before = copy.deepcopy(params)
+        there = SM.for_another_photo(params)
+        assert params == before and [s["kind"] for s in SM.waiting(there)] == ["sky", "background"]
+        assert SM.placed(params["local"]) and not SM.placed([dict(adj, shapes=[sky])])
+        own = EC.fresh(TMP / "x.png")
+        own["params"].update(spots=[{"x": 5, "y": 5, "r": 9}], spots_ref=[3000, 2000])
+        src = EC.fresh(TMP / "y.png")
+        src["params"].update(local=[dict(adj, shapes=[sky])], spots_ref=[600, 400])
+        got, left = EC.merge(own, src, ["masks"])
+        assert not left and got["params"]["local"] and got["params"]["spots_ref"] == [3000, 2000]
+        src["params"]["local"][0]["shapes"].append(obj)
+        assert EC.merge(own, src, ["masks"])[1] == ["masks"]
+        # exporting finds what is waiting, and says what is missing without the models
+        info = {}
+        look = dict(C.default_params(), local=[dict(adj, invert=False, shapes=[SM.new_shape("sky")])])
+        out = BT.render(img, C.merge_params(look), [], TMP / "x.png", info=info)
+        assert out[50].mean() < 0.7 * out[350].mean() and not SM.waiting(info["params"]) and SM.waiting(look)
+        MD.Pack.ready = lambda self: False
+        try:
+            BT.render(img, C.merge_params(look), [], TMP / "x.png")
+            raise AssertionError("no error without the models")
+        except RuntimeError as e:
+            assert "smart mask" in str(e)
+        look["local"][0]["on"] = False
+        BT.render(img, C.merge_params(look), [], TMP / "x.png")          # (switched off: not needed)
+        assert SM._read("../../settings") is None
+    finally:
+        S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready = real
+
+
+@check("Smart masks: the sky model that comes with Unveil is whole, and finds a sky (needs ONNX Runtime)")
+def _():
+    import hashlib
+    import ir_smart as S
+    from unveil import models as MD, smart_masks as SM
+    f = SM.PACK.files[0]
+    data = MD.path_of(f).read_bytes()
+    assert len(data) == f.size and hashlib.sha256(data).hexdigest() == f.sha256
+    assert S._no_memory().shape == (1, 256, 1, 1)
+    if not MD.runtime_ready():
+        raise _Skip("ONNX Runtime not installed here")
+    rng = np.random.default_rng(1)                         # soft clouds over dark, rough hills
+    yy, xx = np.mgrid[0:400, 0:600].astype(np.float32)
+    soft, rough = (cv2.normalize(cv2.GaussianBlur(rng.random((400, 600), np.float32), (0, 0), r), None, 0, 1, cv2.NORM_MINMAX)
+                   for r in (25, 1.2))
+    img = np.where(yy < 240 + 25 * np.sin(xx / 70), 0.7 - 0.0006 * yy + 0.15 * soft, 0.08 + 0.3 * rough)
+    m = S.find_sky(np.repeat(img[..., None], 3, 2).astype(np.float32), MD.run)
+    assert m.shape == (400, 600) and m[:180].mean() > 0.8 and m[320:].mean() < 0.2, (m[:180].mean(), m[320:].mean())
+
+
+@check("Develop: smart mask buttons, picking an object, pasting to another photo, undo (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtTest, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    import ir_smart as S
+    from unveil import models as MD, smart_masks as SM
+    from unveil.app import MainWindow
+    Qt = QtCore.Qt
+    real = S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready
+    here, asked, hold = [], [], [False]
+
+    def find(share):
+        def f(x, *a):
+            here.append(threading.current_thread() is threading.main_thread())
+            while hold[0]:
+                time.sleep(0.005)
+            m = np.zeros(x.shape[:2], np.float32)
+            m[:int(share * x.shape[0])] = 1
+            return m
+        return f
+
+    def obj(x, seen, run, box, points):
+        asked.append((box, [tuple(p) for p in points]))
+        return find(0.2 + 0.1 * len(points))(x)
+    import threading
+    S.find_sky, S.find_subject, S.look_at, S.find_object = find(0.4), find(0.0), lambda x, run: 1, obj
+    MD.Pack.ready = lambda self: True
+    fs = [TMP / f"smart_{i}.png" for i in (1, 2)]
+    for i, f in enumerate(fs):
+        cv2.imwrite(str(f), scene(600, 400, 180 + i))
+    w = MainWindow()
+    w.resize(1100, 760)
+    w.show()
+    w.tabs.setCurrentWidget(w.develop)
+    dv, c = w.develop, w.develop.canvas
+
+    def wait(cond, secs=20):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            if cond():
+                return
+            time.sleep(0.01)
+        raise AssertionError("timed out")
+
+    def load(f):
+        dv.load(str(f))
+        wait(lambda: not dv.loading and dv.src is not None and dv.src_info.get("name") == f.name)
+    try:
+        load(fs[0])
+        dv.show_tool("masks")
+        press = {b.text(): b for b in dv.findChildren(QtWidgets.QPushButton)}
+        press["Sky"].click()
+        wait(lambda: dv._adjs())
+        a = dv._cur_adj()
+        assert a["name"] == "Sky 1" and a["shapes"][0]["mask"] and not any(here), "found outside the window's thread"
+        assert dv.show_mask_chk.isChecked() and dv.adj_lbl.text().startswith("Sky.")
+        dv._adj_slider("exposure", -1.0, False)
+        assert not dv.show_mask_chk.isChecked(), "the red goes at the first change"
+        dv._commit_edit()
+        n = len(dv._undo)
+        press["Subject"].click()                           # nothing found: no adjustment, and it says so
+        wait(lambda: "stands out" in w.status_text())
+        assert len(dv._adjs()) == 1
+        # an object: a box, then a click that adds and one that leaves out
+        press["Object"].click()
+        assert c.tool is dv.object_tool
+        wait(lambda: c.img is not None and c.size_img is not None)
+
+        def at(fx, fy):
+            q = c.to_screen(*dv._from_base([(fx * 600 - 0.5, fy * 400 - 0.5)])[0])
+            return QtCore.QPoint(round(q[0]), round(q[1]))
+        QtTest.QTest.mouseClick(c, Qt.RightButton, Qt.NoModifier, at(0.5, 0.5))
+        assert not asked and "Pick the object first" in w.status_text()
+        QtTest.QTest.mousePress(c, Qt.LeftButton, Qt.NoModifier, at(0.6, 0.7))
+        QtTest.QTest.mouseMove(c, at(0.4, 0.4))
+        w.grab()
+        QtTest.QTest.mouseRelease(c, Qt.LeftButton, Qt.NoModifier, at(0.2, 0.3))
+        wait(lambda: len(dv._adjs()) == 2)
+        assert np.allclose(asked[-1][0], [0.2, 0.3, 0.6, 0.7], atol=0.01) and dv._cur_adj()["name"] == "Object 2"
+        for btn, x in ((Qt.LeftButton, 0.7), (Qt.RightButton, 0.3)):
+            was = dv._cur_adj()["shapes"][0]["mask"]
+            QtTest.QTest.mouseClick(c, btn, Qt.NoModifier, at(x, 0.5))
+            wait(lambda: dv._cur_adj()["shapes"][0]["mask"] != was)
+        sh = dv._cur_adj()["shapes"][0]
+        assert len(dv._adjs()) == 2 and [p[2] for p in sh["points"]] == [1, 0] and len(sh["box"]) == 4
+        w.grab()
+        QtTest.QTest.keyClick(dv, Qt.Key_Escape)
+        assert c.tool is None
+        dv.toggle_mask_tool()                              # "Edit shapes" goes on with the object
+        assert c.tool is dv.object_tool and len(dv.object_points_view()) == 2
+        dv._commit_edit()
+        assert len(dv._undo) > n
+        dv.undo()
+        assert c.tool is None
+        dv.redo()
+        assert len(dv._adjs()) == 2
+        # pasted on another photo: its own sky, in the same undo step; what is found for a photo left meanwhile is dropped
+        dv.copy_settings()
+        load(fs[1])
+        assert not dv.show_mask_chk.isChecked()
+        S.find_sky = find(0.7)
+        hold[0] = True
+        dv.paste_settings()
+        assert [s["kind"] for s in SM.waiting(dv.params)] == ["sky"]
+        dv.selected_adj = 0
+        dv._show_adj()
+        assert "Being found" in dv.adj_lbl.text()
+        n = len(dv._undo)
+        hold[0] = False
+        wait(lambda: not SM.waiting(dv.params))
+        dv._commit_edit()
+        assert len(dv._undo) == n, "finding it isn't a step of its own"
+        mine = dv.params["local"][0]["shapes"][0]["mask"]
+        assert mine != a["shapes"][0]["mask"]
+        dv.undo()
+        assert not dv._adjs()
+        dv.redo()
+        assert dv.params["local"][0]["shapes"][0]["mask"] == mine
+        hold[0] = True
+        press["Sky"].click()
+        load(fs[0])
+        hold[0] = False
+        wait(lambda: not dv._smart_busy)
+        app.processEvents()
+        assert len(dv._adjs()) == 2 and dv.params["local"][0]["shapes"][0]["mask"] == a["shapes"][0]["mask"]
+    finally:
+        hold[0] = False
+        S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready = real
+        dv.flush_settings()
+        w.server.close()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

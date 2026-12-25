@@ -42,6 +42,9 @@ Unveil is free software under the GNU General Public License v3.0; see [LICENSE]
 ## Third-party parts
 
 - `Models/face_detection_yunet_2023mar.onnx`: YuNet face detector from [OpenCV Zoo](https://github.com/opencv/opencv_zoo), copyright (c) 2020 Shiqi Yu, MIT licence. The licence text is in [Models/face_detection_yunet_LICENSE.txt](Models/face_detection_yunet_LICENSE.txt).
+- `Models/sky_yolo26s_ade20k_fp16.onnx`: YOLO26 small, trained on ADE20K, by [Ultralytics](https://github.com/ultralytics/ultralytics), AGPL-3.0. Converted to ONNX and half precision for Unveil. Notice and source: [Models/sky_yolo26s_LICENSE.txt](Models/sky_yolo26s_LICENSE.txt).
+- `Models/sam2.1_tiny_no_memory.npy`: 256 numbers from the checkpoint of [Segment Anything 2.1](https://github.com/facebookresearch/sam2) (tiny), copyright Meta Platforms, Inc. and affiliates, Apache 2.0. See [Models/sam2.1_LICENSE.txt](Models/sam2.1_LICENSE.txt).
+- Downloaded only when you ask for smart masks: Segment Anything 2.1 tiny (Apache 2.0, converted by [axinc-ai](https://github.com/axinc-ai/ailia-models)), Silueta, a smaller [U-2-Net](https://github.com/xuebinqin/U-2-Net) (Apache 2.0, from [rembg](https://github.com/danielgatis/rembg)'s releases), and [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT).
 - The Photoshop action packs Unveil can read (Kolari Vision, Rob Shea) aren't included; see [Actions/README.md](Actions/README.md).
 - Lens and noise profiles come from a local Darktable install (lensfun, noiseprofiles.json), when present.
 - `unveil/world.npz`: coasts, lakes, borders and towns from [Natural Earth](https://www.naturalearthdata.com), public domain.

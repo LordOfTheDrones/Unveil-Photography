@@ -73,8 +73,9 @@ Not part of the parity goal. Kept here so they aren't lost; no order or date.
 
 Lightcraft IR does these with AI models. To be decided separately: model size, licences and speed.
 
-- [ ] Object, text-prompt, subject, sky and background masks (Lightcraft also has basic non-AI versions of subject and sky)
-- [ ] Update those masks when an edit is copied to another photo
+- [x] Object, subject, sky and background masks (Develop > Masks)
+- [ ] Masks from typed words, such as "fence" (needs another 349 MB model)
+- [x] Update those masks when an edit is copied to another photo
 - [ ] Model-based noise reduction (its default denoiser isn't AI, so it can be compared with Unveil's separately)
 - [ ] AI defringe
 - [ ] Face detection and recognition, including the blemish finder

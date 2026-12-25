@@ -18,6 +18,21 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.20
+  Smart masks (Develop > Masks)
+  - Sky, Subject, Background: one click makes an adjustment on that part of the photo. The mask
+    shows in red until you move a slider.
+  - Object: drag a box around one thing, or click it. Click again to add a part, right-click to
+    leave one out, Esc when done. "Edit shapes" goes on with it later.
+  - Brush strokes in the same adjustment add to the mask or erase from it, and "Add shape" puts
+    several masks together.
+  - Copy an edit to other photos and the sky, subject or background is found again on each one,
+    also in the Library and when exporting. A picked object stays at the same place.
+  - The first time, Unveil asks to download the models (about 190 MB). They run on your own
+    computer: your photos aren't sent anywhere. Settings > AI models removes them again.
+    Finished masks stay without them. Everything else works without the download.
+  - They work on photos, not on videos.
+
 New in 1.19
   Library
   - Albums (Library, under the folders): collect photos from any folder under a name of your
@@ -490,6 +505,8 @@ Credits
   Face detection: YuNet, copyright (c) 2020 Shiqi Yu, MIT licence (see
   Models/face_detection_yunet_LICENSE.txt). Maps: Natural Earth (public domain)
   and, if turned on, (c) OpenStreetMap contributors (openstreetmap.org/copyright).
+  Sky masks: YOLO26 by Ultralytics, AGPL-3.0 (Models/sky_yolo26s_LICENSE.txt). Subject
+  masks: Silueta / U-2-Net. Object masks: Segment Anything 2.1 by Meta. Both Apache 2.0.
   README.md lists the other sources.
   Unveil is not affiliated with or endorsed by Kolari Vision, LifePixel, Rob Shea,
   Adobe or anyone else it names; the names only describe a filter, method or style.

@@ -11,7 +11,7 @@ from . import core
 from . import develop_store as DS
 from . import edit_history as EH
 from . import library as LB
-from . import shortcuts as SC
+from . import shortcuts as SC, smart_masks as SM
 from .core import C, H
 from .develop_panels import PasteDialog
 from .widgets import choose_wb, photo_hub, COLORS
@@ -276,7 +276,7 @@ class EditsPart:
         self.autosave_timer.start()
         self.selected_adj = adj
         self._fill_adj_list()
-        if self._cur_adj() is None and self.canvas.tool in (self.mask_tool, self.brush_tool):
+        if self._cur_adj() is None and self.canvas.tool in (self.mask_tool, self.brush_tool, self.object_tool):
             self._brush_btn_off()
             self.canvas.set_tool(None)
         if self.crop_mode:
@@ -368,11 +368,18 @@ class EditsPart:
         self.paste_btn.setEnabled(True)
         self.part_btn.setEnabled(True)
 
+    def _clip_here(self):
+        """The copied edit for the open photo: a smart mask of another photo is found again."""
+        same = self._clip_path and self._cur_path() and os.path.normcase(os.path.abspath(str(self._clip_path))) == \
+            os.path.normcase(os.path.abspath(str(self._cur_path())))
+        s = self._clip_settings
+        return s if same else dict(s, params=SM.for_another_photo(s.get("params")))
+
     def paste_settings(self):
         if not self._clip_settings or self.src is None:
             self.status.emit("Copy settings from a photo first.")
             return
-        self._take_settings(self._clip_settings, what=f"Pasted from {self._clip_name}")
+        self._take_settings(self._clip_here(), what=f"Pasted from {self._clip_name}")
         core.alog(f"Develop: pasted settings onto {self.src_info.get('path')}")
         self.autosave_timer.start()
 
@@ -384,7 +391,7 @@ class EditsPart:
         d = PasteDialog(self, self._clip_name, self._clip_settings)
         if d.exec() != QtWidgets.QDialog.Accepted or self.src is None:
             return
-        new, left = EC.merge(self._snapshot(), self._clip_settings, d.parts())
+        new, left = EC.merge(self._snapshot(), self._clip_here(), d.parts())
         self._take_settings(new, what=f"Pasted part of {self._clip_name}")
         self.autosave_timer.start()
         core.alog(f"Develop: pasted {', '.join(d.parts())} onto {self.src_info.get('path')}")
@@ -399,7 +406,7 @@ class EditsPart:
         self.selected_adj = None
         self._apply_snapshot(settings, path)
         self._fill_adj_list()
-        if self.canvas.tool in (self.mask_tool, self.brush_tool):
+        if self.canvas.tool in (self.mask_tool, self.brush_tool, self.object_tool):
             self._brush_btn_off()
             self.canvas.set_tool(None)
         if self.crop_mode:

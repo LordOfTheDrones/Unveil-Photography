@@ -609,6 +609,65 @@ class MaskTool:
                     p.drawEllipse(QtCore.QPointF(X, Y), r, r)
 
 
+class ObjectTool:
+    """Say which object a smart mask is of. Drag a box around it, or click it; more clicks add
+    to it and right-clicks leave parts out. Shift+drag pans."""
+    R = 5
+
+    def __init__(self, owner):
+        self.owner = owner      # DevelopTab: object_box(), object_point(), object_points_view()
+        self.start = None       # where the button went down, and where the pointer is now
+        self.now = None
+
+    def press(self, ix, iy, e):
+        if e.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier):
+            return False
+        if e.button() == Qt.RightButton:
+            self.owner.object_point(ix, iy, False)
+            return True
+        if e.button() != Qt.LeftButton:
+            return False
+        self.start = self.now = (ix, iy)
+        return True
+
+    def move(self, ix, iy, e):
+        if self.start is not None:
+            self.now = (ix, iy)
+
+    def release(self, ix, iy, e):
+        if self.start is None:
+            return
+        (x0, y0), self.start = self.start, None
+        if ix is None:
+            ix, iy = self.now
+        z = max(self.owner.canvas.zoom, 1e-6)
+        if math.hypot(ix - x0, iy - y0) * z < 6:
+            self.owner.object_point(x0, y0, True)
+        else:
+            self.owner.object_box(x0, y0, ix, iy)
+
+    def hover(self, ix, iy):
+        pass
+
+    def key(self, e):
+        return False
+
+    def paint(self, p, canvas):
+        if self.start is not None and self.now != self.start:
+            (x0, y0), (x1, y1) = canvas.to_screen(*self.start), canvas.to_screen(*self.now)
+            box = QtCore.QRectF(QtCore.QPointF(x0, y0), QtCore.QPointF(x1, y1)).normalized()
+            p.setBrush(Qt.NoBrush)
+            p.setPen(_pen("#000000", 3))
+            p.drawRect(box)
+            p.setPen(_pen("#ffffff", 1.4, Qt.DashLine))
+            p.drawRect(box)
+        for x, y, on in self.owner.object_points_view():
+            X, Y = canvas.to_screen(x, y)
+            p.setPen(_pen("#000000", 1.5))
+            p.setBrush(QtGui.QColor(COLORS.get("accent", "#4da3ff") if on else "#ff4040"))
+            p.drawEllipse(QtCore.QPointF(X, Y), self.R, self.R)
+
+
 class BrushTool:
     """Paint the selected local adjustment's mask. Left-drag paints, right-drag (or
     Erase / X) erases; [ and ] change the brush size; Ctrl+Z takes back the last

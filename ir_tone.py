@@ -168,8 +168,12 @@ def shape_mask(shapes, X, Y, ref, bw, bh):
     """Union of drawn shapes, evaluated at photo coordinates (X, Y) (base pixels).
     ellipse: x, y (centre, from the photo centre), rx, ry, angle (deg), feather (0..1)
     gradient: x1, y1 (full effect) -> x2, y2 (none)
-    brush: strokes [{"pts": [[x, y], ...], "r", "feather", "strength", "erase"}]."""
-    m = None
+    brush: strokes [{"pts": [[x, y], ...], "r", "feather", "strength", "erase"}].
+    smart: a finished mask of the sky, the subject or an object (ir_smart). Brush strokes in
+    the same adjustment work on it: they add to it and erase from it."""
+    m, smart = None, any(s.get("type") == "smart" for s in shapes or [])
+    if smart:
+        shapes = sorted(shapes, key=lambda s: s.get("type") == "brush")       # the brush last
     for s in shapes or []:
         if s.get("type") == "ellipse":
             c = _place((s.get("x", 0), s.get("y", 0)), ref, bw, bh)
@@ -194,10 +198,17 @@ def shape_mask(shapes, X, Y, ref, bw, bh):
             L2 = max(vx * vx + vy * vy, 1e-6)
             t = np.clip(((X - p1[0]) * vx + (Y - p1[1]) * vy) / L2, 0, 1)
             v_ = (1 - t * t * (3 - 2 * t)).astype(np.float32)
+        elif s.get("type") == "smart":
+            import ir_smart
+            v_ = ir_smart.sample(s, X, Y, bw, bh)
+            if v_ is None:
+                continue
         elif s.get("type") == "brush":
             v_ = brush_sample(s.get("strokes") or [], X, Y, ref, bw, bh)
             if v_ is None:
                 continue
+            if smart and m is not None and any(st.get("erase") for st in s["strokes"]):
+                m = m * brush_sample(s["strokes"], X, Y, ref, bw, bh, 1.0)
         else:
             continue
         if s.get("invert"):
@@ -346,6 +357,10 @@ def area_mask(strokes, ctx, h, w):
 def adjustment_mask(adj, img, ctx):
     h, w = img.shape[:2]
     m = None
+    if any(s.get("type") == "smart" for s in adj.get("shapes") or []):
+        import ir_smart
+        if ir_smart.missing(adj):              # not found on this photo yet: do nothing, also when inverted
+            return np.zeros((h, w), np.float32)
     if adj.get("shapes"):
         X, Y = region_coords(ctx, h, w)
         bw, bh = ctx.get("base_wh") or (w, h)

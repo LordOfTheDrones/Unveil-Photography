@@ -47,6 +47,7 @@ from .develop_look import LookPart
 from .develop_masks import MasksPart
 from .develop_raw import RawPart
 from .develop_retouch import RetouchPart
+from .develop_smart import SmartPart
 from .develop_video import VideoPart
 import ir_hdr as HD
 from ir_files import plain_reason
@@ -55,7 +56,7 @@ Qt = QtCore.Qt
 
 
 class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart, RetouchPart, CropPart,
-                 LensPart, MasksPart, HdrPart, QtWidgets.QWidget):
+                 LensPart, MasksPart, SmartPart, HdrPart, QtWidgets.QWidget):
     status = QtCore.Signal(str)
     notice = QtCore.Signal(str, str, float, bool)   # long work finished: title, text, seconds, warning
 
@@ -165,6 +166,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         self.mask_tool = DTL.MaskTool(self)
         self.brush_tool = DTL.BrushTool(self)
         self.skin_tool = DTL.BrushTool(SkinBrush(self))
+        self.object_tool = DTL.ObjectTool(self)
+        self._smart_setup()
         self._shape_preview = None
         self._held_key = None                   # the key that shows the original while it is down
         self._build()
@@ -574,6 +577,11 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         new_photo = str(info.get("path")) != str(self._settings_path)
         if new_photo:                                                # a different photo: start remembering it
             self._settings_path = str(info.get("path"))
+            self._smart_failed.clear()
+            self._smart_finder = self._object = None
+            self._mask_seen()
+            if self.canvas.tool is self.object_tool:
+                self.canvas.set_tool(None)
             rs = getattr(self, "_restored", None)
             self._baseline = self._snapshot() if not rs else {k: rs.get(k) for k in self._snapshot()}
             self.remember_lbl.setText(f"Opened with your saved settings ({DS.describe(rs)})." if rs else
@@ -815,7 +823,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             return
         stages = {}
         work = C.prepare(job["base"], p, job["dust"], extras, stages)
-        steps = job["steps"]
+        p, steps = info["params"], info["steps"]
         ctx = C.measure(steps, analysis_of(work), work.shape[1],
                         C.mask_context(p, job["base"].shape[1], job["base"].shape[0], extras.get("focal35")))
         if p.get("nr_lum") or p.get("nr_color"):
@@ -968,6 +976,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             return
         if full:
             self._follow_swap()
+            if self.params.get("local"):
+                self._find_waiting()
         z, ox, oy, cw, ch = self.canvas.view()
         _, params, steps = self._trying or (None, self.params, self.action_steps)
         with self.req_lock:
@@ -1208,7 +1218,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
     ANSWERS = {"loaded": "_loaded", "load_error": "_load_failed", "provisional": "_provisional",
                "prepared": "_prepared", "measured": "_measured", "hotspot": "_hotspot_done",
                "flat_done": "_flat_done", "dustmap": "_dustmap_done", "video_frame": "_show_video_frame",
-               "video_saved": "_video_saved", "hdr_view": "_open_hdr_view"}
+               "video_saved": "_video_saved", "hdr_view": "_open_hdr_view",
+               "smart": "_smart_done"}
 
     def _on_message(self, kind, payload):
         if kind in self.ANSWERS:
@@ -1274,7 +1285,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         if e.key() == Qt.Key_Escape and (self.crop_mode or self.canvas.tool is not None):
             if self.crop_mode:
                 self.toggle_crop(False)
-            elif self.canvas.tool is self.mask_tool:
+            elif self.canvas.tool in (self.mask_tool, self.object_tool):
                 self.mask_tool.adding = None
                 self.canvas.set_tool(None)
             elif self.canvas.tool is self.brush_tool:

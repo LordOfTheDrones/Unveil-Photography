@@ -253,7 +253,7 @@ class LayoutPart:
         if keep != "adjust":
             self.toggle_skin_paint(False)
             self.skin_show_chk.setChecked(False)
-        if keep != "masks" and self.canvas.tool in (self.mask_tool, self.brush_tool):
+        if keep != "masks" and self.canvas.tool in (self.mask_tool, self.brush_tool, self.object_tool):
             self._brush_btn_off()
             self.mask_tool.adding = None
             self.canvas.set_tool(None)
@@ -522,6 +522,12 @@ class LayoutPart:
             ("Brush", "brush", "New adjustment: paint where it applies"),
             ("Range", None, "New adjustment chosen only by colour or brightness (e.g. the sky's blue channel)"))]))
         s.form.itemAtPosition(s.form.rowCount() - 1, 0).widget().setStyleSheet("QPushButton { padding: 6px 2px; }")
+        s.row(even(4, *[button(t, lambda _=False, k=k: self.add_smart(k), tip) for t, k, tip in (
+            ("Sky", "sky", "New adjustment on the sky, found for you"),
+            ("Subject", "subject", "New adjustment on what the photo is of, found for you"),
+            ("Background", "background", "New adjustment on everything but the subject"),
+            ("Object", "object", "New adjustment on one thing: drag a box around it, or click it"))]))
+        s.form.itemAtPosition(s.form.rowCount() - 1, 0).widget().setStyleSheet("QPushButton { padding: 6px 2px; }")
         self.adj_list = QtWidgets.QListWidget()
         self.adj_list.setFixedHeight(96)
         self.adj_list.setAccessibleName("Adjustments")
@@ -531,8 +537,9 @@ class LayoutPart:
         self.adj_lbl = hint("")
         s.row(self.adj_lbl)
         s.row(even(3, button("Add shape", self.add_shape_menu,
-                             "Add a gradient, ellipse or brush strokes to this adjustment"),
-                   button("Edit shapes", self.toggle_mask_tool, "Drag the shapes' handles on the photo"),
+                             "Add a shape, brush strokes or something found for you to this adjustment. "
+                             "The brush also erases from what was found"),
+                   button("Edit shapes", self.toggle_mask_tool, "Drag the shapes' handles on the photo, or go on picking an object"),
                    button("Delete", self.delete_adjustment, "Remove this adjustment")))
         s.form.itemAtPosition(s.form.rowCount() - 1, 0).widget().setStyleSheet("QPushButton { padding: 6px 2px; }")
         self.show_mask_chk = QtWidgets.QCheckBox("Show mask (red)")

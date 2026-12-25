@@ -13,7 +13,7 @@ import cv2
 import ir_hdr as HD
 from ir_files import plain_reason, write_picture
 
-from . import core, darktable as DT, develop_store as DS, export_opts as EO, library as LB, video as V
+from . import core, darktable as DT, develop_store as DS, export_opts as EO, library as LB, smart_masks as SM, video as V
 from .core import C, H
 
 SAVE_FORMATS = {"TIFF (16-bit)": ".tif", "JPEG": ".jpg", "PNG (16-bit)": ".png"}
@@ -80,6 +80,8 @@ def settings_for(src, own, current, mode, tag=None, copy_wb=False, tag_wb=True):
         for k in PER_PHOTO:
             params[k] = copy.deepcopy(d[k])
         s["params"] = params
+    else:
+        s["params"] = SM.for_another_photo(s.get("params"))
     if tag_wb and tag and H.is_raw(Path(src)):
         wb = LB.wb_for(src, tag)
         if wb and wb in core.RAW_WB_CHOICES:
@@ -205,6 +207,7 @@ def render(base, params, action_steps, src, headroom=1.0, meta=None, dust=None, 
     ex = extras if extras is not None else LN.prepare_extras(params, meta)
     stages = {}
     work = C.prepare(base, params, dust, ex, stages)
+    params = SM.ready_to_render(params, stages.get("lens", base))
     steps = C.build_steps(params, action_steps, headroom)
     h, w = work.shape[:2]
     s = min(1.0, 900 / max(w, h))
@@ -214,7 +217,7 @@ def render(base, params, action_steps, src, headroom=1.0, meta=None, dust=None, 
         ctx["nlf"] = LN.noise_model(stages.get("lens", work), meta)   # measured before spots and crop, as Develop
     out = C.render_full(work, steps, ctx, progress=progress)
     if info is not None:
-        info.update(steps=steps, ctx=ctx, hdr=HD.gain_map(work, out, params, headroom) if params.get("hdr") else None)
+        info.update(params=params, steps=steps, ctx=ctx, hdr=HD.gain_map(work, out, params, headroom) if params.get("hdr") else None)
     return out
 
 
