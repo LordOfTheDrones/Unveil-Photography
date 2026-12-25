@@ -1,4 +1,4 @@
-"""Keywords on photos, and text search in the Library (no GUI).
+"""Keywords on photos, star ratings from other programs, and text search in the Library (no GUI).
 
 Keywords are kept where Darktable and other programs look for them: as dc:subject in
 the .xmp sidecar next to the photo, together with its rating and colour labels. The
@@ -9,6 +9,10 @@ Keywords other programs saved elsewhere count too: inside the photo, and in Adob
 sidecar ("DSC_0001.xmp" for DSC_0001.NEF). Those places are never written. When the
 keywords of such a photo change, Unveil's sidecar gets all of them, and the ones taken
 away are listed in it (unveil:removedKeywords), so they stay away.
+
+Star ratings work the same way: the sidecar's counts, then Adobe's, then the one inside the
+photo, where Canon cameras save the stars given on the camera. Stars taken away in Unveil are
+noted in the sidecar (library.rating_decided).
 """
 from __future__ import annotations
 
@@ -39,6 +43,10 @@ def _block(name):
 _SUBJECT, _TREE = _block("dc:subject"), _block("lr:hierarchicalSubject")
 _REMOVED = _block("unveil:removedKeywords")
 _FOR_EXT = re.compile(r"""photoshop:SidecarForExtension(?:\s*=\s*["']|>)\s*([^"'<]*)""")
+
+
+_STARS = re.compile(r"""\b(?:xmp|xap):Rating\s*(?:=\s*["']|>)\s*(-?\d+)""")
+_PERCENT = re.compile(r"""\bMicrosoftPhoto(?:_1_)?:Rating\s*(?:=\s*["']|>)\s*(\d+)""")
 
 
 def same(word):
@@ -79,6 +87,15 @@ def _items(block, text):
 def read(text):
     """The keywords in a sidecar's text."""
     return _once(_items(_SUBJECT, text) or [w.strip() for path in _items(_TREE, text) for w in path.split("|")])
+
+
+def stars(text):
+    """The rating in an XMP text by any program: 0-5, -1 for rejected, None if it has none."""
+    m = _STARS.search(text)
+    if m:
+        return max(-1, min(5, int(m.group(1))))
+    m = _PERCENT.search(text)
+    return X.stars(int(m.group(1))) if m else None
 
 
 def _put(text, name, block, words):
@@ -131,39 +148,45 @@ def _remember(path, get):
         return None
 
 
-def inside(path):
-    """The keywords saved inside a photo. XMP counts first: programs that write more than one
-    kind keep that one complete."""
+def _inside(path):
+    """(keywords, rating or None) saved inside a photo. XMP counts first: programs that write more
+    than one kind keep that one complete."""
     def get(p):
         d = X.read(p)
-        return _once(_tidy(w) for w in read(d["xmp"]) or d["iptc"] or d["windows"])
-    return _remember(path, get) or []
+        n = stars(d["xmp"])
+        return _once(_tidy(w) for w in read(d["xmp"]) or d["iptc"] or d["windows"]), d["rating"] if n is None else n
+    return _remember(path, get) or ([], None)
+
+
+def inside(path):
+    """The keywords saved inside a photo."""
+    return _inside(path)[0]
 
 
 def _adobe(path):
-    """The keywords in DSC_0001.xmp, as Lightroom, Photoshop, Bridge and Capture One name it.
+    """(keywords, rating or None) in DSC_0001.xmp, as Lightroom, Photoshop, Bridge and Capture One name it.
     It belongs to the RAW if there is one, unless it says which file it is for."""
     path = Path(path)
     if Path(path.stem).suffix.lower() in LB.PHOTO_EXTS:       # a.NEF.jpg: a.NEF.xmp belongs to a.NEF
-        return []
+        return [], None
 
     def get(p):
         t = p.read_text(encoding="utf-8", errors="replace")
         m = _FOR_EXT.search(t)
-        return m.group(1).strip().lower() if m else "", _once(_tidy(w) for w in read(t))
+        return m.group(1).strip().lower() if m else "", _once(_tidy(w) for w in read(t)), stars(t)
     for end in (".xmp", ".XMP"):
         found = _remember(path.with_suffix(end), get)
         if found is None:
             continue
-        ext, words = found
-        if not words:
-            return []
+        ext, words, n = found
+        if not words and n is None:
+            break
         if ext:
-            return words if ext == path.suffix.lower().lstrip(".") else []
+            return (words, n) if ext == path.suffix.lower().lstrip(".") else ([], None)
         if not LB.H.is_raw(path) and any(LB.H.is_raw(f) for f in _same_name(path)):
-            return []
-        return words
-    return []
+            break
+        return words, n
+    return [], None
 
 
 def _same_name(path):
@@ -174,7 +197,13 @@ def _same_name(path):
 
 def outside(path):
     """The keywords other programs saved for one file, other than in Unveil's own sidecar."""
-    return _once(_adobe(path) + inside(path))
+    return _once(_adobe(path)[0] + inside(path))
+
+
+def outside_rating(path):
+    """The rating other programs, or the camera, saved for one file; 0 without any."""
+    n = _adobe(path)[1]
+    return (_inside(path)[1] if n is None else n) or 0
 
 
 # ================================================================ on photos
@@ -185,6 +214,19 @@ def of_photo(files, texts=None):
     for f, t in zip(files, texts if texts is not None else [LB.sidecar_text(f) for f in files]):
         out += read(t) + _without(outside(f), _items(_REMOVED, t))
     return _once(out)
+
+
+def rating(files, texts):
+    """The rating of a photo: its RAW's, or else that of the JPEG shot with it. texts: what is in
+    their sidecars."""
+    for f, t in zip(files, texts):
+        n = LB.parse_sidecar(t)[0]
+        if n or LB.rating_decided(t):
+            return n
+        n = outside_rating(f)
+        if n:
+            return n
+    return 0
 
 
 _CLEANED = {}                     # a cleaned copy -> the files of the photo it was made from
