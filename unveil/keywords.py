@@ -4,18 +4,29 @@ Keywords are kept where Darktable and other programs look for them: as dc:subjec
 the .xmp sidecar next to the photo, together with its rating and colour labels. The
 photo itself is only ever read. Darktable also keeps its tag tree there
 (lr:hierarchicalSubject, "places|France|Nice") and prefers it, so it is kept in step.
+
+Keywords other programs saved elsewhere count too: inside the photo, and in Adobe's
+sidecar ("DSC_0001.xmp" for DSC_0001.NEF). Those places are never written. When the
+keywords of such a photo change, Unveil's sidecar gets all of them, and the ones taken
+away are listed in it (unveil:removedKeywords), so they stay away.
 """
 from __future__ import annotations
 
 import html
+import os
 import re
 import unicodedata
 from pathlib import Path
 
+import ir_xmp as X
+from ir_files import patiently
+
+from . import core
 from . import library as LB
 
 LONGEST = 100                     # characters in one keyword
-_NS = {"dc": "http://purl.org/dc/elements/1.1/", "lr": "http://ns.adobe.com/lightroom/1.0/"}
+_NS = {"dc": "http://purl.org/dc/elements/1.1/", "lr": "http://ns.adobe.com/lightroom/1.0/",
+       "unveil": "https://github.com/LordOfTheDrones/Unveil-Photography/xmp/1.0/"}
 _LI = re.compile(r"<rdf:li\b[^>]*?(?:/>|>(.*?)</rdf:li>)", re.S)
 _TAG_END = r"""(?:[^>"']|"[^"]*"|'[^']*')*?"""
 _DESCRIPTION = re.compile(r"<rdf:Description\b(" + _TAG_END + r")(/?)>", re.S)
@@ -26,6 +37,8 @@ def _block(name):
 
 
 _SUBJECT, _TREE = _block("dc:subject"), _block("lr:hierarchicalSubject")
+_REMOVED = _block("unveil:removedKeywords")
+_FOR_EXT = re.compile(r"""photoshop:SidecarForExtension(?:\s*=\s*["']|>)\s*([^"'<]*)""")
 
 
 def same(word):
@@ -33,15 +46,28 @@ def same(word):
     return unicodedata.normalize("NFC", word).casefold()
 
 
-def split(text):
-    """The keywords in what someone typed: separated by commas, semicolons or new lines, each once."""
+def _tidy(word):
+    """One keyword on one line, without characters a sidecar can't hold."""
+    return " ".join("".join(c for c in word if c.isprintable() or c.isspace()).split())
+
+
+def _once(words):
+    """Each keyword once, as it was spelt first."""
     out = {}
-    for w in re.split(r"[,;\n]", text):
-        w = "".join(c for c in w if c.isprintable() or c.isspace())
-        w = " ".join(w.replace("|", " ").split())[:LONGEST].strip()
+    for w in words:
         if w:
             out.setdefault(same(w), w)
     return list(out.values())
+
+
+def _without(words, others):
+    others = {same(w) for w in others}
+    return [w for w in words if same(w) not in others]
+
+
+def split(text):
+    """The keywords in what someone typed: separated by commas, semicolons or new lines, each once."""
+    return _once(_tidy(w.replace("|", " "))[:LONGEST].strip() for w in re.split(r"[,;\n]", text))
 
 
 # ================================================================ in a sidecar's text
@@ -52,12 +78,7 @@ def _items(block, text):
 
 def read(text):
     """The keywords in a sidecar's text."""
-    words = _items(_SUBJECT, text) or [w.strip() for path in _items(_TREE, text) for w in path.split("|")]
-    out = {}
-    for w in words:
-        if w:
-            out.setdefault(same(w), w)
-    return list(out.values())
+    return _once(_items(_SUBJECT, text) or [w.strip() for path in _items(_TREE, text) for w in path.split("|")])
 
 
 def _put(text, name, block, words):
@@ -94,14 +115,103 @@ def change(text, add=(), remove=()):
     return _put(text, "dc:subject", _SUBJECT, now)
 
 
+# ================================================================ from other programs
+_SEEN = {}                        # file -> ((size, time), what was read from it), for this session
+
+
+def _remember(path, get):
+    """get(path), read again only when the file has changed; None if it isn't there."""
+    try:
+        st = os.stat(path)
+        now, old = (st.st_size, st.st_mtime_ns), _SEEN.get(str(path))
+        if old is None or old[0] != now:
+            old = _SEEN[str(path)] = (now, patiently(lambda: get(path)))
+        return old[1]
+    except OSError:
+        return None
+
+
+def inside(path):
+    """The keywords saved inside a photo. XMP counts first: programs that write more than one
+    kind keep that one complete."""
+    def get(p):
+        d = X.read(p)
+        return _once(_tidy(w) for w in read(d["xmp"]) or d["iptc"] or d["windows"])
+    return _remember(path, get) or []
+
+
+def _adobe(path):
+    """The keywords in DSC_0001.xmp, as Lightroom, Photoshop, Bridge and Capture One name it.
+    It belongs to the RAW if there is one, unless it says which file it is for."""
+    path = Path(path)
+    if Path(path.stem).suffix.lower() in LB.PHOTO_EXTS:       # a.NEF.jpg: a.NEF.xmp belongs to a.NEF
+        return []
+
+    def get(p):
+        t = p.read_text(encoding="utf-8", errors="replace")
+        m = _FOR_EXT.search(t)
+        return m.group(1).strip().lower() if m else "", _once(_tidy(w) for w in read(t))
+    for end in (".xmp", ".XMP"):
+        found = _remember(path.with_suffix(end), get)
+        if found is None:
+            continue
+        ext, words = found
+        if not words:
+            return []
+        if ext:
+            return words if ext == path.suffix.lower().lstrip(".") else []
+        if not LB.H.is_raw(path) and any(LB.H.is_raw(f) for f in _same_name(path)):
+            return []
+        return words
+    return []
+
+
+def _same_name(path):
+    """The photos in the same folder with this name and any ending."""
+    path = Path(path)
+    return [f for f in LB.list_photos(path.parent) if f.stem.lower() == path.stem.lower()]
+
+
+def outside(path):
+    """The keywords other programs saved for one file, other than in Unveil's own sidecar."""
+    return _once(_adobe(path) + inside(path))
+
+
 # ================================================================ on photos
 def of_photo(files, texts=None):
-    """The keywords of a photo: of its RAW and of the JPEG shot with it."""
-    out = {}
-    for t in texts if texts is not None else [LB.sidecar_text(f) for f in files]:
-        for w in read(t):
-            out.setdefault(same(w), w)
-    return list(out.values())
+    """The keywords of a photo: of its RAW and of the JPEG shot with it. texts: what is in
+    their sidecars, if that was read already."""
+    out = []
+    for f, t in zip(files, texts if texts is not None else [LB.sidecar_text(f) for f in files]):
+        out += read(t) + _without(outside(f), _items(_REMOVED, t))
+    return _once(out)
+
+
+_CLEANED = {}                     # a cleaned copy -> the files of the photo it was made from
+
+
+def note_cleaned(copies, files):
+    """Remember which photo these cleaned copies were made from: they get its keywords when saved."""
+    for c in copies:
+        _CLEANED[os.path.normcase(str(c))] = list(files)
+
+
+def renamed(moved):
+    """Photos have other names now, {old path: new path}: what is remembered here follows."""
+    _SEEN.clear()                 # (two photos that swapped names can have the same size and date)
+    for copy, files in list(_CLEANED.items()):
+        _CLEANED[copy] = [Path(moved.get(str(f), f)) for f in files]
+
+
+def for_export(src):
+    """The keywords to put in a photo saved from this one: what the Library shows for it."""
+    src = Path(src)
+    files = [f for f in _CLEANED.get(os.path.normcase(str(src)), ()) if Path(f).is_file()]
+    if files:                     # (what the copy holds inside may have been taken away since)
+        return _once(of_photo(files) + read(LB.sidecar_text(src)))
+    if core.load_state().get("library_pairs", True):
+        files = next(([a, b] for a, b in LB.pair_up(_same_name(src)) if b and src.name in (a.name, b.name)), None)
+    return of_photo(files or [src])
 
 
 def edit(path, add=(), remove=()):
@@ -112,9 +222,16 @@ def edit(path, add=(), remove=()):
             raise FileNotFoundError("the photo isn't there any more")
         LB.drop_empty_sidecar(path)
         old = sc.read_bytes().decode("utf-8") if sc.exists() else ""       # (bytes: line endings stay)
-        if not old and not add:
+        before = _items(_REMOVED, old)
+        theirs = outside(path)
+        now = _without(theirs, before)
+        have = {same(w) for w in read(old) + now}
+        if not any(same(w) in have for w in remove) and all(same(w) in have for w in add):
             return
-        new = change(old or LB.new_sidecar(path), add, remove)
+        new = change(old or LB.new_sidecar(path), _once(_without(now, remove) + list(add)), remove)
+        away = _without(before, add) + [w for w in _without(theirs, before) if same(w) in {same(r) for r in remove}]
+        if away != before:
+            new = _put(new, "unveil:removedKeywords", _REMOVED, away)
         if new != old:
             tmp = sc.with_name(sc.name + ".tmp")
             tmp.write_bytes(new.encode("utf-8"))
@@ -163,13 +280,13 @@ def terms(query):
 
 
 def text_of(entry, folder=None):
-    """What a search looks through: file names, keywords, filter, and the subfolder of the open folder."""
-    key = (entry["tag"], tuple(entry.get("keywords") or ()), str(folder))
+    """What a search looks through: file names, keywords, people, filter, and the subfolder of the open folder."""
+    key = (entry["tag"], tuple(entry.get("keywords") or ()), tuple(entry.get("people") or ()), str(folder))
     old = entry.get("_find")
     if old and old[0] == key:
         return old[1]
     path = Path(entry["path"])
-    bits = [path.name, *(entry.get("keywords") or ())]
+    bits = [path.name, *(entry.get("keywords") or ()), *(entry.get("people") or ())]
     if entry.get("twin"):
         bits.append(Path(entry["twin"]).name)
     if entry["tag"]:

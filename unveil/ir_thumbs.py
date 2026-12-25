@@ -128,7 +128,7 @@ def _draw(path, settings, long_side):
     if params.get("lens_on") or params.get("flat") or params.get("persp_v") or params.get("persp_h") \
             or params.get("local"):
         ex = LN.prepare_extras(params, LN.meta_for(path))
-    work = C.to_float(C.prepare(img, dict(params, spots=[s for s in params.get("spots") or [] if s.get("kind") == "fill"]), (), ex))
+    work = C.to_float(C.prepare(img, dict(params, spots=[s for s in params.get("spots") or [] if s.get("kind") in ("fill", "eye")]), (), ex))
     steps = C.build_steps(params, settings.get("steps") or [], headroom)
     full_w, full_h = (max(1, round(n * w / small_w)) for n in work.shape[1::-1])
     if steps:
@@ -137,7 +137,8 @@ def _draw(path, settings, long_side):
     return (np.clip(work, 0, 1) * 255 + 0.5).astype(np.uint8), (full_w, full_h)
 
 
-def _cache_file(got, thumb_dir):
+def _cache_file(got, thumb_dir, name=None):
+    """Where a recipe's thumbnail is kept. name: the path the photo had before."""
     src, s = got
     if thumb_dir is None:
         return None
@@ -146,7 +147,7 @@ def _cache_file(got, thumb_dir):
     except OSError:
         return None
     what = json.dumps([s.get("params"), s.get("steps"), str(_raw_wb(s))], sort_keys=True, default=str)
-    key = f"{os.path.normcase(os.path.abspath(src))}|{st.st_size}|{int(st.st_mtime)}|{RU.TW}x{RU.TH}|ir{VERSION}|{what}"
+    key = f"{os.path.normcase(os.path.abspath(name or src))}|{st.st_size}|{int(st.st_mtime)}|{RU.TW}x{RU.TH}|ir{VERSION}|{what}"
     return Path(thumb_dir) / (hashlib.md5(key.encode("utf-8")).hexdigest() + ".jpg")
 
 
@@ -170,7 +171,11 @@ def thumbnail(got, thumb_dir):
 def sized(path, others=(), long_side=700):
     """A larger picture for a preview, as the thumbnail (or the camera's), and the
     (width, height) of the photo at full size."""
-    got = recipe(path, others)
+    return sized_as(recipe(path, others), path, long_side)
+
+
+def sized_as(got, path, long_side):
+    """sized(), drawn with this recipe (None: the camera's picture)."""
     if got is not None:
         try:
             rgb, size = _draw(*got, long_side)
@@ -188,7 +193,8 @@ def picture(path, others=(), long_side=700):
 
 def full_picture(path, others=()):
     """The photo at full size (uint8 RGB), developed as Export would (a Darktable edit is
-    drawn with Unveil's own RAW engine)."""
+    drawn with Unveil's own RAW engine; AI noise reduction only if it was done before)."""
+    from . import ai_noise as NR
     from . import batch as BT
     got = recipe(path, others)
     if got is None:
@@ -199,7 +205,7 @@ def full_picture(path, others=()):
     params = C.merge_params(copy.deepcopy(s.get("params") or {}))
     raw = H.is_raw(Path(src))
     headroom = C.RAW_HEADROOM if raw else 1.0
-    img, _info = C.load_photo(src, core.load_settings().get("map"), raw_wb=_raw_wb(s), headroom=headroom,
-                              soft_gamut=params["gamut"] == "soft", mono=params["mono_raw"])
+    img, _info = NR.load(src, core.load_settings().get("map"), _raw_wb(s), headroom, params["gamut"] == "soft",
+                         params["mono_raw"], NR.method_of(params), wait=False)
     out = BT.render(img, params, s.get("steps") or [], src, headroom)
     return (np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8)

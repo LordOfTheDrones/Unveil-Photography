@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
+from . import ai_noise as NR
 from . import core
 from . import darktable as DT
 from . import develop_store as DS
@@ -36,24 +37,28 @@ from . import batch as BT
 from .core import C, F, H, R
 from .widgets import Bridge, choose_wb, key_text, np_to_qimage
 from .develop_adjust import AdjustPart
-from .develop_common import (SAVE_FORMATS, RETOUCH, PER_PHOTO, PREPARED, lens_key, REPEATS, FillBrush, analysis_of,
+from .develop_common import (SAVE_FORMATS, RETOUCH, PER_PHOTO, PREPARED, lens_key, REPEATS, FillBrush, SkinBrush, analysis_of,
                              RAW_ENGINES, DT_BASE_EV, _tiff_orientation, spots_in_result)
 from .develop_crop import CropPart
 from .develop_edits import EditsPart
+from .develop_hdr import HdrPart
 from .develop_layout import LayoutPart
 from .develop_lens import LensPart
 from .develop_look import LookPart
 from .develop_masks import MasksPart
+from .develop_noise import NoisePart
 from .develop_raw import RawPart
 from .develop_retouch import RetouchPart
+from .develop_smart import SmartPart
 from .develop_video import VideoPart
+import ir_hdr as HD
 from ir_files import plain_reason
 
 Qt = QtCore.Qt
 
 
 class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart, RetouchPart, CropPart,
-                 LensPart, MasksPart, QtWidgets.QWidget):
+                 LensPart, MasksPart, SmartPart, HdrPart, NoisePart, QtWidgets.QWidget):
     status = QtCore.Signal(str)
     notice = QtCore.Signal(str, str, float, bool)   # long work finished: title, text, seconds, warning
 
@@ -162,6 +167,9 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         self.crop_tool = DTL.CropTool(self)
         self.mask_tool = DTL.MaskTool(self)
         self.brush_tool = DTL.BrushTool(self)
+        self.skin_tool = DTL.BrushTool(SkinBrush(self))
+        self.object_tool = DTL.ObjectTool(self)
+        self._smart_setup()
         self._shape_preview = None
         self._held_key = None                   # the key that shows the original while it is down
         self._build()
@@ -226,10 +234,11 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
 
     def _predict_decoding(self, path):
         rs = DS.get(path)
-        return self._predict_gamut(path), bool(((rs or {}).get("params") or {}).get("mono_raw"))
+        p = (rs or {}).get("params") or {}
+        return self._predict_gamut(path), bool(p.get("mono_raw")), NR.method_of(p)
 
     @staticmethod
-    def _pf_key(path, mp, raw_wb, hr, how=(False, False)):
+    def _pf_key(path, mp, raw_wb, hr, how=(False, False, "standard")):
         try:
             st = Path(path).stat()
             ms = Path(mp).stat().st_mtime if mp else 0
@@ -269,12 +278,11 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         except Exception as e:
             core.alog(f"Develop: no decoding ahead for {path}: {e}", "warning")
 
-    def _pf_run(self, job, path, mp, raw_wb, how=(False, False)):
+    def _pf_run(self, job, path, mp, raw_wb, how=(False, False, "standard")):
         while True:
             t0 = time.time()
             try:
-                job["result"] = C.load_photo(path, mp, raw_wb=raw_wb, headroom=C.RAW_HEADROOM,
-                                               soft_gamut=how[0], mono=how[1])
+                job["result"] = NR.load(path, mp, raw_wb, C.RAW_HEADROOM, *how, wait=False)
                 job["secs"] = time.time() - t0
                 core.alog(f"Develop: decoded {Path(path).name} ahead in {job['secs']:.1f}s")
             except Exception as e:
@@ -342,6 +350,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             self._toast_next = None
             self.toast.hide()
             self.flush_settings()                     # the photo being left keeps its edit
+            self._noise_stop()
             self._suspend_autosave = True
             restored = self._apply_saved(path)
             if fresh and not restored:                # e.g. back from GIMP: its look is already baked in
@@ -357,10 +366,10 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                 neutral = C.default_params()
                 self.params.update({k: neutral[k] for k in RETOUCH})
                 self.params["gamut"] = LB.gamut_for(tag)
-                self.params["mono_raw"] = False
+                self.params["mono_raw"], self.params["nr_method"] = False, "standard"
                 self.sync_controls()
         raw_wb = self._raw_wb_value()
-        soft, mono = self._decoding()
+        how = self._decoding()
         use_dt = self._engine() == "darktable" and H.is_raw(path)
         dt = self.darktable() if use_dt else None
         if use_dt and dt is None:
@@ -404,11 +413,10 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                         info.update(path=str(path), name=path.name, kind="raw", dt_ev=dt_ev, headroom=hr,
                                     raw_wb=raw_wb if raw_wb != "as-shot" else None)
                         return img, info
-                    if H.is_raw(path):
-                        ahead = self._take_prefetch(self._pf_key(path, mp, raw_wb, hr, (soft, mono)))
-                        if ahead is not None:
-                            return ahead
-                    return C.load_photo(path, mp, raw_wb=raw_wb, headroom=hr, soft_gamut=soft, mono=mono)
+                    got = self._take_prefetch(self._pf_key(path, mp, raw_wb, hr, how)) if H.is_raw(path) else None
+                    img, info = got or NR.load(path, mp, raw_wb, hr, *how, wait=False)
+                    info["nr_args"] = (str(path), mp, raw_wb, hr, *how[:2])       # for the AI noise reduction
+                    return img, info
 
                 try:
                     img, info = decode(mp)
@@ -416,7 +424,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                     img, info = decode(None)
                     info["map_problem"] = str(e)
                 core.alog(f"Develop: {path.name} decoded in {time.time() - t0:.1f}s")
-                info["mono_wanted"] = mono
+                info["mono_wanted"] = how[1]
                 meta = LN.meta_for(path)
                 try:
                     dust = DM.spots_for(img, path)
@@ -571,6 +579,11 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         new_photo = str(info.get("path")) != str(self._settings_path)
         if new_photo:                                                # a different photo: start remembering it
             self._settings_path = str(info.get("path"))
+            self._smart_failed.clear()
+            self._smart_finder = self._object = None
+            self._mask_seen()
+            if self.canvas.tool is self.object_tool:
+                self.canvas.set_tool(None)
             rs = getattr(self, "_restored", None)
             self._baseline = self._snapshot() if not rs else {k: rs.get(k) for k in self._snapshot()}
             self.remember_lbl.setText(f"Opened with your saved settings ({DS.describe(rs)})." if rs else
@@ -638,6 +651,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             self.dt_timer.start()                 # exposure moved while Darktable was rendering
         if self._decoded_otherwise():
             self._gamut_reload()                  # changed while the file was being decoded
+        else:
+            self._noise_follow()
         wanted, self._film_wanted = self._film_wanted, None
         if wanted is not None:
             QtCore.QTimer.singleShot(0, lambda: self.load(wanted[0], fresh=wanted[1]))
@@ -673,7 +688,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
 
     def _pick_in_library(self, lib):
         folder = Path(self._cur_path()).parent
-        if folder.is_dir():
+        if folder.is_dir() and not lib.shows_in_album(self._cur_path()):
             lib.open_folder(folder)
         self.main.tabs.setCurrentWidget(lib)
 
@@ -706,6 +721,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             return
         if self.is_video():
             self._save_video_dialog()
+            return
+        if not self._noise_settled("Save"):
             return
         fmt = self.fmt_box.currentText()
         ext = SAVE_FORMATS[fmt]
@@ -742,12 +759,23 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             t0 = time.time()
             try:
                 self._write(job, f, src, progress=lambda x: self.bridge.message.emit("save_progress", x))
-                self.bridge.message.emit("saved", (f, time.time() - t0))
+                lost = job["params"].get("hdr") and Path(f).suffix.lower() not in (".jpg", ".jpeg")
+                self.bridge.message.emit("saved", (f, time.time() - t0, lost))
             except Exception as e:
                 core.alog(f"Develop: save failed: {e}", "error", exc=True)
                 self.bridge.message.emit("save_error", e)
         self.status.emit(f"Saving, long edge {edge} pixels..." if edge else "Saving at full resolution...")
         threading.Thread(target=work, daemon=True).start()
+
+    def print_photo(self):
+        if not self._ready_for_history():                  # (it says why)
+            return
+        if self.is_video():
+            self.status.emit("Videos can't be printed.")
+            return
+        from .printing import Item
+        self.flush_settings()
+        self.main.printing.open([Item(self._cur_path(), (), self._snapshot())])
 
     def _set_info(self, text):
         m, bits = self.meta if not self.loading else {}, []
@@ -769,7 +797,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         if look.startswith("Original"):
             cur, base = C.merge_params(self.params), C.merge_params({})
             if self.action_steps or any(cur.get(k) != base.get(k) for k in cur
-                                       if k not in PER_PHOTO + ("gamut", "mono_raw")):
+                                       if k not in PER_PHOTO + ("gamut", "mono_raw", "nr_method")):
                 look = "edited"
         return "".join(ch if ch.isalnum() else "_" for ch in look.split(" (")[0]).strip("_")[:30] or "color"
 
@@ -795,13 +823,13 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                         progress=progress, extras=extras, info=info)
         if f.suffix.lower() != ".ora":
             EO.save_photo(f, BT.resize_long(out, job.get("long_edge", 0)), src, job.get("options"),
-                          meta=job.get("meta") or None)
+                          meta=job.get("meta") or None, hdr=info.get("hdr"))
             if job.get("legend", True):
                 BT.save_legends(f, info)
             return
         stages = {}
         work = C.prepare(job["base"], p, job["dust"], extras, stages)
-        steps = job["steps"]
+        p, steps = info["params"], info["steps"]
         ctx = C.measure(steps, analysis_of(work), work.shape[1],
                         C.mask_context(p, job["base"].shape[1], job["base"].shape[0], extras.get("focal35")))
         if p.get("nr_lum") or p.get("nr_color"):
@@ -954,6 +982,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             return
         if full:
             self._follow_swap()
+            if self.params.get("local"):
+                self._find_waiting()
         z, ox, oy, cw, ch = self.canvas.view()
         _, params, steps = self._trying or (None, self.params, self.action_steps)
         with self.req_lock:
@@ -963,8 +993,10 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                         "original": self.orig_chk.isChecked(), "src": self.src, "ver": self.src_ver,
                         "split": self.split_chk.isChecked() and not self.crop_mode, "outclip": self.hist.show_clip,
                         "visualize": self.vis_chk.isChecked(), "an": self.analysis,
+                        "hdr_show": self.hdr_show_chk.isChecked(),
                         "headroom": self.headroom, "nlf": self.nlf, "maskctx": self._mask_ctx(),
-                        "mask_show": self._mask_shown(), "mask_index": self.selected_adj or 0}
+                        "mask_show": self._mask_shown(), "mask_index": self.selected_adj or 0,
+                        "skin_show": self.skin_show_chk.isChecked()}
         self.req_event.set()
         if not full:
             self.full_timer.start()
@@ -1038,6 +1070,10 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         else:
             out = C.to_float(lv[b0:b1, a0:a1])
         out = out[sy0 - b0:sy0 - b0 + (sy1 - sy0), sx0 - a0:sx0 - a0 + (sx1 - sx0)]
+        gain = None
+        if r.get("hdr_show") and r["params"].get("hdr") and not (r["original"] or r.get("visualize") or r.get("clip")):
+            above = HD.above_white(lv[b0:b1, a0:a1], r["params"], hr, w, scale)
+            gain = HD.stops(out, above[sy0 - b0:sy1 - b0, sx0 - a0:sx1 - a0], r["params"])
         dw, dh = max(1, int(round(vw * z))), max(1, int(round(vh * z)))
         interp = cv2.INTER_NEAREST if z >= 2 and q == 1 else cv2.INTER_LINEAR
         if out.shape[1] != dw or out.shape[0] != dh:
@@ -1059,16 +1095,22 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                 pre = T.op_local(pre, before_adj, ctx)
             reg = pre[sy0 - b0:sy0 - b0 + (sy1 - sy0), sx0 - a0:sx0 - a0 + (sx1 - sx0)]
             mctx = dict(ctx, origin=(sx0, sy0))
-            m = T.mask_preview(r["mask_show"], reg, mctx)
-            if m.shape[1] != dw or m.shape[0] != dh:
-                m = cv2.resize(m, (dw, dh), interpolation=cv2.INTER_LINEAR)
-            out = out * (1 - 0.55 * m[..., None]) + np.array([1.0, 0.1, 0.1], np.float32) * (0.55 * m[..., None])
+            out = self._red_over(out, T.mask_preview(r["mask_show"], reg, mctx))
+        fi = next((i for i, st in enumerate(steps) if st.get("op") == "foliage"), None)
+        if r.get("skin_show") and fi is not None and not r.get("visualize"):
+            pre = self._run_range(C.to_float(lv[b0:b1, a0:a1]), steps, ctx, 0, fi)
+            m = C.skin_shown(pre, steps[fi], ctx)
+            out = self._red_over(out, m[sy0 - b0:sy0 - b0 + (sy1 - sy0), sx0 - a0:sx0 - a0 + (sx1 - sx0)])
         part = lv[sy0:sy1, sx0:sx1]
 
         def finish(img):
             v = (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)
             return self._clip_overlay(v, part, dw, dh, hr) if r.get("clip") else v
         rgb = finish(out)
+        if gain is not None:
+            if gain.shape != (dh, dw):
+                gain = cv2.resize(gain, (dw, dh), interpolation=interp)
+            rgb = HD.overlay(rgb, gain, r["params"]["hdr_peak"])
         if r.get("split") and not r.get("visualize"):        # the canvas shows it left of its divider
             key = (r["ver"], round(scale, 6), sx0, sy0, sx1, sy1, dw, dh, hr, bool(r.get("clip")))
             if self._before_cache[0] != key:
@@ -1079,6 +1121,14 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             r["before"] = self._before_cache[1]
         dx, dy = max(0, (cw - dw) // 2), max(0, (ch - dh) // 2)
         return rgb, dx, dy
+
+    @staticmethod
+    def _red_over(out, m):
+        """The view with a mask (0..1) shown on it in red."""
+        h, w = out.shape[:2]
+        if m.shape != (h, w):
+            m = cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR)
+        return out * (1 - 0.55 * m[..., None]) + np.array([1.0, 0.1, 0.1], np.float32) * (0.55 * m[..., None])
 
     @staticmethod
     def _clip_overlay(rgb, src_part, dw, dh, headroom=1.0):
@@ -1172,9 +1222,11 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
 
     # what a background thread sends when it is done -> the method that takes it
     ANSWERS = {"loaded": "_loaded", "load_error": "_load_failed", "provisional": "_provisional",
-               "prepared": "_prepared", "measured": "_measured", "hotspot": "_hotspot_done",
+               "prepared": "_prepared", "measured": "_measured", "hotspot": "_hotspot_done", "blemishes": "_blemishes_done",
                "flat_done": "_flat_done", "dustmap": "_dustmap_done", "video_frame": "_show_video_frame",
-               "video_saved": "_video_saved"}
+               "video_saved": "_video_saved", "hdr_view": "_open_hdr_view",
+               "smart": "_smart_done", "noise_progress": "_noise_progress",
+               "noise_done": "_noise_done"}
 
     def _on_message(self, kind, payload):
         if kind in self.ANSWERS:
@@ -1215,10 +1267,11 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         elif kind == "save_progress":
             self.status.emit(f"Saving... {payload * 100:.0f}%")
         elif kind == "saved":
-            f, secs = payload
+            f, secs, lost = payload
             self._saving = None
             self.save_btn.setEnabled(True)
-            self.status.emit(f"Saved {Path(f).name} ({secs:.1f} s) in {Path(f).parent}")
+            self.status.emit(f"Saved {Path(f).name} ({secs:.1f} s) in {Path(f).parent}" +
+                             (". Only JPEG files keep the HDR." if lost else ""))
             core.alog(f"Develop: saved {f} in {secs:.1f}s")
         elif kind == "to_gimp":
             self._saving = None
@@ -1239,34 +1292,42 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         if e.key() == Qt.Key_Escape and (self.crop_mode or self.canvas.tool is not None):
             if self.crop_mode:
                 self.toggle_crop(False)
-            elif self.canvas.tool is self.mask_tool:
+            elif self.canvas.tool in (self.mask_tool, self.object_tool):
                 self.mask_tool.adding = None
                 self.canvas.set_tool(None)
             elif self.canvas.tool is self.brush_tool:
                 self.toggle_brush_tool(False)
+            elif self.canvas.tool is self.skin_tool:
+                self.toggle_skin_paint(False)
             else:
                 self.toggle_spot_tool(False)
             return
         do = SC.find(key_text(e), "develop", "photo")
+        if do == "develop.original":
+            self._hold_original(e)
+        elif not do or (e.isAutoRepeat() and do not in REPEATS) or not self.run_action(do):
+            super().keyPressEvent(e)
+
+    def run_action(self, do):
+        """Do one of Develop's or the Zoom shortcuts; False if it isn't one, or can't be done now."""
         act = {"look": lambda: self.show_tool("look"), "adjust": lambda: self.show_tool("adjust"),
                "crop": lambda: self.show_tool("crop"), "retouch": lambda: self.show_tool("retouch"),
                "masks": lambda: self.show_tool("masks"), "history": lambda: self.show_tool("history"),
-               "export": lambda: self.show_tool("export"), "undo": self.undo, "redo": self.redo,
+               "export": lambda: self.show_tool("export"), "print": self.print_photo, "undo": self.undo, "redo": self.redo,
                "copy": self.copy_settings, "paste": self.paste_settings, "pick": self.toggle_pick,
                "split": self.split_chk.toggle, "clipping": self.clip_chk.toggle, "full_screen": self.view_large,
                "previous": lambda: self.film.step(-1), "next": lambda: self.film.step(1),
                "split_left": lambda: self.canvas.set_divider(self.canvas.divider - 0.02),
                "split_right": lambda: self.canvas.set_divider(self.canvas.divider + 0.02),
-               "original": lambda: self._hold_original(e),
-               }.get(do.partition(".")[2] if do else None)
+               }.get(do.partition(".")[2])
         if do in ("develop.split_left", "develop.split_right") and self.canvas.before is None:
             act = None
-        if do and do.startswith("photo."):
-            act = lambda: self.canvas.zoom_key(do)
-        if act is None or (e.isAutoRepeat() and do not in REPEATS):
-            super().keyPressEvent(e)
-        else:
-            act()
+        if do.startswith("photo."):
+            return self.canvas.zoom_key(do)
+        if act is None:
+            return False
+        act()
+        return True
 
     def _hold_original(self, e):
         """The photo before colouring until this key is let go."""
@@ -1284,7 +1345,10 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
     def close(self):
         if self._dust_stop is not None:
             self._dust_stop.set()
+        self._noise_stop()
         self.flush_settings()
         self.closing = True
+        if self.hdr_view is not None:
+            self.hdr_view.close()
         self.film.close_strip()
         self.req_event.set()

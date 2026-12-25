@@ -24,6 +24,7 @@ PROG = HERE.parent
 sys.path.insert(0, str(PROG))
 
 import numpy as np  # noqa: E402
+os.environ.setdefault("OPENCV_LOG_LEVEL", "SILENT")       # (some tests hand it damaged files on purpose)
 import cv2  # noqa: E402
 
 TMP = Path(tempfile.mkdtemp(prefix="unveil_tests_"))
@@ -46,6 +47,29 @@ def check(name):
 
 class _Skip(Exception):
     pass
+
+
+def _keys_reach_the_test():
+    """Shortcuts only work in the active window. A test's window stops being that when someone clicks
+    elsewhere while the tests run, so it is made active again (for Qt) before each key."""
+    try:
+        from PySide6 import QtTest, QtWidgets
+    except ImportError:
+        return
+    import warnings
+    click = QtTest.QTest.keyClick
+
+    def key_click(widget, *a, **k):
+        if isinstance(widget, QtWidgets.QWidget) and widget.window().isVisible() and \
+                QtWidgets.QApplication.activePopupWidget() is None and not widget.isActiveWindow():
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                QtWidgets.QApplication.setActiveWindow(widget.window())
+        return click(widget, *a, **k)
+    QtTest.QTest.keyClick = staticmethod(key_click)
+
+
+_keys_reach_the_test()
 
 
 def scene(w=1200, h=800, seed=0):
@@ -232,6 +256,170 @@ def _():
     assert len(KW.of_photo([g])) == 62 and LB.read_sidecar(g)[0] == 5
 
 
+@check("keywords from other programs: inside JPEG, PNG and TIFF, and in DSC_0001.xmp; taking one away leaves those files alone")
+def _():
+    import struct
+    import xml.etree.ElementTree as ET
+    import ir_export as E
+    import ir_xmp as X
+    from unveil import keywords as KW
+    from unveil import library as LB
+    d = TMP / "kwother"
+    d.mkdir()
+    base = cv2.imencode(".jpg", scene(300, 200, 3))[1].tobytes()
+
+    def iptc(*words, enc="utf-8"):
+        d_ = b"".join(struct.pack(">BBBH", 0x1C, 2, 25, len(w.encode(enc))) + w.encode(enc) for w in words)
+        d_ = b"Photoshop 3.0\0" + b"8BIM\x04\x25\0\0\0\0\0\x03abc\0" + b"8BIM\x04\x04\0\0" + struct.pack(">I", len(d_)) + d_
+        return b"\xff\xed" + struct.pack(">H", len(d_) + 2) + d_
+    f = d / "a.jpg"
+    f.write_bytes(base[:2] + iptc("Zo\u00eb", "sea") + base[2:])
+    assert KW.inside(f) == ["Zo\u00eb", "sea"]
+    f.write_bytes(base[:2] + iptc("Zo\u00eb", enc="latin-1") + base[2:])
+    assert KW.inside(f) == ["Zo\u00eb"], "read again after the file changed, also in the old alphabet"
+    win = "lake;two words\0".encode("utf-16-le")
+    E.embed(f, exif=E.exif_block([(0x9C9E, 1, len(win), win)], []))
+    assert X.read(f)["windows"] == ["lake", "two words"] and KW.inside(f) == ["Zo\u00eb"]
+    words = ["R&D <x>", "\u6d77", "forest", "a\x01b\nc"]
+    E.embed(f, xmp=X.packet(words))
+    want = ["R&D <x>", "\u6d77", "forest", "a b c"]
+    assert KW.inside(f) == want, KW.inside(f)
+    ET.fromstring(X.packet(words))
+    png, tif = d / "b.png", d / "c.tif"
+    cv2.imwrite(str(png), scene(300, 200, 4))
+    E.embed(png, xmp=X.packet(words))
+    C.save_result(tif, scene(300, 200, 5), xmp=X.packet(words))
+    assert KW.inside(png) == KW.inside(tif) == want
+    assert cv2.imread(str(png)) is not None and cv2.imread(str(tif), cv2.IMREAD_UNCHANGED) is not None
+    assert len(X.packet(["\u6d77" * 100] * 1000)) < 65000 and X.packet([]) == b""
+    # cut off or damaged anywhere: no error
+    for p in (f, png, tif):
+        whole = p.read_bytes()
+        q = d / ("cut" + p.suffix)
+        rng = np.random.default_rng(1)
+        for n in range(0, min(len(whole), 1500), 7):
+            q.write_bytes(whole[:n])
+            X.read(q)
+            bad = bytearray(whole)
+            for i in rng.integers(0, min(len(bad), 1500), 6):
+                bad[i] = rng.integers(0, 256)
+            q.write_bytes(bad)
+            X.read(q)
+        q.unlink()
+    # Adobe's sidecar: for the RAW, not for the JPEG beside it, unless it says so
+    raw, jpg, adobe = d / "DSC_1.NEF", d / "DSC_1.JPG", d / "DSC_1.xmp"
+    raw.write_bytes(b"raw")
+    jpg.write_bytes(base)
+
+    def lightroom(ext=""):
+        return ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+                '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" '
+                'xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"' + ext + '><dc:subject><rdf:Bag><rdf:li>Iceland'
+                '</rdf:li><rdf:li>Paris, France</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>')
+    adobe.write_text(lightroom())
+    real, held = Path.read_text, [2]                       # another program holds it for a moment
+
+    def busy(p, *a, **k):
+        if p == adobe and held[0]:
+            held[0] -= 1
+            raise PermissionError(13, "in use", str(p))
+        return real(p, *a, **k)
+    Path.read_text = busy
+    try:
+        assert KW.outside(raw) == ["Iceland", "Paris, France"] and not held[0], "a file in use counted as one without keywords"
+    finally:
+        Path.read_text = real
+    assert KW.of_photo([raw]) == ["Iceland", "Paris, France"] and KW.of_photo([jpg]) == []
+    adobe.write_text(lightroom(' photoshop:SidecarForExtension="JPG"'))
+    assert KW.of_photo([raw]) == [] and KW.of_photo([jpg]) == ["Iceland", "Paris, France"]
+    adobe.write_text(lightroom(' photoshop:SidecarForExtension="NEF"'))
+    assert KW.of_photo([raw]) == ["Iceland", "Paris, France"] and KW.of_photo([jpg]) == []
+    alone = d / "alone.jpg"
+    alone.write_bytes(base)
+    (d / "alone.xmp").write_text(lightroom())
+    assert KW.of_photo([alone]) == ["Iceland", "Paris, France"]
+    # changing them: everything goes in Unveil's sidecar, the other places stay as they are
+    keep = {p: p.read_bytes() for p in (raw, jpg, adobe, f)}
+    KW.edit(raw, ["ICELAND"])
+    assert not LB.sidecar(raw).exists(), "there already: nothing to save"
+    KW.edit(raw, ["snow"], ["iceland"])
+    t = LB.sidecar(raw).read_bytes().decode()
+    ET.fromstring(t)
+    assert KW.read(t) == ["Paris, France", "snow"] == KW.of_photo([raw]), t
+    KW.edit(raw, (), ["snow", "paris, france"])
+    assert KW.of_photo([raw]) == [], "a keyword taken away came back"
+    KW.edit(raw, ["Iceland"])
+    assert KW.of_photo([raw]) == ["Iceland"]
+    KW.edit(raw, (), ["Iceland"])
+    assert KW.of_photo([raw]) == []
+    LB.write_sidecar(raw, rating=2)
+    assert KW.of_photo([raw]) == [] and LB.read_sidecar(raw)[0] == 2
+    now, failed = KW.edit_many([[f]], (), ["forest"])          # only taking away, no sidecar yet
+    assert not failed and now[str(f)] == ["R&D <x>", "\u6d77", "a b c"], now
+    adobe.write_text(lightroom().replace("Iceland", "added later"))
+    assert KW.of_photo([raw]) == ["added later"]
+    keep.pop(adobe)
+    assert all(p.read_bytes() == b for p, b in keep.items()), "a photo was changed"
+
+
+@check("keywords in saved photos: JPEG, PNG and TIFF, only when wanted; nothing changes for a photo without any")
+def _():
+    from unveil import batch as BT, export_opts as EO, keywords as KW
+    from unveil import library as LB
+    import ir_export as E
+    import ir_xmp as X
+    d = TMP / "kwexport"
+    d.mkdir()
+    src, plain = d / "p.jpg", d / "q.jpg"
+    for p in (src, plain):
+        cv2.imwrite(str(p), scene(400, 300, 6))
+    E.embed(src, xmp=X.packet(["secret", "forest"]))
+    KW.edit(src, ["snow"], ["secret"])
+    cur = {"params": C.default_params(), "steps": [], "look": "Test"}
+    exiftool = list(H._EXIFTOOL)
+    kinds = [None] + ([H._exiftool()] if H._exiftool() else [])
+    try:
+        for tool in kinds:
+            H._EXIFTOOL[:] = [tool]
+            for ext in (".jpg", ".png", ".tif"):
+                def saved(p, **o):
+                    out = d / f"out{ext}"
+                    return BT.develop_one(p, cur, out, options=EO.clean(o) if o else None)
+
+                def pixels(p):
+                    return cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
+                a = pixels(saved(plain))
+                for o in ({}, {"meta": "camera", "keywords": True}, {"meta": "copyright", "keywords": True, "author": "Me"},
+                          {"space": "srgb_icc"}):
+                    out = saved(src, **o)
+                    assert KW.inside(out) == ["forest", "snow"], (tool, ext, o, KW.inside(out))
+                    assert np.array_equal(pixels(out), a), "the picture itself changed"
+                for o in ({"keywords": False}, {"meta": "none"}, {"meta": "camera"}):
+                    out = saved(src, **o)
+                    assert KW.inside(out) == [] and b"secret" not in out.read_bytes(), (tool, ext, o)
+            H._EXIFTOOL[:] = [None]
+            C.save_result(d / "before.jpg", scene(400, 300, 7), None)
+            EO.save_photo(d / "now.jpg", scene(400, 300, 7), plain)
+            assert (d / "before.jpg").read_bytes() == (d / "now.jpg").read_bytes()
+    finally:
+        H._EXIFTOOL[:] = exiftool
+    # a RAW and its JPEG share theirs; a cleaned copy gets those of its photo
+    raw = d / "p.NEF"
+    raw.write_bytes(b"raw")
+    KW.edit(raw, ["night"])
+    assert KW.for_export(raw) == KW.for_export(src) == ["night", "forest", "snow"], KW.for_export(raw)
+    copy_ = d / "p_clean.tif"
+    C.save_result(copy_, scene(400, 300, 6), xmp=X.packet(["secret"]))
+    KW.note_cleaned([copy_], [raw, src])
+    KW.edit(copy_, ["mine"])
+    assert KW.for_export(copy_)[:3] == ["night", "forest", "snow"] and "mine" in KW.for_export(copy_)
+    # choices saved by an earlier version keep saying no more than they did
+    assert EO.clean({"meta": "camera"})["keywords"] is False and EO.clean({})["keywords"] is True
+    assert "with keywords" in EO.describe(EO.clean({"meta": "camera", "keywords": True}))
+    assert EO.describe(EO.clean({"keywords": False})) == "without keywords" and EO.plain(EO.DEFAULTS)
+    return "also with ExifTool" if len(kinds) > 1 else "ExifTool not installed: copying with it not tested"
+
+
 @check("Library search: every word must be found, in names, keywords, filter and subfolder")
 def _():
     from unveil import keywords as KW
@@ -360,6 +548,339 @@ def _():
         assert "P3.jpg" in lib.keywords.note.text() and lib.keywords.note.isVisible()
         assert {n: (d / n).read_bytes() for n in photos} == photos, "a photo was changed"
     finally:
+        w.server.close()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@check("rename: names from parts, RAW+JPEG together, names in use, and what isn't a name")
+def _():
+    from unveil import rename as RN
+    d = TMP / "renameplan"
+    d.mkdir()
+    for n in ("DSC_0001.NEF", "DSC_0001.JPG", "DSC_0002.NEF", "DSC_0003.jpg", "trip_2.jpg", "day_1.NEF.xmp", "day_2.xmp"):
+        (d / n).write_bytes(b"x")
+    es = [{"path": d / "DSC_0001.NEF", "twin": d / "DSC_0001.JPG", "tag": "720"},
+          {"path": d / "DSC_0002.NEF", "twin": None, "tag": ""}, {"path": d / "DSC_0003.jpg", "twin": None, "tag": "uv"}]
+    about = {str(d / "DSC_0001.NEF"): {"taken": "2026-05-02 09:08:07", "sure": True, "camera": "NIKON D90"},
+             str(d / "DSC_0002.NEF"): {"taken": "2026-05-01 23:00:00", "sure": True, "camera": "a/b:c"},
+             str(d / "DSC_0003.jpg"): {"taken": "2026-05-03 00:00:00", "sure": False, "camera": ""}}
+
+    def names(pattern, **kw):
+        p = RN.plan(es, pattern, about=about, **kw)
+        assert not p["problem"], p["problem"]
+        return [r.names for r in p["rows"]], p
+    got, p = names("{date} {time}_{number}", start=9, digits=2)
+    assert got == [("2026-05-02 090807_09.NEF", "2026-05-02 090807_09.JPG"), ("2026-05-01 230000_10.NEF",),
+                   ("2026-05-03 000000_11.jpg",)], got
+    assert (p["changed"], p["taken"], p["unsure"]) == (3, 0, 1), p
+    assert names("{number}", order=RN.TAKEN, digits=1)[0] == [("1.NEF",), ("2.NEF", "2.JPG"), ("3.jpg",)]
+    # an empty part takes its separator with it; what a photo says can't break the name
+    assert names("{camera}_{filter}_{name}")[0] == [("NIKON D90_720nm_DSC_0001.NEF", "NIKON D90_720nm_DSC_0001.JPG"),
+                                                    ("a-b-c_DSC_0002.NEF",), ("uv_DSC_0003.jpg",)]
+    # the same name for all, and names other files have, also with another ending or only a sidecar left
+    assert [n[0] for n in names("trip")[0]] == ["trip.NEF", "trip_3.NEF", "trip_4.jpg"]
+    assert [n[0] for n in names("Day_{number}", digits=1)[0]] == ["Day_1_2.NEF", "Day_2_2.NEF", "Day_3.jpg"]
+    assert [n[0] for n in names("day_1")[0]] == ["day_1_2.NEF", "day_1_3.NEF", "day_1.jpg"]
+    # a photo that has its name already keeps it
+    got, p = names("DSC_0002")
+    assert got == [("DSC_0002_2.NEF", "DSC_0002_2.JPG"), ("DSC_0002.NEF",), ("DSC_0002_3.jpg",)] and p["changed"] == 2, got
+    assert names("{name}")[1]["changed"] == 0
+    assert names("con")[0][0][0] == "_con.NEF"
+    for bad in ("", " ", "{wrong}", "a{", "a/b", "a:b", "x\n", ".hidden", "n" * 300):
+        assert RN.plan(es, bad, about=about)["problem"], bad
+    assert not RN.needs_reading("{name}_{number}") and RN.needs_reading("{number}", RN.TAKEN) and RN.needs_reading("{camera}")
+    # shown apart, a RAW and its JPEG still get one name
+    apart = [{"path": d / n, "twin": None, "tag": ""} for n in ("DSC_0001.JPG", "DSC_0001.NEF")]
+    assert [r.names for r in RN.plan(apart, "a{number}")["rows"]] == [("a0001.JPG", "a0001.NEF")]
+
+
+@check("rename: sidecars, edit, history, tag, blur check, cleaning history and thumbnails follow, swaps too, and undo")
+def _():
+    import html
+    from unveil import develop_store as DS, edit_history as EH, library as LB, rename as RN, review_util as RU
+    d, out = TMP / "renamerun", TMP / "renameout"
+    d.mkdir()
+    out.mkdir()
+    for i, n in enumerate(("A.NEF", "A.JPG", "B&B.NEF", "C.jpg")):
+        (d / n).write_bytes(bytes([65 + i]) * 5000)
+        os.utime(d / n, (1.7e9, 1.7e9))                              # same size and date, as in a burst
+    LB.write_sidecar(d / "A.NEF", rating=4)
+    LB.write_sidecar(d / "A.JPG", rating=4)
+    LB.write_sidecar(d / "B&B.NEF", rating=2)
+    (d / "A_01.NEF.xmp").write_text('<x xmpMM:DerivedFrom="A.NEF"/>')   # Darktable's duplicate
+    (d / "A.xmp").write_text("adobe")
+    (d / "A.NEF.pp3").write_text("rawtherapee")
+    (d / "notes.txt").write_text("stays")
+    before = {p.name: p.read_bytes() for p in d.iterdir()}
+    DS.put(d / "A.NEF", {"params": {"hue": 11}})
+    DS.put(d / "B&B.NEF", {"params": {"hue": 22}})
+    EH.write(d / "A.NEF", [{"name": "Mine", "when": "", "settings": {"params": {"hue": 1}}}], [], 0)
+    LB.tags().set([d / "A.NEF"], "720")
+    LB.tags().set([d / "B&B.NEF"], "590")
+    svc = core.focus_service()
+    for n, s in (("A.NEF", 10), ("B&B.NEF", 20)):
+        svc.store.data[svc.store.key(d / n)] = {"src": str(d / n), "score": s, "name": n, "decision": "keep"}
+    svc.registry.folder.mkdir(parents=True, exist_ok=True)
+    svc.registry.add_label({"src": str(d / "A.NEF"), "camera": "RENAME CAM"}, "sharp")
+    hist = H.History(out)
+    (out / "A_clean.tif").write_bytes(b"clean")
+    hist.record(d / "A.NEF", out / "A_clean.tif")
+    thumbs = core.data_dir() / "thumbs"
+    thumbs.mkdir(exist_ok=True)
+    for n in ("A.NEF", "B&B.NEF"):
+        RU.thumb_path(d / n, thumbs).write_bytes(n.encode())
+
+    class Albums:
+        calls = []
+
+        def store(self):
+            return self
+
+        def renamed(self, moved):
+            self.calls.append(moved)
+    real, RN.albums = RN.albums, Albums()
+    row = lambda files, *names: RN.Row(tuple(d / f for f in files), names)
+    try:
+        # A and B swap, C joins the queue for a name that comes free
+        steps = []
+        res = RN.run([row(["C.jpg"], "C2.jpg"), row(["A.NEF", "A.JPG"], "B&B.NEF", "B&B.JPG"), row(["B&B.NEF"], "A.NEF")],
+                     lambda i, n: steps.append((i, n)))
+        assert res["photos"] == 3 and not res["failed"] and not res["problems"], res
+        assert steps == [(1, 3), (2, 3), (3, 3)]
+        assert res["moved"] == {str(d / a): str(d / b) for a, b in (("A.NEF", "B&B.NEF"), ("A.JPG", "B&B.JPG"),
+                                                                   ("B&B.NEF", "A.NEF"), ("C.jpg", "C2.jpg"))}, res["moved"]
+        assert Albums.calls == [res["moved"]]
+        assert sorted(p.name for p in d.iterdir()) == sorted((
+            "A.NEF", "A.NEF.xmp", "B&B.NEF", "B&B.JPG", "B&B.NEF.xmp", "B&B.JPG.xmp", "B&B_01.NEF.xmp", "B&B.xmp",
+            "B&B.NEF.pp3", "C2.jpg", "notes.txt"))
+        assert (d / "B&B.NEF").read_bytes() == before["A.NEF"] and (d / "A.NEF").read_bytes() == before["B&B.NEF"]
+        assert LB.read_sidecar(d / "B&B.NEF")[0] == 4 and LB.read_sidecar(d / "A.NEF")[0] == 2
+        assert f'DerivedFrom="{html.escape("B&B.NEF")}"' in LB.sidecar_text(d / "B&B.NEF")
+        assert 'DerivedFrom="A.NEF"' in LB.sidecar_text(d / "A.NEF")
+        assert "B&amp;B.NEF" in (d / "B&B_01.NEF.xmp").read_text()
+        assert DS.get(d / "B&B.NEF")["params"]["hue"] == 11 and DS.get(d / "A.NEF")["params"]["hue"] == 22
+        assert DS.get(d / "A.NEF")["path"] == str(d / "A.NEF")
+        assert EH.read(d / "B&B.NEF")["versions"][0]["name"] == "Mine" and not EH.read(d / "A.NEF")["versions"]
+        assert LB.tags().get(d / "B&B.NEF") == "720" and LB.tags().get(d / "A.NEF") == "590"
+        got = svc.store.get(d / "B&B.NEF")
+        assert got["score"] == 10 and got["src"] == str(d / "B&B.NEF") and got["name"] == "B&B.NEF"
+        assert json.loads(Path(svc.registry.labels_path).read_text().splitlines()[-1])["src"] == str(d / "B&B.NEF")
+        assert RU.thumb_path(d / "B&B.NEF", thumbs).read_bytes() == b"A.NEF"
+        assert RU.thumb_path(d / "A.NEF", thumbs).read_bytes() == b"B&B.NEF"
+        assert LB.cleaned_outputs_of(d / "B&B.NEF", LB.cleaned_index(d, out)) == [out / "A_clean.tif"]
+        # and back
+        res = RN.run(res["undo"])
+        assert res["photos"] == 3 and not res["failed"], res
+        assert {p.name: p.read_bytes() for p in d.iterdir()} == before
+        assert DS.get(d / "A.NEF")["params"]["hue"] == 11 and LB.tags().get(d / "A.NEF") == "720"
+        assert svc.store.get(d / "A.NEF")["score"] == 10 and EH.read(d / "A.NEF")["versions"]
+        # a cleaned copy with another name is still that photo's copy
+        assert RN.run([RN.Row((out / "A_clean.tif",), ("done.tif",))])["photos"] == 1
+        assert LB.cleaned_outputs_of(d / "A.NEF", LB.cleaned_index(d, out)) == [out / "done.tif"]
+        # only the RAW: its JPEG keeps its tag, and the RAW takes one along
+        res = RN.run([row(["A.NEF"], "raw.NEF")])
+        assert LB.tags().get(d / "raw.NEF") == LB.tags().get(d / "A.JPG") == "720"
+        assert (d / "raw.xmp").exists() and (d / "A.JPG.xmp").exists() and not (d / "A.NEF").exists()
+        res = RN.run(res["undo"])
+        assert res["photos"] == 1 and {p.name: p.read_bytes() for p in d.iterdir()} == before, res
+        # an edit left by an earlier photo of that name isn't taken over
+        DS.put(d / "gone.jpg", {"params": {"hue": 99}})
+        RN.run([row(["C.jpg"], "gone.jpg")])
+        assert DS.get(d / "gone.jpg") is None
+        # capitals only
+        res = RN.run([row(["A.NEF", "A.JPG"], "a.NEF", "a.JPG")])
+        assert res["photos"] == 1, res
+        assert DS.get(d / "a.NEF")["params"]["hue"] == 11 and LB.tags().get(d / "a.NEF") == "720"
+    finally:
+        RN.albums = real
+        LB.tags().set([d / n for n in ("A.NEF", "a.NEF", "B&B.NEF", "raw.NEF")], "")
+        for k in [k for k in svc.store.data if "renamerun" in k]:
+            del svc.store.data[k]
+
+
+@check("rename: a photo that can't be renamed keeps everything, the others go on, nothing is overwritten")
+def _():
+    from unveil import develop_store as DS, library as LB, rename as RN
+    d = TMP / "renamefail"
+    d.mkdir()
+
+    def fresh(*names):
+        for p in d.iterdir():
+            p.unlink()
+        for n in names:
+            (d / n).write_text(n)
+    has = lambda: {p.name: p.read_text() for p in d.iterdir()}
+    row = lambda files, *names: RN.Row(tuple(d / f for f in files), names)
+    real = os.rename
+    stuck = set()
+
+    def rename(a, b):
+        if Path(a).name in stuck:
+            raise PermissionError(13, "in use")
+        real(a, b)
+    waits, RN._WAITS = RN._WAITS, ()
+    try:
+        os.rename = rename
+        # the JPEG is in use: the RAW and its sidecar go back too
+        fresh("1.NEF", "1.JPG", "1.NEF.xmp", "2.jpg")
+        DS.put(d / "1.NEF", {"params": {"hue": 5}})
+        stuck = {"1.JPG"}
+        res = RN.run([row(["1.NEF", "1.JPG"], "x.NEF", "x.JPG"), row(["2.jpg"], "y.jpg")])
+        assert res["photos"] == 1 and [n for n, _w in res["failed"]] == ["1.NEF"] and "in use" not in res["failed"][0][1], res
+        assert set(has()) == {"1.NEF", "1.JPG", "1.NEF.xmp", "y.jpg"} and DS.get(d / "1.NEF")["params"]["hue"] == 5
+        # 1 -> 2 -> 3 with 2 in use: 1 stays as well
+        fresh("1.jpg", "2.jpg")
+        stuck = {"2.jpg"}
+        res = RN.run([row(["1.jpg"], "2.jpg"), row(["2.jpg"], "3.jpg")])
+        assert len(res["failed"]) == 2 and has() == {"1.jpg": "1.jpg", "2.jpg": "2.jpg"} and not res["undo"], res
+        # a swap that stops halfway: back to the old names
+        res = RN.run([row(["1.jpg"], "2.jpg"), row(["2.jpg"], "1.jpg")])
+        assert len(res["failed"]) == 2 and has() == {"1.jpg": "1.jpg", "2.jpg": "2.jpg"} and not res["moved"], (res, has())
+        # the edit can't be saved (disk full): the photo keeps its name
+        stuck = set()
+        fresh("1.NEF")
+        restore = DS.restore
+
+        def full(*_a):
+            raise OSError(28, "No space left on device")
+        DS.restore = full
+        try:
+            res = RN.run([row(["1.NEF"], "x.NEF")])
+        finally:
+            DS.restore = restore
+        assert res["failed"] == [("1.NEF", "the disk is full")] and set(has()) == {"1.NEF"} and DS.get(d / "1.NEF"), res
+        # a file that came since the names were worked out
+        fresh("1.jpg", "x.jpg", "2.jpg", "z.jpg.xmp")
+        res = RN.run([row(["1.jpg"], "x.jpg"), row(["2.jpg"], "z.jpg")])
+        assert len(res["failed"]) == 2 and has()["x.jpg"] == "x.jpg" and "1.jpg" in has(), res
+        # tags that can't be saved are reported; the photo has its name
+        fresh("1.jpg")
+        LB.tags().set([d / "1.jpg"], "uv")
+        write, LB.write_json = LB.write_json, full
+        try:
+            res = RN.run([row(["1.jpg"], "x.jpg")])
+        finally:
+            LB.write_json = write
+        assert res["photos"] == 1 and "filter tags" in res["problems"][0], res
+        LB.tags().set([d / "1.jpg"], "")
+        # a long queue for each other's names, in the worst order
+        fresh(*(f"{i}.jpg" for i in range(300)))
+        t0 = time.time()
+        res = RN.run([row([f"{i}.jpg"], f"{i + 1}.jpg") for i in range(300)])
+        assert res["photos"] == 300 and has() == {f"{i + 1}.jpg": f"{i}.jpg" for i in range(300)}, res["failed"][:3]
+        return f"300 in a row in {time.time() - t0:.1f}s"
+    finally:
+        os.rename, RN._WAITS = real, waits
+
+
+@check("Library: Rename window, the photo open in Develop, lists in other tabs, undo (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtWidgets
+        from PySide6.QtTest import QTest
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import develop_store as DS, library as LB, rename as RN, rename_dialog as RD
+    from unveil.app import MainWindow
+    d = TMP / "renametab"
+    d.mkdir()
+    for i in range(4):
+        cv2.imwrite(str(d / f"P{i}.jpg"), scene(300, 200, 90 + i))
+    w = MainWindow()
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    real, seen = RD.RenameDialog.exec, {}
+
+    def answer(dlg):
+        dlg.show()
+        wait(lambda: dlg.plan is not None or dlg.note.text().startswith("There is"), "names worked out")
+        seen["first"] = dlg.edit.text(), dlg.note.text()
+        dlg.edit.setText("{wrong}")
+        assert not dlg.ok.isEnabled()
+        dlg.accept()                                          # Enter: not with names that are out of date
+        assert dlg.isVisible()
+        wait(lambda: "wrong" in dlg.note.text())
+        dlg.edit.setText("Lake ")
+        dlg._add("number")
+        dlg.digits.setValue(2)
+        dlg.start.setValue(1)
+        wait(lambda: dlg.plan is not None and dlg.ok.isEnabled())
+        seen["names"] = [dlg.list.topLevelItem(i).text(1) for i in range(dlg.list.topLevelItemCount())]
+        seen["button"] = dlg.ok.text()
+        dlg.accept()
+        return dlg.result()
+    RD.RenameDialog.exec = answer
+    try:
+        core.save_state({"rename": None})
+        lib, dv = w.library, w.develop
+        w.resize(1400, 900)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        lib.show_box.setCurrentIndex(0)
+        lib.open_folder(d)
+        wait(lambda: len(getattr(lib, "entries", [])) == 4 and lib.entries[0]["path"] == d / "P0.jpg", "read")
+        dv.load(d / "P1.jpg")
+        wait(lambda: not dv.loading and dv.src is not None and dv.film.list.count() == 4, "opened")
+        dv._slider_moved("hue", 33, False)                         # not saved yet when the rename starts
+        dv.hold_settings(dv._snapshot(), d / "P2.jpg")
+        w.clean.add_paths([str(d / "P1.jpg")])
+        w.clean.runner.add_job(core.make_job(w.clean.settings(), [d / "P2.jpg"]))
+        w.combine.stack_list.addItem(str(d / "P2.jpg"))
+        lib.grid.clearSelection()
+        lib.rename_photos()
+        assert not seen, "nothing selected: not asked"
+        for i in (2, 1):                                           # the clicked one last: numbers still follow the grid
+            lib.grid.item(i).setSelected(True)
+        lib.grid.setCurrentItem(lib.grid.item(1), QtCore.QItemSelectionModel.NoUpdate)
+        lib.renaming = 5
+        lib.rename_photos()
+        assert not seen and "busy" in w.status_text(), w.status_text()
+        lib.renaming = 0
+        QTest.keyClick(lib.grid, QtCore.Qt.Key_R, QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier)
+        assert seen["first"][0] == RN.FIRST and "2 photos don't say" in seen["first"][1], seen
+        assert seen["names"] == ["Lake 01.jpg", "Lake 02.jpg"] and seen["button"] == "Rename 2 photos", seen
+        assert lib.busy_tasks() and lib._working.isVisible()
+        lib._working.reject()
+        assert lib._working.isVisible(), "Esc doesn't let go of photos being renamed"
+        wait(lambda: not lib.renaming, "renamed")
+        names = lambda: [e["path"].name for e in lib.entries]
+        wait(lambda: names() == ["Lake 01.jpg", "Lake 02.jpg", "P0.jpg", "P3.jpg"], "read again")
+        assert {e["path"].name for e in lib._selected()} == {"Lake 01.jpg", "Lake 02.jpg"}, "still selected"
+        assert "Renamed 2 photos" in lib.batch_lbl.text() and not lib.unrename_btn.isHidden()
+        new = d / "Lake 01.jpg"
+        assert DS.get(new)["params"]["hue"] == 33 and not DS.exists(d / "P1.jpg")
+        assert dv._cur_path() == dv._settings_path == str(new) and dv.info_lbl.text().startswith("Lake 01.jpg")
+        assert dv._clip_name == "Lake 02.jpg"
+        wait(lambda: dv.film._index() == 0, "the filmstrip follows")
+        dv._slider_moved("hue", 44, False)                         # the open photo's edit goes on under its new name
+        dv.flush_settings()
+        assert DS.get(new)["params"]["hue"] == 44 and not DS.exists(d / "P1.jpg")
+        assert [Path(f).name for f in w.clean.files] == ["Lake 01.jpg"]
+        assert [Path(f).name for f in w.clean.runner.jobs[-1]["files"]] == ["Lake 02.jpg"]
+        assert w.combine._stack_files()[-1] == str(d / "Lake 02.jpg")
+        assert core.load_state()["rename"]["pattern"] == "Lake {number}"
+        lib.undo_rename()
+        wait(lambda: not lib.renaming and names() == ["P0.jpg", "P1.jpg", "P2.jpg", "P3.jpg"], "back")
+        assert DS.get(d / "P1.jpg")["params"]["hue"] == 44 and dv._cur_path() == str(d / "P1.jpg")
+        assert lib.unrename_btn.isHidden() and "old names back" in lib.batch_lbl.text(), lib.batch_lbl.text()
+        lib._grid_menu(lib.grid.visualItemRect(lib.grid.item(1)).center())
+        assert any(a.text().startswith("Rename") for a in lib._menu.actions())
+        lib._menu.close()
+    finally:
+        RD.RenameDialog.exec = real
+        core.save_state({"rename": None, "combine": {}})
+        w.clean.runner.jobs.clear()
+        core.L.save_queue([])
+        for n in ("P1.jpg", "Lake 01.jpg"):
+            DS.forget(d / n)
         w.server.close()
         w.close()
         w.deleteLater()
@@ -574,6 +1095,83 @@ def _():
     assert DT.highlight_params(5).hex().startswith("05000000") and len(DT.highlight_params(4)) == 48
     x = DT.make_xmp("DSC_0001.dng", 1.0, 4)
     assert 'operation="exposure"' in x and 'operation="highlights"' in x and 'auto_presets_applied="1"' in x
+
+
+@check("outside programs: Darktable and GIMP installed for everyone, for one user or in a folder of your own are found")
+def _():
+    import types
+    from unveil import darktable as DT, lenses as LZ, programs as PG
+    d = TMP / "programs"
+    env, listed = dict(os.environ), PG._listed
+    keep = {k: core.load_state().get(k) for k in ("tools",)}
+
+    def put(*parts):
+        f = d.joinpath(*parts)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"")
+        return str(f)
+    try:
+        os.environ.update(ProgramFiles=str(d / "pf"), LOCALAPPDATA=str(d / "local"), PATH=str(d / "nothing"))
+        os.environ.pop("ProgramW6432", None)
+        os.environ.pop("ProgramFiles(x86)", None)
+        core.save_state({"tools": {}})
+        PG._listed = lambda _p: [d / "own"]
+        assert PG.find("darktable") == PG.find("gimp") == ""
+        own = put("own", "bin", "darktable-cli.exe")
+        assert DT.find_cli() == own
+        user = put("local", "Programs", "darktable", "bin", "darktable-cli.exe")
+        assert DT.find_cli() == user
+        (d / "local" / "Programs" / "darktable" / "share" / "lensfun").mkdir(parents=True)
+        share = LZ.darktable_share()                       # (Windows may spell the same folder in two ways: LONGNA~1)
+        assert share and share.samefile(d / "local" / "Programs" / "darktable" / "share"), f"its lens profiles: {share}"
+        assert DT.find_cli() == user and DT.find_cli(own) == own, "the one set in Settings counts first"
+        put("local", "Programs", "GIMP 3", "bin", "gimp-console-3.10.exe")
+        put("local", "Programs", "GIMP 3", "bin", "gimp-3.2.exe")
+        new = put("local", "Programs", "GIMP 3", "bin", "gimp-3.10.exe")
+        assert PG.find("gimp") == new
+        try:
+            from unveil.settings_tab import find_tool
+        except ImportError:
+            pass
+        else:
+            assert find_tool("darktable_cli") == user and find_tool("gimp") == new
+        assert PG.find("darktable") == user
+        everyone = put("pf", "darktable", "bin", "darktable-cli.exe")
+        assert PG.find("darktable") == everyone
+    finally:
+        PG._listed = listed
+        os.environ.clear()
+        os.environ.update(env)
+        core.save_state({"tools": keep["tools"] or {}})
+    # Windows' list of installed programs
+    folder = lambda v: [str(p).replace("\\", "/") for p in PG._folder_in(v)]
+    assert folder("D:\\Photo\\darktable") == folder('"D:\\Photo\\darktable\\Uninstall.exe" /S') == \
+        folder("D:\\Photo\\darktable\\bin\\darktable.exe,0") == ["D:/Photo/darktable"] and folder("") == []
+    assert folder("D:\\My apps\\GIMP 3\\uninst\\unins000.exe") == ["D:/My apps/GIMP 3"]
+    entries = {"a": {"DisplayName": "darktable 5.6", "InstallLocation": "D:\\dt"}, "b": {"DisplayName": "Other"}, "c": {}}
+
+    class Key(str):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+    def value(k, name):
+        if name not in entries[k]:
+            raise FileNotFoundError(name)
+        return entries[k][name], 1
+    was = sys.modules.get("winreg")
+    sys.modules["winreg"] = types.SimpleNamespace(
+        HKEY_CURRENT_USER=1, HKEY_LOCAL_MACHINE=2, KEY_WOW64_64KEY=256, KEY_WOW64_32KEY=512, KEY_READ=1,
+        OpenKey=lambda _root, name, *a: Key(name), QueryInfoKey=lambda k: (len(entries), 0, 0),
+        EnumKey=lambda k, i: list(entries)[i], QueryValueEx=value)
+    try:
+        assert {str(p).replace("\\", "/") for p in PG._listed("darktable")} == {"D:/dt"} and PG._listed("gimp") == []
+    finally:
+        sys.modules.pop("winreg")
+        if was is not None:
+            sys.modules["winreg"] = was
 
 
 @check("darktable: develop one RAW (optional)")
@@ -2035,6 +2633,9 @@ def _():
     class Main:
         settings_tab = None
 
+        def status_text(self):
+            return ""
+
         def app_settings(self):
             return core.load_settings()
     dv = DevelopTab(Main())
@@ -2630,6 +3231,17 @@ def _():
     assert not left and got["params"]["spots_ref"] == [600, 400] and got["params"]["local"] == []
     got, left = EC.merge(EC.fresh(files[2]), src, ["spots"])
     assert not left and got["params"]["spots_ref"] == [600, 400] and len(got["params"]["spots"]) == 1
+    # a painted skin area is placed in the same way; picked skin goes without it
+    st = {"pts": [[1, 2]], "r": 9, "feather": 0.5, "strength": 1.0, "erase": False}
+    face = EC.fresh(files[0])
+    face["params"].update(skin=[[0.1, 0.2, 0.3]], skin_area=[st], spots_ref=[600, 400])
+    got, left = EC.merge(own, face, ["skin", "skin_area"])
+    assert left == ["skin_area"] and got["params"]["skin"] and not got["params"]["skin_area"]
+    got, left = EC.merge(own, face, ["skin_area", "spots", "masks"])
+    assert not left and got["params"]["skin_area"] == [st] and got["params"]["spots_ref"] == [600, 400]
+    got, left = EC.merge(face, src, ["spots"])
+    assert not left and got["params"]["skin_area"] == [st] and len(got["params"]["spots"]) == 1
+    assert EC.merge(face, dict(src, params=dict(src["params"], spots_ref=[3000, 2000])), ["spots"])[1] == ["spots"]
     assert EC.used(src, "look") and EC.used(src, "crop") and not EC.used(src, "masks") and not EC.used(src, "tone")
     # onto photos: one with an edit, one tagged, one without anything; the edit's own photo is left out
     DS.put(files[0], src)
@@ -2869,6 +3481,9 @@ def _():
 
     class Main:
         settings_tab = None
+
+        def status_text(self):
+            return ""
 
         def app_settings(self):
             return core.load_settings()
@@ -4004,8 +4619,8 @@ def _():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     f = TMP / "swap_axes.tif"
     cv2.imwrite(str(f), scene(300, 200)[..., ::-1])
     dv = DV.DevelopTab(Main())
@@ -4180,8 +4795,8 @@ def _():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     dv = DV.DevelopTab(Main())
     try:
         dv.show()
@@ -4218,8 +4833,8 @@ def _():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     f, f2 = TMP / "toast.NEF", TMP / "toast2.NEF"
     for x in (f, f2):
         x.write_bytes(b"x" * 100)
@@ -4624,8 +5239,8 @@ def _():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     f, f2 = TMP / "gamut_new.NEF", TMP / "gamut_old.NEF"
     for x in (f, f2):
         x.write_bytes(b"x" * 100)
@@ -4747,8 +5362,8 @@ def _():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     clean, hot = _hot_scene()
     f, f2 = TMP / "hot.png", TMP / "plain.png"
     for x, im in ((f, hot), (f2, clean)):
@@ -4920,8 +5535,8 @@ def _():
     Qt = QtCore.Qt
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     f = TMP / "grade.png"
     cv2.imwrite(str(f), (_colour_scene() * 65535).astype(np.uint16)[..., ::-1])
     dv = DV.DevelopTab(Main())
@@ -5083,6 +5698,51 @@ def _():
     assert np.array_equal(G.skin_weight(ra, one), G.skin_weight(ra, [one]))
     old, new = (C.build_steps({"skin": s}) for s in (pick, [pick]))
     assert old == new
+    # a painted area: protected only there, or (begun by erasing) everywhere but there
+    here = {"base_wh": (w, h), "ref": (w, h)}
+
+    def stroke(x, y, erase=False, r=45):
+        return {"pts": [[x - w / 2, y - h / 2]], "r": r, "feather": 0.3, "strength": 1.0, "erase": erase}
+
+    def painted(ctx, *strokes, **kw):
+        st = C.build_steps(dict(aero.get("params") or {}, skin=pick, skin_area=list(strokes), **kw), aero["steps"])
+        c = C.measure(st, a, w, ctx)
+        return st, c, C.run_steps(a.copy(), st, dict(c, scale=1.0, full_width=w, origin=(0, 0)))
+    face, door = (slice(285, 315), slice(305, 335)), (slice(285, 315), slice(385, 415))
+    everywhere = run(skin=pick)[2]
+
+    def near(x, y, area):
+        return np.abs(x[area] - y[area]).mean()
+    apart = near(everywhere, look, door)
+    assert apart > 0.05
+    _st, _c, only = painted(here, stroke(320, 300))
+    assert near(only, everywhere, face) < 1e-3 and near(only, look, door) < 1e-3
+    _st, _c, but = painted(here, stroke(400, 300, True))
+    assert near(but, everywhere, face) < 1e-3 and near(but, look, door) < 1e-3
+    _st, _c, again = painted(here, stroke(400, 300, True), stroke(400, 300))
+    assert near(again, everywhere, door) < 1e-3
+    # no area: the very same recipe as before 1.19; one from a photo of another shape is left out
+    assert C.build_steps({"skin": pick, "skin_area": []}) == C.build_steps({"skin": pick})
+    assert "skin_area" not in C.build_steps({"skin": pick})[0]
+    assert np.array_equal(painted(dict(here, ref=(h, w)), stroke(320, 300))[2], everywhere)
+    # in bands, in a crop, half size, and straightened and cropped as on the whole photo
+    st, c, _x = painted(here, stroke(320, 300), stroke(350, 330, True, 20))
+    full = C.run_steps(C.to_float(u), st, dict(c, scale=1.0, full_width=w, origin=(0, 0)))
+    assert np.abs(C.render_full(u, st, c, rows=90, workers=2) - full).max() < 2e-3
+    mg = C.step_margin(st, w, 1.0)
+    part = C.run_steps(C.to_float(u)[250 - mg:350 + mg, 270 - mg:400 + mg], st,
+                       dict(c, scale=1.0, full_width=w, origin=(270 - mg, 250 - mg)))
+    assert np.abs(part[mg:-mg, mg:-mg] - full[250:350, 270:400]).max() < 2e-3
+    f = next(s for s in st if s["op"] == "foliage")
+    big = C.skin_shown(a, f, dict(c, scale=1.0, origin=(0, 0)))
+    half = C.skin_shown(cv2.resize(a, (w // 2, h // 2), interpolation=cv2.INTER_AREA), f, dict(c, scale=0.5, origin=(0, 0)))
+    assert big[face].min() > 0.9 and big[door].max() < 0.01
+    assert np.abs(cv2.resize(big, (w // 2, h // 2), interpolation=cv2.INTER_AREA) - half).mean() < 0.01
+    p = dict(C.default_params(), spots_ref=[w, h], angle=4.0, crop=[0.3, 0.4, 0.8, 0.95])
+    cut = C.prepare(a, p)
+    turned = C.skin_shown(cut, f, dict(C.mask_context(p, w, h), scale=1.0, origin=(0, 0)))
+    want = C.prepare(np.dstack([big] * 3), p)[..., 0]
+    assert turned.shape == want.shape and np.abs(turned - want).mean() < 0.01 and want.max() > 0.9
     # nothing to tell apart (a grey card): nothing is called foliage
     assert G.foliage_stats(np.full((60, 80, 3), 0.4, np.float32))["on"] == 0
 
@@ -5146,8 +5806,8 @@ def _():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     try:
         full, info = C.load_photo(f, headroom=C.RAW_HEADROOM, denoise=False, mono=True)
         assert info["mono"] and (full[..., 0] == full[..., 1]).all()
@@ -5261,8 +5921,8 @@ def _():
     Qt = QtCore.Qt
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     f = TMP / "fillme.png"
     a = _colour_scene()
     a[60:80, 100:120] = (0.9, 0.1, 0.9)
@@ -5351,8 +6011,207 @@ def _():
         dv.flush_settings()
         got = DS.get(f)["params"]
         assert got["skin"] == keep and got["foliage_hue"] == 30 and got["spots"][0]["kind"] == "fill"
+        # the area where it is protected
+        dv.skin_paint_btn.click()
+        assert dv.canvas.tool is dv.skin_tool and dv.skin_paint_btn.isChecked() and not dv.skin_clear_btn.isEnabled()
+
+        def drag(*pts, button=Qt.LeftButton):
+            mouse("Press", *pts[0], button)
+            for q in pts[1:]:
+                mouse("Move", *q, button)
+            mouse("Release", *pts[-1], button)
+        H_, W = dv.src.shape[:2]
+        drag((-400, 30), (-420, 40))                              # beside the photo: nothing
+        assert dv.params["skin_area"] == []
+        drag((100, 300), (140, 330))
+        drag((120, 330), button=Qt.RightButton)
+        one, two = dv.params["skin_area"]
+        assert not one["erase"] and two["erase"] and abs(one["pts"][0][0] - (100 - W / 2)) < 1.5
+        size = dv.skin_brush_row.value()
+        for k in (Qt.Key_BracketRight, Qt.Key_X):
+            app.sendEvent(dv.canvas, QtGui.QKeyEvent(QtCore.QEvent.KeyPress, k, Qt.NoModifier, "]" if k != Qt.Key_X else "x"))
+        assert dv.skin_brush_row.value() > size and dv.skin_erase_chk.isChecked()
+        dv.skin_erase_chk.setChecked(False)
+        dv._commit_edit()
+        assert dv._committed.what == "Protected skin area", dv._committed.what
+        dv.skin_show_chk.setChecked(True)
+        assert dv.req["skin_show"] if dv.req else True
+        dv.keyPressEvent(QtGui.QKeyEvent(QtCore.QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+        assert dv.canvas.tool is None and not dv.skin_paint_btn.isChecked()
+        dv.apply_preset(next(n for n in dv._all_looks() if "erochrome" in n))
+        assert dv.params["skin_area"] == [one, two], "stays with the photo"
+        dv.flush_settings()
+        assert DS.get(f)["params"]["skin_area"] == [one, two]
+        dv.clear_skin_area()
+        assert dv.params["skin_area"] == [] and not dv.skin_clear_btn.isEnabled()
+        dv._commit_edit()
+        dv.undo()
+        assert dv.params["skin_area"] == [one, two]
+        dv.skin_paint_btn.click()
+        dv.show_tool("masks")
+        assert dv.canvas.tool is None and not dv.skin_paint_btn.isChecked() and not dv.skin_show_chk.isChecked()
+        dv.show_tool("adjust")
+        dv.skin_paint_btn.click()
         dv.remove_skin()
         assert dv.params["skin"] is None and dv.skin_btn.text() == "Pick skin"
+        assert dv.params["skin_area"] == [] and dv.canvas.tool is None and not dv.skin_paint_btn.isEnabled()
+        wait(lambda: not dv.req_event.is_set())
+    finally:
+        dv.close()
+        DS.forget(f)
+
+
+def _eye(glow, r=20, cast=(1, 1, 1), iris=(0.30, 0.17, 0.10), lid=False):
+    """A drawn eye with a pupil of radius r in the middle, on skin."""
+    S, k = int(r * 14), 4
+    im = np.empty((S * k, S * k, 3), np.float32)
+    im[:] = (0.80, 0.60, 0.50)
+    m = S * k // 2
+    cv2.ellipse(im, (m, m), (int(4 * r * k), int(2.3 * r * k)), 0, 0, 360, (0.85, 0.82, 0.80), -1)
+    cv2.circle(im, (m, m), int(2 * r * k), iris, -1)
+    cv2.circle(im, (m, m), int(r * k), glow, -1)
+    cv2.circle(im, (m + int(0.35 * r * k), m - int(0.35 * r * k)), int(0.18 * r * k), (1, 1, 1), -1)
+    if lid:
+        im[:m - int(0.5 * r * k)] = (0.80, 0.60, 0.50)
+    im = cv2.resize(im, (S, S), interpolation=cv2.INTER_AREA) * np.float32(cast)
+    return np.clip(im + np.random.default_rng(1).normal(0, 0.008, im.shape), 0, 1).astype(np.float32)
+
+
+@check("red eyes: found from a click and darkened, also in infrared; iris, eyelid and catchlight stay")
+def _():
+    import ir_redeye as E
+    import ir_retouch as R
+    ir = (1, 0.35, 0.4)                                       # red all over, as before the white balance
+    looks = {"red": (0.75, 0.12, 0.12), "dim red": (0.30, 0.05, 0.06), "white": (0.90, 0.85, 0.88), "green": (0.4, 0.9, 0.5)}
+    for name, glow in looks.items():
+        for r in (6, 20, 60):
+            for cast in ((1, 1, 1), ir):
+                for lid in (False, True) if "red" in name else (False,):
+                    a = _eye(glow, r, cast, lid=lid)
+                    m = a.shape[0] / 2
+                    for size in (0.6, 1, 2):                  # the search circle needn't fit
+                        got = E.find_pupil(a, m + 0.2 * r, m + 0.3 * r, r * size)
+                        assert got and np.hypot(got[0] - m, got[1] - m) < 0.35 * r and 0.75 * r < got[2] < 1.35 * r, \
+                            (name, r, cast, lid, size, got)
+                    sp = {"x": got[0] - m, "y": got[1] - m, "r": got[2], "kind": "eye"}
+                    out = R.apply_spots(a, [sp], a.shape[1::-1])
+                    d = np.hypot(*(np.mgrid[0:a.shape[0], 0:a.shape[1]] - m))
+                    yy = np.mgrid[0:a.shape[0], 0:a.shape[1]][0] - m
+                    pupil = (d < 0.75 * r) & (yy > 0.1 * r)
+                    assert out[pupil].max(1).mean() < 0.22, (name, r, cast, out[pupil].mean(0))
+                    far = (d > 1.6 * r) | (lid & (yy < -0.75 * r))
+                    assert np.abs(out - a)[far].max() < 0.02, (name, r, cast, lid, "changed beside the pupil")
+                    if not lid and r > 6:
+                        c = int(m + 0.35 * r), int(m - 0.35 * r)
+                        assert np.abs(out[c[1], c[0]] - a[c[1], c[0]]).max() < 0.05, (name, "the catchlight went")
+    # photos of every kind, at the edge, at another size, and nothing to find
+    a = _eye(looks["red"])
+    h = a.shape[0]
+    sp = {"x": 0, "y": 0, "r": 21, "kind": "eye"}
+    ref = R.apply_spots(a, [sp], (h, h))
+    for t, top in ((np.uint8, 255), (np.uint16, 65535)):
+        b = (a * top + 0.5).astype(t)
+        out = R.apply_spots(b, [sp], (h, h))
+        assert out.dtype == t and np.abs(out / top - ref).max() < 0.02
+        assert E.find_pupil(b, h / 2, h / 2, 20)
+    half = R.apply_spots(cv2.resize(a, (h // 2, h // 2), interpolation=cv2.INTER_AREA), [sp], (h, h))
+    assert half[h // 4 + 3, h // 4].max() < 0.22
+    for x, y in ((-h / 2, -h / 2), (h / 2 - 1, 0), (0, h / 2 - 1)):
+        out = R.apply_spots(a, [dict(sp, x=x, y=y)], (h, h))
+        assert np.isfinite(out).all()
+        E.find_pupil(a, x + h / 2, y + h / 2, 20)
+    assert E.find_pupil(np.full((200, 200, 3), 0.5, np.float32), 100, 100, 20) is None
+    assert E.find_pupil(_eye((0.04, 0.03, 0.03)), 145, 145, 20) is None, "a dark pupil needs nothing"
+    assert E.find_pupil(np.zeros((3, 3, 3), np.uint8), 1, 1, 20) is None
+
+
+@check("Develop: Fix red eyes: click, resize, take back, remembered, thumbnail and history (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtGui, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    Qt = QtCore.Qt
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import develop_store as DS, develop_tab as DV, edit_history as EH, ir_thumbs as IT
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            if k in ("status_text", "set_status"):
+                return lambda *a: ""
+            raise AttributeError(k)
+    f = TMP / "redeye.png"
+    a = _eye((0.75, 0.12, 0.12))
+    h = a.shape[0]
+    cv2.imwrite(str(f), (a * 65535).astype(np.uint16)[..., ::-1])
+    dv = DV.DevelopTab(Main())
+    dv.resize(1300, 900)
+    said = []
+    dv.status.connect(said.append)
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+
+    def press(ix, iy, button=Qt.LeftButton):
+        c, ver = dv.canvas, dv.src_ver
+        X, Y = c.to_screen(ix, iy)
+        for kind, held in (("Press", button), ("Release", Qt.NoButton)):
+            app.sendEvent(c, QtGui.QMouseEvent(getattr(QtCore.QEvent, f"MouseButton{kind}"), QtCore.QPointF(X, Y),
+                                               c.mapToGlobal(QtCore.QPointF(X, Y)), button, held, Qt.NoModifier))
+        wait(lambda: dv.src_ver > ver, "redone")
+
+    def pupil():
+        return float(C.to_float(dv.src)[h // 2 + 4:h // 2 + 10, h // 2 - 4:h // 2 + 4, 0].mean())
+    try:
+        dv.show()
+        dv.load(f)
+        wait(lambda: not dv.loading and dv.src is not None)
+        dv.show_tool("retouch")
+        app.processEvents()
+        assert dv.spot_btn.isChecked() and not dv.eye_btn.isChecked()
+        dv.eye_btn.click()
+        assert dv.canvas.tool is dv.spot_tool and dv.eye_btn.isChecked() and not dv.spot_btn.isChecked()
+        assert dv.kind_box.currentText() == "Red eye"
+        dv.size_row.set_value(12)
+        assert pupil() > 0.7
+        press(h / 2 + 4, h / 2 + 5)
+        sp, = dv.params["spots"]
+        assert sp["kind"] == "eye" and abs(sp["x"]) < 4 and abs(sp["y"]) < 4 and 16 < sp["r"] < 26 and "sx" not in sp, sp
+        assert pupil() < 0.2 and "Red eye fixed." in said and "1 red eye fixed" in dv.spots_lbl.text()
+        dv.canvas.repaint()
+        was = sp["r"]
+        dv.change_spot_size(1.2)
+        assert dv.params["spots"][0]["r"] > was
+        dv.flush_settings()
+        got = DS.get(f)
+        assert got["params"]["spots"][0]["kind"] == "eye"
+        assert EH.describe(dict(got, params=dict(got["params"], spots=[])), got) == "Red eye fixed"
+        small = IT.draw(f, got, h)
+        assert small[h // 2 + 6, h // 2, 0] < 60, "the thumbnail shows it"
+        # Remove spots goes back to healing; the red eye stays what it is
+        dv.spot_btn.click()
+        assert dv.spot_btn.isChecked() and not dv.eye_btn.isChecked() and dv.kind_box.currentText() == "Heal"
+        assert dv.params["spots"][0]["kind"] == "eye"
+        press(30, 30)
+        assert [s["kind"] for s in dv.params["spots"]] == ["eye", "heal"]
+        assert dv.spots_lbl.text() == "1 spot removed (1 heal), 1 red eye fixed.", dv.spots_lbl.text()
+        dv.eye_btn.click()
+        press(h / 2, h / 2, Qt.RightButton)
+        assert [s["kind"] for s in dv.params["spots"]] == ["heal"] and pupil() > 0.7
+        press(h - 25, h - 25)                                    # plain skin: the circle as it is, and says so
+        assert dv.params["spots"][-1]["kind"] == "eye" and any("No clear edge" in s for s in said)
+        dv.fill_btn.click()
+        assert not dv.eye_btn.isChecked() and dv.canvas.tool is dv.fill_tool
+        dv.eye_btn.click()
+        assert dv.eye_btn.isChecked() and not dv.fill_btn.isChecked()
+        dv.eye_btn.click()
+        assert dv.canvas.tool is None and not dv.eye_btn.isChecked()
+        dv.show_tool("retouch")
+        assert dv.spot_btn.isChecked() and dv.kind_box.currentText() == "Heal"
         wait(lambda: not dv.req_event.is_set())
     finally:
         dv.close()
@@ -5583,7 +6442,7 @@ def _():
         assert all(now[a.id] == list(a.keys) and not SC.changed(a.id) for a in SC.ACTIONS), "defaults clash"
         assert len(SC.BY_ID) == len(SC.ACTIONS)
         # the keys people know from before they could be changed
-        for place, keys in (("library", "0 1 2 3 4 5 R F1 F2 F3 F4 F5 C F11 Ctrl+Shift+C Ctrl+Shift+V Ctrl+R"),
+        for place, keys in (("library", "0 1 2 3 4 5 R F1 F2 F3 F4 F5 C F11 Ctrl+Shift+C Ctrl+Shift+V Ctrl+R Ctrl+Shift+R"),
                             ("review", "K D U"),
                             ("develop", "L E C S M H Y J W Left Right F11 \\ Shift+Left Shift+Right Ctrl+Z Ctrl+Shift+Z "
                                         "Ctrl+Y Ctrl+E Ctrl+Shift+C Ctrl+Shift+V"),
@@ -5931,6 +6790,249 @@ def _():
     finally:
         LN.delete_flat("Zürich")
     assert not old.exists()
+
+
+@check("albums: names, order, RAW and JPEG as one, renamed photos, a full disk and a damaged file")
+def _():
+    from unveil import albums as AL
+    f = TMP / "albums_logic.json"
+    p = lambda *n: [str(TMP / "alb" / x) for x in n]
+    s = AL.AlbumStore(f)
+    a = s.create("  Winter\n trees ", p("b.jpg", "a.NEF", "a.jpg", "b.jpg"))
+    assert s.name(a) == "Winter trees" and s.photos(a) == p("b.jpg", "a.NEF", "a.jpg")
+    assert s.count(a) == 2 and s.count(a, False) == 3
+    assert AL.pairs(s.photos(a)) == [(Path(p("b.jpg")[0]), None), (Path(p("a.NEF")[0]), Path(p("a.jpg")[0]))]
+    # the same name in two folders is two photos
+    assert len(AL.pairs(p("x/a.NEF", "y/a.jpg"))) == 2
+    b = s.create("alps")
+    assert [n for _i, n in s.all()] == ["alps", "Winter trees"]
+    for bad in ("", " \t", "WINTER trees"):
+        try:
+            s.create(bad)
+            assert False, f"{bad!r} was allowed"
+        except ValueError:
+            pass
+    s.rename(a, "winter Trees")                                   # its own name in other capitals
+    assert s.add(b, p("a.jpg", "c.jpg", "a.jpg")) == p("a.jpg", "c.jpg") and s.add(b, p("c.jpg")) == []
+    assert s.names_of(p("a.jpg")) == ["alps", "winter Trees"] and s.names_of(p("zz.jpg")) == []
+    # photos renamed by Unveil stay in every album, in place, also when names are swapped
+    assert s.renamed({p("a.jpg")[0]: p("c.jpg")[0], p("c.jpg")[0]: p("a.jpg")[0], p("q.jpg")[0]: p("r.jpg")[0]}) == 2
+    assert s.photos(b) == p("c.jpg", "a.jpg") and s.photos(a) == p("b.jpg", "a.NEF", "c.jpg")
+    assert s.renamed({p("c.jpg")[0]: p("a.jpg")[0], p("a.jpg")[0]: p("c.jpg")[0]}) == 2 and s.renamed({}) == 0
+    assert AL.AlbumStore(f).all() == s.all() and AL.AlbumStore(f).photos(a) == s.photos(a) == p("b.jpg", "a.NEF", "a.jpg")
+    # a change that can't be saved changes nothing
+    real, before = AL.write_json, (s.all(), s.photos(a), s.photos(b))
+
+    def full(*_a, **_k):
+        raise OSError(28, "No space left on device")
+    AL.write_json = full
+    try:
+        for change in (lambda: s.create("new"), lambda: s.delete(a), lambda: s.add(a, p("n.jpg")),
+                       lambda: s.remove(a, p("b.jpg")), lambda: s.renamed({p("b.jpg")[0]: p("n.jpg")[0]})):
+            try:
+                change()
+                assert False, "a failed save wasn't reported"
+            except OSError:
+                pass
+    finally:
+        AL.write_json = real
+    assert (s.all(), s.photos(a), s.photos(b)) == before and s.has(a, p("b.jpg")[0]) and not s.has(a, p("n.jpg")[0])
+    s.remove(a, p("a.NEF", "a.jpg"))
+    s.delete(b)
+    assert s.photos(a) == p("b.jpg") and [i for i, _n in AL.AlbumStore(f).all()] == [a]
+    # whatever a damaged file holds
+    f.write_text(json.dumps({"albums": [3, {"id": "x"}, {"id": "x", "name": "again"}, {"id": 5, "name": "n"},
+                                        {"id": "y", "name": "Album", "photos": [1, "", "p.jpg"]}]}))
+    s = AL.AlbumStore(f)
+    assert s.all() == [("x", "Album"), ("y", "Album (2)")] and s.photos("y") == ["p.jpg"]
+    f.write_text("{broken")
+    assert AL.AlbumStore(f).all() == [] and f.with_name(f.name + ".bad").exists()
+
+
+@check("Library: albums from several folders: menu, keys, drag, missing photos, restart (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtGui, QtWidgets
+        from PySide6.QtTest import QTest
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import album_list, albums as AL, library as LB, library_tab as LT
+    from unveil.app import MainWindow
+    Qt = QtCore.Qt
+    d = TMP / "albtab"
+    for sub in ("one", "two"):
+        (d / sub).mkdir(parents=True)
+        for i in range(3):
+            cv2.imwrite(str(d / sub / f"P{i}.jpg"), scene(300, 200, i + 7 * len(sub)))
+    shutil.copy(d / "one" / "P0.jpg", d / "one" / "P0.NEF")          # a RAW and its JPEG
+    before = {p: p.read_bytes() for p in d.rglob("*") if p.is_file()}
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    AL._STORE = None
+    ask, question = QtWidgets.QInputDialog.getText, QtWidgets.QMessageBox.question
+    drag, answers, asked = LT.drag_photos, [], []
+    QtWidgets.QInputDialog.getText = staticmethod(lambda *a, **k: (asked.append(a[2]), answers.pop(0))[1])
+    QtWidgets.QMessageBox.question = staticmethod(lambda *a, **k: (asked.append(a[2]), QtWidgets.QMessageBox.Yes)[1])
+    pairs_were = core.load_state().get("library_pairs", True)
+    w = MainWindow()
+    try:
+        lib, store = w.library, AL.store()
+        w.resize(1400, 900)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        w.activateWindow()
+        lib.pair_chk.setChecked(True)
+        lib.show_box.setCurrentIndex(0)
+        names = lambda: [f"{e['path'].parent.name}/{e['path'].name}" for e in getattr(lib, "entries", [])]
+        rows = lambda: ["{}  ({})".format(*map(lib.albums.tree.topLevelItem(i).text, (0, 1))) for i in range(lib.albums.tree.topLevelItemCount())]
+        said = []
+        lib.status.connect(said.append)
+
+        def select(*which):
+            lib.grid.clearSelection()
+            for i in range(lib.grid.count()):
+                it = lib.grid.item(i)
+                it.setSelected(lib._entry(it)["path"].stem in which)
+        lib.open_folder(d / "one")
+        wait(lambda: names() == ["one/P0.NEF", "one/P1.jpg", "one/P2.jpg"], "read")
+        assert not rows() and lib.albums.note.isVisible() and not lib.unalbum_btn.isEnabled()
+        lib.album_menu()
+        assert "Select the photos" in said[-1]
+        # a new album with the selected photos; a taken or empty name is asked for again
+        select("P0", "P1")
+        answers[:] = [("", True), ("Best", True)]
+        lib.album_menu()
+        lib._menu.actions()[-1].trigger()
+        lib._menu.close()
+        best = store.find("best")
+        assert "Type a name" in asked[-1] and rows() == ["Best  (2)"] and len(store.photos(best)) == 3, (asked, rows())
+        assert "Albums: Best" in lib.info.text()
+        answers[:] = [("BEST", True), ("", False)]
+        QTest.mouseClick(lib.albums.new_btn, Qt.LeftButton)
+        assert "already an album" in asked[-1] and rows() == ["Best  (2)"] and not answers
+        # another folder: by the right-click menu, and by dragging
+        lib.open_folder(d / "two")
+        wait(lambda: names() == ["two/P0.jpg", "two/P1.jpg", "two/P2.jpg"], "second folder")
+        select("P2")
+        lib._grid_menu(lib.grid.visualItemRect(lib.grid.item(2)).center())
+        sub = next(a.menu() for a in lib._menu.actions() if a.text() == "Add to album")
+        sub.actions()[0].trigger()
+        lib._menu.close()
+        assert rows() == ["Best  (3)"] and "Added 1 photo" in said[-1]
+        dragged = []
+        LT.drag_photos = lambda _src, files, n: dragged.append((files, n))
+        vp, at = lib.grid.viewport(), lib.grid.visualItemRect(lib.grid.item(2)).center()
+        QTest.mousePress(vp, Qt.LeftButton, Qt.NoModifier, at)
+        for k in (10, 30, 50):
+            ev = QtGui.QMouseEvent(QtCore.QEvent.MouseMove, QtCore.QPointF(at.x() - k, at.y()),
+                                   QtCore.QPointF(vp.mapToGlobal(at)), Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
+            QtWidgets.QApplication.sendEvent(vp, ev)
+        QTest.mouseRelease(vp, Qt.LeftButton, Qt.NoModifier, at)
+        assert dragged and dragged[0] == ([d / "two" / "P2.jpg"], 1), dragged
+        t = lib.albums.tree
+
+        def drop(files, on):
+            data = QtCore.QMimeData()
+            data.setData(album_list.PHOTOS, json.dumps([str(f) for f in files]).encode())
+            t.dropEvent(QtGui.QDropEvent(QtCore.QPointF(on), Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier))
+        drop([d / "two" / "P0.jpg", d / "two" / "P2.jpg"], t.visualItemRect(t.topLevelItem(0)).center())
+        assert rows() == ["Best  (4)"] and "Added 1 photo" in said[-1], (rows(), said[-1])
+        drop([d / "two" / "P1.jpg"], QtCore.QPoint(5, t.viewport().height() - 2))          # beside the albums
+        assert rows() == ["Best  (4)"]
+        # open it: photos of both folders, in the order they were added
+        QTest.mouseClick(t.viewport(), Qt.LeftButton, Qt.NoModifier, t.visualItemRect(t.topLevelItem(0)).center())
+        inside = ["one/P0.NEF", "one/P1.jpg", "two/P2.jpg", "two/P0.jpg"]
+        wait(lambda: names() == inside, "album opened")
+        assert lib.folder is None and lib.tree.current_path() is None and lib.entries[0]["twin"].name == "P0.jpg"
+        assert lib.unalbum_btn.isEnabled() and not lib.sub_chk.isEnabled()
+        lib.search.setText("p0")
+        lib.refresh()
+        assert lib.grid.count() == 2
+        lib.search.clear()
+        lib.refresh()
+        # ratings reach the photos, and a RAW and its JPEG count as two when shown apart
+        select("P1")
+        lib.rate(3)
+        assert LB.read_sidecar(d / "one" / "P1.jpg")[0] == 3
+        lib.pair_chk.setChecked(False)
+        wait(lambda: len(names()) == 5, "shown apart")
+        assert rows() == ["Best  (5)"]
+        lib.pair_chk.setChecked(True)
+        wait(lambda: names() == inside, "together again")
+        # Develop's "more photos" stays in an album that holds the open photo
+        assert lib.shows_in_album(d / "two" / "P2.jpg") and not lib.shows_in_album(d / "two" / "P1.jpg")
+        # Delete takes the photo out of the album, not off the disk
+        select("P2")
+        w.activateWindow()                                       # (the menus took the keyboard)
+        lib.grid.setFocus()
+        app.processEvents()
+        QTest.keyClick(lib.grid, Qt.Key_Delete)
+        wait(lambda: names() == ["one/P0.NEF", "one/P1.jpg", "two/P0.jpg"], "removed")
+        assert rows() == ["Best  (3)"] and (d / "two" / "P2.jpg").is_file()
+        # renamed by Unveil: still there. Gone from the disk: said, kept, and removed when asked to
+        (d / "one" / "P1.jpg").rename(d / "one" / "Fir.jpg")
+        (d / "two" / "P0.jpg").rename(d / "two" / "away.jpg")
+        store.renamed({d / "one" / "P1.jpg": d / "one" / "Fir.jpg"})
+        lib._refresh_now()
+        wait(lambda: names() == ["one/P0.NEF", "one/Fir.jpg"], "renamed")
+        assert "1 can't be found" in lib.count_lbl.text() and rows() == ["Best  (3)"], lib.count_lbl.text()
+        lib.albums._menu(t.visualItemRect(t.topLevelItem(0)).center())
+        next(a for a in lib.albums.menu.actions() if "can't be found" in a.text()).trigger()
+        lib.albums.menu.close()
+        wait(lambda: rows() == ["Best  (2)"] and "can't be found" not in lib.count_lbl.text()
+             and "Reading" not in lib.count_lbl.text(), "forgotten")
+        answers[:] = [("Trees", True)]
+        lib.rename_album(best)
+        assert rows() == ["Trees  (2)"]
+        # a full disk is reported and nothing pretends to be saved
+        real = AL.write_json
+
+        def full(*_a, **_k):
+            raise OSError(28, "No space left on device")
+        AL.write_json = full
+        try:
+            lib.add_to_album(best, [d / "two" / "P1.jpg"])
+        finally:
+            AL.write_json = real
+        assert "Couldn't save the albums: the disk is full" in said[-1] and rows() == ["Trees  (2)"], said[-1]
+        # it opens again after a restart
+        AL._STORE = None
+        w2 = MainWindow()
+        try:
+            wait(lambda: [e["path"].name for e in getattr(w2.library, "entries", [])] == ["P0.NEF", "Fir.jpg"], "restart")
+            assert w2.library.album == best
+        finally:
+            w2.server.close()
+            w2.close()
+            w2.deleteLater()
+        AL._STORE = store
+        # deleting an album leaves the photos alone
+        w.activateWindow()
+        t.setFocus()
+        app.processEvents()
+        t.setCurrentItem(t.topLevelItem(0))
+        QTest.keyClick(t, Qt.Key_Delete)
+        assert not rows() and lib.album is None and not lib.entries and lib.albums.note.isVisible()
+        lib.open_folder(d / "one")
+        wait(lambda: len(names()) == 3, "back to a folder")
+        assert lib.sub_chk.isEnabled() and not lib.unalbum_btn.isEnabled()
+        now = sorted(p.read_bytes() for p in d.rglob("*") if p.is_file() and p.suffix != ".xmp")
+        assert now == sorted(before.values()), "a photo was changed"
+    finally:
+        QtWidgets.QInputDialog.getText, QtWidgets.QMessageBox.question = ask, question
+        LT.drag_photos = drag
+        core.save_state({"library_pairs": pairs_were, "library_album": ""})
+        AL._STORE = None
+        w.server.close()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
 
 
 @check("Library: new exports show at once; a locked folder, a removed folder and a late search are handled (needs Qt)")
@@ -6376,6 +7478,2704 @@ def _():
         w.server.close()
         w.deleteLater()
         app.processEvents()
+
+
+def gps_jpeg(path, place, status=None, order="<"):
+    """A small JPEG with a place saved the way a phone does (None: without)."""
+    from PIL import Image
+    ex = Image.Exif()
+    ex[0x010F] = "Test"
+    if place:
+        dms = lambda v: (int(abs(v)), int(abs(v) * 60 % 60), round(abs(v) * 3600 % 60, 3))
+        ex[0x8825] = {1: "N" if place[0] >= 0 else "S", 2: dms(place[0]), 3: "E" if place[1] >= 0 else "W",
+                      4: dms(place[1]), **({9: status} if status else {})}
+    Image.new("RGB", (90, 60), (90, 60, 160)).save(path, exif=ex)
+
+
+@check("map: the place in a photo and in its .xmp file; one given by hand counts first and can be taken away")
+def _():
+    import struct
+    import xml.etree.ElementTree as ET
+    import ir_meta
+    from unveil import library as LB
+    from unveil import places as PL
+    d = TMP / "places"
+    d.mkdir()
+    near = lambda a, b: a is not None and abs(a[0] - b[0]) < 1e-5 and abs(a[1] - b[1]) < 1e-5
+    for i, p in enumerate(((51.5007, -0.1246), (-33.8568, 151.2153), (0.5, -78.25))):
+        gps_jpeg(d / f"{i}.jpg", p)
+        assert near(ir_meta.place(d / f"{i}.jpg"), p), (p, ir_meta.place(d / f"{i}.jpg"))
+    gps_jpeg(d / "nofix.jpg", (51.5, -0.1), "V")
+    gps_jpeg(d / "zero.jpg", (0, 0))
+    gps_jpeg(d / "none.jpg", None)
+    (d / "empty.jpg").write_bytes(b"")
+    (d / "noise.nef").write_bytes(b"II*\0" + bytes(range(256)) * 4)
+    for n in ("nofix.jpg", "zero.jpg", "none.jpg", "empty.jpg", "noise.nef", "gone.jpg"):
+        assert ir_meta.place(d / n) is None, n
+    # RAW files: a TIFF kind with either byte order, and Canon's CR3
+    for e, name in (("<", "a.NEF"), (">", "b.NEF")):
+        def ifd(tags, at):
+            body, extra, end = b"", b"", at + 2 + 12 * len(tags) + 4
+            for tag, typ, cnt, data in tags:
+                if len(data) > 4:
+                    data, extra = struct.pack(e + "I", end + len(extra)), extra + data
+                body += struct.pack(e + "HHI", tag, typ, cnt) + data.ljust(4, b"\0")
+            return struct.pack(e + "H", len(tags)) + body + b"\0" * 4 + extra
+        rat = lambda *v: struct.pack(e + "%dI" % (2 * len(v)), *(x for a in v for x in (int(a * 1000), 1000)))
+        gps = [(1, 2, 2, b"S\0"), (2, 5, 3, rat(10, 30, 0)), (3, 2, 2, b"W\0"), (4, 5, 3, rat(20, 15, 36))]
+        head = (b"II*\0" if e == "<" else b"MM\0*") + struct.pack(e + "I", 8)
+        (d / name).write_bytes(head + ifd([(0x8825, 4, 1, struct.pack(e + "I", 26))], 8) + ifd(gps, 26))
+        assert near(ir_meta.place(d / name), (-10.5, -20.26)), ir_meta.place(d / name)
+    box = lambda t, b: struct.pack(">I4s", len(b) + 8, t) + b
+    (d / "c.CR3").write_bytes(box(b"ftyp", b"crx \0\0\0\1") + box(b"moov", box(b"uuid", ir_meta.CANON_UUID + box(
+        b"CMT4", head + ifd(gps, 8)))))
+    assert near(ir_meta.place(d / "c.CR3"), (-10.5, -20.26))
+    # by hand: beside the rating, readable as XML, the photo untouched
+    f = d / "0.jpg"
+    was = f.read_bytes()
+    LB.write_sidecar(f, rating=4, labels=["red"])
+    assert PL.of_photo([f])[2] is False and PL.put(f, (-12.999999999, 179.5)) is None
+    ET.fromstring(LB.sidecar(f).read_bytes())
+    assert near(PL.of_photo([f]), (-13, 179.5)) and PL.of_photo([f])[2] and ",60." not in LB.sidecar_text(f)
+    assert near(PL.put(f, (1.25, 2)), (-13, 179.5)) and LB.sidecar_text(f).count("GPSLatitude") == 1
+    PL.put(f, None)
+    assert near(PL.of_photo([f]), (51.5007, -0.1246)) and "GPSL" not in LB.sidecar_text(f)
+    assert LB.read_sidecar(f) == (4, ["red"]) and f.read_bytes() == was
+    PL.put(d / "1.jpg", None)
+    assert not LB.sidecar(d / "1.jpg").exists(), "a file made for nothing"
+    # as other programs write it
+    ns = '<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/"'
+    assert near(PL.read(ns + " exif:GPSLatitude='48,51,30N' exif:GPSLongitude='2,21.0E'/>"), (48.858333, 2.35))
+    t = ns + "><exif:GPSLatitude>48,30.0S</exif:GPSLatitude><exif:GPSLongitude>2,0.0W</exif:GPSLongitude></rdf:Description>"
+    assert near(PL.read(t), (-48.5, -2)) and near(PL.read(PL.change(t, (3, 4))), (3, 4)) and PL.read("exif") is None
+    assert PL.read(ns + ' exif:GPSLatitude="95,0N" exif:GPSLongitude="2,0E"/>') is None
+    # one that can't be saved is named, the others still are; a RAW and its JPEG are one photo
+    LB.sidecar(d / "none.jpg").write_bytes(b"not xmp")
+    now, before, failed = PL.put_many([[d / "none.jpg"], [d / "a.NEF", d / "2.jpg"]], lambda _f: (5.0, 6.0))
+    assert [Path(p).name for p, _e in failed] == ["none.jpg"] and now[str(d / "a.NEF")] == (5, 6, True)
+    assert before == {str(d / "a.NEF"): None, str(d / "2.jpg"): None}
+    assert LB.sidecar(d / "none.jpg").read_bytes() == b"not xmp"
+
+
+@check("map: places and map points agree, pins join and part, fitting across the date line, finding a town")
+def _():
+    from unveil import places as PL
+    for lat, lon in ((0, 0), (51.5, -0.12), (-33.9, 151.2), (84.9, 179.9)):
+        x, y = PL.to_world(lat, lon)
+        a, b = PL.to_place(float(x), float(y))
+        assert abs(a - lat) < 1e-6 and abs(b - lon) < 1e-6
+    pt = lambda lat, lon: tuple(float(v) for v in PL.to_world(lat, lon))
+    x, y, z = PL.fit([pt(-17, 178), pt(-17, -178)], 800, 600, 14)            # Fiji, on both sides of the edge
+    assert min(x, 1 - x) < 1e-6 and z == 8, (x, z)
+    assert PL.fit([pt(50, 5)], 800, 600, 14)[2] == 14
+    pts = [pt(51.5, -0.12), pt(51.501, -0.12), pt(48.85, 2.35), pt(0, 179.99), pt(0, -179.99)]
+    assert PL.groups(pts, 3, 60) == [[0, 1, 2], [3, 4]] and PL.groups(pts, 8, 60) == [[0, 1], [2], [3, 4]]
+    assert len(PL.groups(pts, 17, 60)) == 5 and PL.groups([], 5, 60) == []
+    assert PL.find("51.5, -0.12") == PL.find("51.5 N 0.12 W") == (51.5, -0.12) and PL.find("95, 0") is None
+    for t, lat in (("paris", 48.9), ("Paris, France", 48.9), ("Reykjav\u00edk", 64.1), ("reykj", 64.1)):
+        assert abs(PL.find(t)[0] - lat) < 0.2, t
+    assert PL.find("no such town") is None and PL.find(" ") is None
+    many = [pt(*p) for p in np.random.default_rng(1).uniform((-60, -180), (70, 180), (20000, 2))]
+    t0 = time.time()
+    n = len(PL.groups(many, 10, 60))
+    assert time.time() - t0 < 5
+    return f"20000 photos into {n} pins in {time.time() - t0:.2f} s"
+
+
+@check("map in the Library: pins, placing and undo, no internet until agreed to, a refusing server (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtTest, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    import http.server
+    import threading
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import library as LB
+    from unveil import map_view as MV
+    from unveil import places as PL
+    from unveil.app import MainWindow
+    d = TMP / "map_lib"
+    for sub in ("one", "two"):
+        (d / sub).mkdir(parents=True)
+    for n, p in (("a", (51.5, -0.12)), ("b", (51.5, -0.12)), ("c", (43.7, 7.26)), ("d", None)):
+        gps_jpeg(d / "one" / f"{n}.jpg", p)
+    gps_jpeg(d / "two" / "e.jpg", None)
+    seen, answer = [], {"status": 200}
+    png = cv2.imencode(".png", np.full((256, 256, 3), 200, np.uint8))[1].tobytes()
+
+    class Server(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, dict(self.headers)))
+            self.send_response(answer["status"])
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Cache-Control", "max-age=3600")
+            self.end_headers()
+            self.wfile.write(png if answer["status"] == 200 else b"")
+
+        def log_message(self, *_a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def wait(ok, secs=20):
+        t = time.time()
+        while not ok() and time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "took too long"
+
+    def pause(secs=0.4):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+    url, ask = PL.TILE_URL, QtWidgets.QMessageBox.question
+    core.save_state({"map_online": False, "map_online_agreed": False, "map_view": "damaged"})
+    PL.TILE_URL = f"http://127.0.0.1:{srv.server_port}/{{z}}/{{x}}/{{y}}.png"
+    w = MainWindow()
+    w.resize(1500, 1000)
+    w.show()
+    lib = w.library
+    w.tabs.setCurrentWidget(lib)
+    page, m = lib.map_page, lib.map_page.map
+    left = lambda pos, mod=QtCore.Qt.NoModifier: QtTest.QTest.mouseClick(m, QtCore.Qt.LeftButton, mod, pos.toPoint())
+    names = lambda: sorted(Path(e["path"]).stem for e in lib._selected())
+    pin = lambda n: next(r.center() for g, r in m.visible() if any(m.names[i].startswith(n) for i in g))
+    said = []
+    lib.status.connect(said.append)
+    try:
+        lib.open_folder(d / "one")
+        wait(lambda: len(getattr(lib, "entries", [])) == 4)
+        assert not any("place" in e for e in lib.entries), "read before the map was opened"
+        lib.show_map(True)
+        wait(lambda: page.count_lbl.text() == "3 of 4 photos have a place")
+        assert lib.mapped() and len(m.pins()) == 2 and len(m.visible()) == 2
+        left(pin("a"))
+        assert names() == ["a", "b"] and m.chosen and not page.remove_btn.isEnabled()
+        left(pin("c"), QtCore.Qt.ControlModifier)
+        assert names() == ["a", "b", "c"]
+        left(pin("a"), QtCore.Qt.ControlModifier)
+        assert names() == ["c"]
+        lib.search.setText("a")                                            # the map follows the search
+        lib.refresh()
+        assert len(m.points) == 1
+        lib.search.clear()
+        lib.refresh()
+        # placing: Esc gives up, a click saves, Undo takes back
+        page.none_btn.click()
+        assert names() == ["d"]
+        page.place_btn.click()
+        assert m.placing and "Click where" in m.message
+        QtTest.QTest.keyClick(m, QtCore.Qt.Key_Escape)
+        assert not m.placing and not page.place_btn.isChecked()
+        page.place_btn.click()
+        at = QtCore.QPointF(m.width() * 0.6, m.height() * 0.7)
+        lat, lon = PL.to_place(*m.from_screen(QtCore.QPointF(at.toPoint())))
+        left(at)
+        wait(lambda: not lib.placing)
+        got = PL.read(LB.sidecar_text(d / "one" / "d.jpg"))
+        assert abs(got[0] - lat) < 1e-4 and abs(got[1] - lon) < 1e-4 and len(m.points) == 4, (got, lat, lon)
+        assert page.remove_btn.isEnabled() and page.undo_btn.isVisible() and said[-1] == "Put 1 photo on the map."
+        page.undo_btn.click()
+        wait(lambda: not lib.placing)
+        assert PL.read(LB.sidecar_text(d / "one" / "d.jpg")) is None and len(m.points) == 3
+        # moving about: the world has an end above and below, not at the sides
+        m.go(-0.1, -3, 99)
+        assert 0 <= m.x < 1 and 0 < m.y < 1 and m.zoom == PL.SIMPLE_ZOOM
+        page.find.setText("Paris, France")
+        page.find_town()
+        assert abs(PL.to_place(m.x, m.y)[0] - 48.87) < 0.1
+        m.grab()
+        # the internet: nothing without a yes
+        pause()
+        QtWidgets.QMessageBox.question = staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Cancel)
+        page.net_chk.click()
+        pause()
+        assert not seen and not page.net_chk.isChecked() and not m.detailed
+        QtWidgets.QMessageBox.question = staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Ok)
+        page.net_chk.click()
+        wait(lambda: len(seen) >= len(m._in_view()) and not m.tiles.asked)
+        n = len(seen)
+        assert len({p for p, _h in seen}) == n and n <= len(m._in_view()), "asked for more than is in view"
+        assert all(h["User-Agent"].startswith("Unveil/") and "Referer" not in h for _p, h in seen), seen[0]
+        m.tiles.got.clear()                                                # kept on disk: not asked for again
+        m.changed()
+        wait(lambda: len(m.tiles.got) >= len(m._in_view()))
+        assert len(seen) == n
+        assert MV.CREDIT[True][0] == "\u00a9 OpenStreetMap contributors" and m._credit_at.width() > 50
+        # the server refuses: said on the map, and left in peace
+        answer["status"] = 403
+        m.step(1)
+        wait(lambda: m.tiles.refused)
+        pause()
+        n = len(seen)
+        m.step(1)
+        pause()
+        assert len(seen) == n and "403" in m.trouble
+        m.grab()
+        page.net_chk.click()
+        assert not m.detailed and m.zoom <= PL.SIMPLE_ZOOM
+        # another folder; back to the thumbnails with the same photos selected
+        lib.open_folder(d / "two")
+        wait(lambda: page.count_lbl.text() == "0 of 1 photo has a place")
+        assert "None of these photos" in m.message
+        page.none_btn.click()
+        QtTest.QTest.keyClick(m, QtCore.Qt.Key_M)
+        assert not lib.mapped() and names() == ["e"] and not lib.map_btn.isChecked()
+    finally:
+        PL.TILE_URL, QtWidgets.QMessageBox.question = url, ask
+        srv.shutdown()
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@check("printing: places on the page, fit, turn, size, caption, and damaged choices")
+def _():
+    from unveil import printing as P
+    a4, near = (210, 297), lambda a, b, t=0.6: abs(a - b) < t
+    o = P.clean({})
+    assert o == P.DEFAULTS
+    # one landscape photo: the page lies down, the photo keeps its shape inside the margins
+    lying, (p,) = P.page(o, a4, [1.5])
+    assert lying and near(p.w / p.h, 1.5, 0.01) and p.x >= 9.99 and p.y >= 9.99 and not p.turned
+    assert near(p.x + p.w / 2, 148.5) and near(p.y + p.h / 2, 105) and p.crop == (0, 0, 1, 1)
+    assert not P.page(o, a4, [2 / 3])[0] and P.page(dict(o, page="landscape"), a4, [2 / 3])[0]
+    # every layout stays inside the margins and no two photos overlap
+    for n in P.GRIDS:
+        for lie in (False, True):
+            c = P.cells(dict(o, per_page=str(n)), a4, lie)
+            w, h = sorted(a4, reverse=lie)
+            assert len(c) == n and min(x for x, *_r in c) >= 9.99 and min(y for _x, y, *_r in c) >= 9.99
+            assert max(x + cw for x, _y, cw, _h in c) <= w - 9.99 and max(y + ch for _x, y, _w, ch in c) <= h - 9.99
+            for i, a in enumerate(c):
+                for b in c[:i]:
+                    assert a[0] >= b[0] + b[2] + 4.99 or a[1] >= b[1] + b[3] + 4.99 or b[0] >= a[0] + a[2] + 4.99
+    # fill: the space is full and the edges are cut evenly
+    q = P.place(dict(o, fill="fill"), 1.5, (0, 0, 100, 100))
+    assert (q.w, q.h) == (100, 100) and near(q.crop[2] - q.crop[0], 2 / 3, 0.001) and near(q.crop[0], 1 / 6, 0.001)
+    # turned: only when it helps, and the cut is that of the photo before the turn
+    t = P.place(dict(o, turn=True), 1.5, (0, 0, 100, 150))
+    assert t.turned and near(t.w, 100) and near(t.h, 150) and not P.place(dict(o, turn=True), 1.0, (0, 0, 100, 150)).turned
+    t = P.place(dict(o, turn=True, fill="fill"), 2.0, (0, 0, 100, 150))
+    assert t.turned and near(t.crop[2] - t.crop[0], 0.75, 0.001) and t.crop[1::2] == (0, 1)
+    # a size in centimetres, either way up, and one that doesn't fit
+    s = P.place(dict(o, size="10x15", fill="fill"), 1.4, (0, 0, 190, 277))
+    assert near(s.w, 150, 0.01) and near(s.h, 100, 0.01) and not s.reduced
+    assert P.place(dict(o, size="20x30"), 1.5, (0, 0, 190, 277)).reduced
+    assert P.place(dict(o, caption="name"), 1.0, (0, 0, 100, 100)).h == 95
+    assert P.pages(dict(o, per_page="4", repeat=3.0), 2) == [[0, 0, 0, 1], [1, 1]] and P.pages(o, 0) == []
+    assert near(P.pixels_per_inch(P.place(o, 1.5, (0, 0, 254, 254)), (3000, 2000)), 300)
+    # the picture has the size on paper, and shows the right part the right way round
+    img = np.zeros((200, 300, 3), np.float32)
+    img[:, 200:] = (1, 0, 0)                            # red on the right
+    plain = dict(o, sharpen="off")
+    out = P.picture(img, P.place(plain, 1.5, (0, 0, 50.8, 50.8)), plain)
+    assert out.shape == (400, 600, 3) and out[200, 590, 0] == 255 and out[200, 10, 0] == 0
+    out = P.picture(img, P.place(dict(plain, turn=True), 1.5, (0, 0, 50.8, 76.2)), plain)
+    assert out.shape == (900, 600, 3) and out[890, 300, 0] == 255 and out[10, 300, 0] == 0, "clockwise turn"
+    out = P.picture(img, P.place(dict(plain, fill="fill"), 1.5, (0, 0, 25.4, 25.4)), plain)
+    assert out.shape == (300, 300, 3) and near(int((out[150, :, 0] > 127).sum()), 75, 3)
+    # a paper profile changes the numbers, not the look; a wrong file is refused in words
+    import ir_export as X
+    icc = TMP / "paper.icc"
+    icc.write_bytes(X.icc_profile("adobe"))
+    prof = dict(plain, colours="profile", profile=str(icc), intent="relative")
+    assert P.problem(prof, a4) == ""
+    got = P.picture(img, P.place(plain, 1.5, (0, 0, 50.8, 50.8)), prof)[200, 590]
+    want = X.convert(np.array([[[1, 0, 0]]], np.float32), "adobe")[0, 0] * 255
+    assert np.abs(got - want).max() <= 2, (got, want)
+    (TMP / "bad.icc").write_bytes(b"nothing")
+    assert "can't be read" in P.problem(dict(prof, profile=str(TMP / "bad.icc")), a4)
+    assert "Choose" in P.problem(dict(prof, profile=""), a4)
+    assert "no room" in P.problem(dict(o, per_page="30", margin=50.0), (105, 148)) and not P.problem(o, a4)
+    # damaged choices
+    bad = {"per_page": "7", "margin": "x", "gap": float("nan"), "repeat": 900, "page": None, "turn": 1, "gone": 3}
+    assert P.clean(bad) == dict(o, repeat=30, turn=True) and P.clean("x") == o
+
+
+@check("printing: photos chosen, and an edit prints as Export saves it")
+def _():
+    from unveil import batch as BT, develop_store as DS, printing as P
+    d = TMP / "printpick"
+    d.mkdir(exist_ok=True)
+    f = d / "a.png"
+    cv2.imwrite(str(f), scene(300, 200, 3))
+    its, videos = P.items([{"path": f, "twin": None, "outputs": []}, {"path": d / "b.mp4", "twin": None}])
+    assert [i.path for i in its] == [str(f)] and videos == 1
+    keep = core.load_state().get("infrared_thumbs", True)
+    try:
+        rgb = cv2.cvtColor(cv2.imread(str(f)), cv2.COLOR_BGR2RGB)
+        assert np.abs(P.full(its[0]) * 255 - rgb).max() < 1, "an unedited photo is printed as it is"
+        s = {"params": {"contrast": 40, "crop": [0, 0, 0.5, 1]}, "steps": []}
+        DS.put(f, s)
+        for shown in (True, False):                     # also while the Library shows the camera's pictures
+            core.save_state({"infrared_thumbs": shown})
+            got = P.full(its[0])
+            size = P.preview(its[0], 100)[1]
+            assert got.shape == (200, 150, 3) and abs(size[0] - 150) <= 2 and abs(size[1] - 200) <= 2, size
+        out = BT.develop_one(f, DS.get(f), d / "out.tif")
+        saved = cv2.cvtColor(cv2.imread(str(out), cv2.IMREAD_UNCHANGED), cv2.COLOR_BGR2RGB) / 65535
+        assert np.abs(got - saved).max() < 1e-3
+        assert P.full(its[0]._replace(settings={"params": {}})).shape == (200, 300, 3), "the edit given wins"
+    finally:
+        core.save_state({"infrared_thumbs": keep})
+        DS.forget(f)
+
+
+@check("printing: the window, a PDF, landscape pages on a printer, stopping and failures (needs Qt)")
+def _():
+    try:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtGui, QtWidgets
+        from PySide6.QtPdf import QPdfDocument
+        from PySide6.QtPrintSupport import QPrinter
+    except ImportError:
+        raise _Skip("PySide6 is not installed in this Python")
+    from unveil import print_window as W, printing as P
+    from unveil.app import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def wait(cond, secs=30):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            if cond():
+                return True
+            time.sleep(0.01)
+        return False
+
+    def page_colours(pdf, n):
+        """Page n at 1 pixel per mm."""
+        doc = QPdfDocument()
+        doc.load(str(pdf))
+        size = doc.pagePointSize(n)
+        w, h = round(size.width() / 72 * 25.4), round(size.height() / 72 * 25.4)
+        im = QtGui.QImage(w, h, QtGui.QImage.Format_RGB888)
+        im.fill(QtGui.QColor("white"))
+        p = QtGui.QPainter(im)
+        p.drawImage(0, 0, doc.render(n, im.size()))
+        p.end()
+        count = doc.pageCount()
+        doc.close()
+        return count, (w, h), lambda x, y: im.pixelColor(x, y).getRgb()[:3]
+    d = TMP / "printui"
+    d.mkdir(exist_ok=True)
+    wide, tall = np.zeros((400, 600, 3), np.uint8), np.zeros((600, 400, 3), np.uint8)
+    wide[:, :300], wide[:, 300:] = (0, 0, 255), (255, 0, 0)        # red left, blue right (BGR)
+    tall[:] = (0, 255, 0)
+    cv2.imwrite(str(d / "wide.png"), wide)
+    cv2.imwrite(str(d / "tall.png"), tall)
+    (d / "broken.png").write_bytes(b"no picture")
+    kept = core.load_state().get("print")
+    core.save_state({"print": {}})
+    ask, find = QtWidgets.QFileDialog.getSaveFileName, W.find_printers
+    W.find_printers = lambda: ({"Test printer": [QtGui.QPageSize(QtGui.QPageSize.A6), QtGui.QPageSize(QtGui.QPageSize.A4)]},
+                               "Test printer")
+    w = MainWindow()
+    dlg = None
+    try:
+        w.show()
+        items = [P.Item(str(d / n)) for n in ("wide.png", "tall.png")]
+        dlg = W.PrintDialog(w, w.printing, items)
+        dlg.show()
+        assert wait(lambda: dlg.printer.isEnabled() and len(dlg.pics) == 2), "no preview"
+        assert dlg.printer.currentText() == "Test printer" and dlg.paper.currentText() == "A6"
+        assert dlg.page_lbl.text() == "Page 1 of 2" and dlg.preview.lying and not dlg.prev_btn.isEnabled()
+        dlg.next_btn.click()
+        assert dlg.page_lbl.text() == "Page 2 of 2" and not dlg.preview.lying and not dlg.next_btn.isEnabled()
+        dlg.colours.setCurrentIndex(1)
+        assert not dlg.print_btn.isEnabled() and "profile" in dlg.note.text() and not dlg.profile.isHidden()
+        # a PDF needs no profile; its pages lie the way they are read
+        dlg.printer.setCurrentText(W.PDF)
+        assert dlg.print_btn.isEnabled() and dlg.print_btn.text() == "Save PDF..." and dlg.paper.currentText() == "A6"
+        dlg.paper.setCurrentIndex(dlg.paper.findText("A4"))
+        assert "look soft" in dlg.note.text(), dlg.note.text()
+        pdf = d / "out.pdf"
+        QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (str(d / "out"), ""))
+        dlg._go()
+        assert w.printing.left and w.printing.busy_tasks() and not w.printing.stop_btn.isHidden()
+        assert wait(lambda: not w.printing.left) and w.printing.stop_btn.isHidden()
+        assert core.load_state()["print"]["paper"] == "A4" and not (d / "out.pdf.part").exists(), w.status_text()
+        n, size, at = page_colours(pdf, 0)
+        assert n == 2 and size == (297, 210), (n, size)
+        assert at(20, 105)[0] > 240 and at(277, 105)[2] > 240 and at(4, 4) == (255, 255, 255), "margins or sides"
+        n, size, at = page_colours(pdf, 1)
+        assert size == (210, 297) and at(105, 148)[1] > 240 and at(105, 148)[0] < 15
+        # a printer gets upright paper: the landscape page is turned on it (a file stands in for the printer)
+        o = dict(P.clean({"page": "landscape", "sharpen": "off", "caption": "name"}))
+
+        def to_file(name, its, **k):
+            pr = QPrinter(QPrinter.HighResolution)
+            pr.setOutputFormat(QPrinter.PdfFormat)
+            pr.setOutputFileName(str(d / name))
+            W.PrintDialog._set_up(pr, QtGui.QPageSize(QtGui.QPageSize.A4))
+            w.printing.start(pr, its, o, (210, 297), **k)
+            assert wait(lambda: not w.printing.left)
+            return w.status_text()
+        assert "Sent 1 page" in to_file("turned.pdf", items, only=(1, 1))
+        n, size, at = page_colours(d / "turned.pdf", 0)
+        assert n == 1 and size == (210, 297) and at(100, 277)[0] > 240 and at(100, 20)[2] > 240, "turned the wrong way"
+        # a photo that can't be read is left out and named; the others are printed
+        text = to_file("some.pdf", [P.Item(str(d / "broken.png")), items[1]])
+        assert "Sent 1 page" in text and "broken.png" in text, text
+        text = to_file("none.pdf", [P.Item(str(d / "broken.png"))])
+        assert "Nothing was printed" in text and not (d / "none.pdf").exists(), text
+        # stopping leaves the PDF that was there alone
+        old, full = pdf.read_bytes(), P.full
+        P.full = lambda *a: (w.printing.stop.set(), full(*a))[1]
+        try:
+            dlg._save_pdf(o, QtGui.QPageSize(QtGui.QPageSize.A4))
+            assert wait(lambda: not w.printing.left)
+        finally:
+            P.full = full
+        assert "stopped" in w.status_text() and pdf.read_bytes() == old and not (d / "out.pdf.part").exists()
+        # a folder that isn't there
+        QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (str(d / "gone" / "x.pdf"), ""))
+        dlg._save_pdf(o, QtGui.QPageSize(QtGui.QPageSize.A4))
+        assert wait(lambda: not w.printing.left) and "Couldn't print" in w.status_text(), w.status_text()
+    finally:
+        QtWidgets.QFileDialog.getSaveFileName, W.find_printers = ask, find
+        core.save_state({"print": kept or {}})
+        if dlg is not None:
+            dlg.close()
+        w.close()
+
+
+@check("slideshow: the order - shuffle, repeat, going back, photos that can't be opened, damaged settings")
+def _():
+    import random
+    from unveil import slides as SL
+    s = SL.Slides(4, 2, repeat=False)
+    assert (s.now, s.place()) == (2, 3) and s.step(1) == 3 and s.peek(1) is None and s.step(1) is None and s.now == 3
+    assert s.restart() == 0 and s.step(-1) is None
+    s.repeat = True
+    assert [s.step(-1) for _ in range(5)] == [3, 2, 1, 0, 3] and s.place() == 4
+    assert [s.step(1) for _ in range(5)] == [0, 1, 2, 3, 0]
+    for seed in range(40):
+        s = SL.Slides(5, 3, True, True, random.Random(seed))
+        seen = [s.now] + [s.step(1) for _ in range(14)]
+        assert seen[0] == 3 and all(sorted(seen[i:i + 5]) == [0, 1, 2, 3, 4] for i in (0, 5, 10)), seen
+        assert all(a != b for a, b in zip(seen, seen[1:])), seen
+        assert [s.step(-1) for _ in range(14)] == seen[-2::-1], "going back shows what was shown"
+        assert s.step(-1) != 3
+        now = s.now
+        s.set_shuffle(False)
+        assert s.now == now and s.peek(1) == (now + 1) % 5
+        s.repeat = False                          # ends with this round, however many there were
+        assert [s.step(1) for _ in range(5 - now)][-1] is None and s.now == 4
+    s = SL.Slides(4, 0)
+    s.bad = {1, 2}
+    assert s.peek(1) == 3 and s.step(1) == 3 and s.step(1) == 0
+    s.bad = {1, 2, 3}
+    assert s.peek(1) is None and s.peek(-1) is None
+    s.bad = {0, 1, 2, 3}
+    assert s.step(1) is None
+    assert SL.Slides(1).peek(1) is None
+    for bad in (None, [], "x", {"seconds": "5", "fade": 1, "shuffle": None}, {"seconds": 0}, {"seconds": True}):
+        assert SL.options(bad) == SL.DEFAULTS, bad
+    assert SL.options({"seconds": 10, "names": True, "old": 1}) == dict(SL.DEFAULTS, seconds=10, names=True)
+
+
+@check("slideshow: the window - plays, pauses, waits for slow photos, passes over broken ones, and the Library (needs Qt)")
+def _():
+    try:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtCore, QtTest, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 is not installed in this Python")
+    import threading
+    from unveil import awake, ir_thumbs as IT, slides as SL, slideshow as SS
+    from unveil.app import MainWindow
+    from unveil.widgets import photo_hub
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    K, key = QtCore.Qt, QtTest.QTest.keyClick
+    grey = {"a": 40, "b": 90, "c": 140, "d": 190}
+    slow, fulls, asked = threading.Event(), [], []
+    slow.set()
+
+    def sized(p, others=(), long_side=0):
+        if p == "b":
+            slow.wait(15)
+        if p not in grey:
+            raise ValueError("broken")
+        return np.full((200, 300, 3), grey[p], np.uint8), (300, 200)
+
+    def full_picture(p, others=()):
+        fulls.append(p)
+        return np.full((400, 600, 3), grey[p] + 5, np.uint8)
+    old = IT.sized, IT.full_picture, IT.recipe, awake.keep, core.load_state().get("slideshow")
+    IT.sized, IT.full_picture, awake.keep = sized, full_picture, asked.append
+    IT.recipe = lambda p, others=(): (p, {}) if p == "d" else None      # only d has an edit
+    v = w = None
+
+    def until(what):
+        t0 = time.time()
+        while not what() and time.time() - t0 < 15:
+            app.processEvents()
+            time.sleep(0.005)
+        assert what()
+
+    def middle():
+        return v.grab().toImage().pixelColor(v.width() // 2, 200).red()
+
+    def show(names, start=0, **opts):
+        core.save_state({"slideshow": dict(SL.DEFAULTS, **opts)})
+        s = SS.Slideshow([{"path": n, "rating": 0} for n in names], start)
+        s.resize(1100, 760)
+        s.show()
+        return s
+    try:
+        # by hand: a slow photo is waited for with the last one still on screen
+        slow.clear()
+        v = show("ab?d", fade=False, seconds=60)
+        until(lambda: v.shown == 0)
+        assert abs(middle() - 40) < 3 and v.timer.isActive() and asked == [True]
+        key(v, K.Key_Right)
+        assert v.slides.now == 1 and v.shown == 0 and v.message and not v.timer.isActive() and abs(middle() - 40) < 3
+        slow.set()
+        until(lambda: v.shown == 1 and not v.message)
+        assert abs(middle() - 90) < 3 and v.timer.isActive()
+        key(v, K.Key_Right)                              # the broken one is passed over
+        until(lambda: v.shown == 3)
+        until(lambda: v.pics[3][1])                      # and the edited one gets its finished picture
+        assert abs(middle() - 195) < 3 and set(fulls) == {"d"} and v.slides.bad == {2}
+        photo_hub().looksChanged.emit(["d"])             # edited meanwhile
+        until(lambda: len(fulls) == 2 and v.pics[3][1])
+        key(v, K.Key_Left)
+        until(lambda: v.shown == 1)
+        # pause, and the controls: gone while it plays, there while it is paused
+        assert v.bar.geometry().bottom() == v.height() - 1 and v.bar.isVisible()
+        v._hide_bar()
+        assert v.bar.isHidden() and v.cursor().shape() == K.BlankCursor
+        key(v, K.Key_Space)
+        assert not v.playing and not v.timer.isActive() and v.bar.isVisible() and v.play_btn.text() == "Play"
+        v._hide_bar()
+        assert v.bar.isVisible() and asked == [True, False]
+        key(v, K.Key_Space)
+        assert v.playing and v.timer.isActive() and asked[-1] is True
+        key(v, K.Key_N)
+        assert core.load_state()["slideshow"]["names"] is True and v.checks["names"].isChecked()
+        assert v.timer.interval() > 50000
+        v.secs.setCurrentIndex(0)
+        v.secs.activated.emit(0)
+        assert v.timer.interval() == 2000 and core.load_state()["slideshow"]["seconds"] == 2
+        got = []
+        v.ended.connect(got.append)
+        key(v, K.Key_Escape)
+        assert v.closed and got[0]["path"] == "b" and asked[-1] is False
+        # by itself, with fades, to the end; Play starts again
+        v = show("ac", fade=True, repeat=False, seconds=2)
+        v.opts["seconds"] = 0.05
+        until(lambda: v.anim.state() == v.anim.State.Running and 0.3 < v.anim.currentValue() < 0.8)
+        t = v.anim.currentValue()
+        assert abs(middle() - (40 * (1 - t) + 140 * t)) < 4, "the pictures add up while fading"
+        until(lambda: v.finished)
+        assert v.shown == 1 and v.old is None and "The end" in v.where.text() and not v.playing
+        key(v, K.Key_Space)
+        until(lambda: v.shown == 0)
+        assert v.playing
+        v.close()
+        v = show("??")
+        until(lambda: "None of these" in v.message)
+        assert not v.playing
+        key(v, K.Key_Right)
+        v.close()
+        v = None
+        # from the Library: the selection, or everything but rejected photos from the selected one on
+        w = MainWindow()
+        lib, opened = w.library, []
+        w.show()
+
+        class Fake(QtCore.QObject):
+            ended = QtCore.Signal(object)
+        fake = Fake()
+        real, SS.open_slideshow = SS.open_slideshow, lambda tab, es, start=0: (
+            opened.append(("".join(e["path"].stem for e in es), start)), fake)[1]
+        try:
+            lib.slideshow()
+            assert not opened and "no photos" in w.status_text()
+            lib.entries = [{"path": TMP / f"{n}.jpg", "twin": None, "rec": None, "status": None, "outputs": [], "edited": [],
+                            "rating": -1 if n == "b" else 0, "labels": [], "keywords": [], "tag": "", "dev": False}
+                           for n in "abcd"]
+            lib.show_box.setCurrentIndex(0)
+            lib.refresh()
+            item = lambda n: lib.items[str(TMP / f"{n}.jpg")]
+            lib.slideshow()
+            item("c").setSelected(True)
+            lib.slideshow()
+            fake.ended.emit(lib.entries[3])
+            assert [e["path"].stem for e in lib._selected()] == ["d"]
+            item("b").setSelected(True)
+            lib.slideshow()
+            lib.grid.clearSelection()
+            lib.show_box.setCurrentText("Rejected")
+            lib.refresh()
+            lib.slideshow()
+            assert opened == [("acd", 0), ("acd", 1), ("bd", 0), ("b", 0)], opened
+        finally:
+            SS.open_slideshow = real
+    finally:
+        slow.set()
+        IT.sized, IT.full_picture, IT.recipe, awake.keep = old[:4]
+        core.save_state({"slideshow": old[4]})
+        if v is not None:
+            v.close()
+        if w is not None:
+            w.develop.flush_settings()
+            w.server.close()
+            w.deleteLater()
+        app.processEvents()
+
+
+def _light_photo():
+    """A photo as RAW files are developed (2 stops darker, light above white kept), with four
+    bands: dark, mid-grey, just white, and 2 stops above white."""
+    img = np.empty((400, 600, 3), np.float32)
+    for i, light in enumerate((0.02, 0.18, 1.0, 4.0)):
+        img[:, i * 150:(i + 1) * 150] = light / 4
+    return C.to_u16(C.to_gamma(img))
+
+
+@check("HDR: only bright places get brighter, by the light above white; the look and old edits stay the same")
+def _():
+    import ir_hdr as HD
+    from unveil import batch as BT
+    assert C.default_params()["hdr"] is False and C.merge_params({"contrast": 5})["hdr"] is False
+    img = _light_photo()
+    mid = lambda a: [float(a[a.shape[0] // 2, int(a.shape[1] * (i + 0.5) / 4)]) for i in range(4)]
+
+    def run(headroom=4.0, src=img, **p):
+        info = {}
+        out = BT.render(src, C.merge_params(p), [], "x.nef", headroom, meta={}, dust=[], extras={}, info=info)
+        return out, info["hdr"]
+    plain, none = run()
+    assert none is None
+    out, g = run(hdr=True, hdr_boost=0, hdr_peak=4.0)
+    assert np.array_equal(out, plain) and g.shape == (200, 300) and g.dtype == np.float32
+    dark, grey, white, above = mid(g)
+    assert dark == grey == 0 and white < 0.02 and 1.4 < above < 2, mid(g)       # (it nears the limit softly)
+    for curve in ("sigmoid", "soft"):                                           # squeezed in, not cut off
+        assert mid(run(hdr=True, hdr_boost=0, hdr_peak=4.0, tone_curve=curve)[1])[3] > 1.2, curve
+    assert mid(run(hdr=True, hdr_boost=0, hdr_peak=0.5)[1])[3] <= 0.5           # never above the limit
+    assert mid(run(hdr=True, hdr_boost=0, exposure=-2.0)[1])[3] < 0.02          # darker: nothing above white left
+    # the boost, for photos with nothing above white
+    jpeg = C.to_u16(C.to_gamma(np.minimum(C.to_linear(C.to_float(img)) * 4, 1)))
+    assert max(mid(run(1.0, jpeg, hdr=True, hdr_boost=0)[1])) == 0
+    got = mid(run(1.0, jpeg, hdr=True, hdr_boost=100)[1])
+    assert got[0] == got[1] == 0 and got[3] > 1, got
+    # what the look makes dark stays dark, also where the scene was bright
+    up = np.zeros((40, 40), np.float32) + 2
+    assert HD.stops(np.full((40, 40, 3), 0.3, np.float32), up, {"hdr_peak": 4}).max() == 0
+    return f"2 stops above white: +{above:.2f}"
+
+
+@check("HDR: the JPEG is the ordinary photo with a gain map any HDR program finds; metadata, sizes, watermark")
+def _():
+    import re
+    import struct
+    import ir_hdr as HD
+    from PIL import Image
+    from unveil import export_opts as EO
+    d = TMP / "hdr"
+    d.mkdir(exist_ok=True)
+    src = d / "IMG_1.png"
+    cv2.imwrite(str(src), scene(601, 401, 3))
+    img = cv2.cvtColor(cv2.imread(str(src)), cv2.COLOR_BGR2RGB).astype(np.float32) / 255
+    gain = np.tile(np.linspace(0, 1.5, 301, dtype=np.float32), (201, 1))
+    a, b = d / "plain.jpg", d / "hdr.jpg"
+    EO.save_photo(a, img, src, None)
+    EO.save_photo(b, img, src, None, hdr=gain)
+    assert not list(d.glob("*.part*")) and np.array_equal(cv2.imread(str(a)), cv2.imread(str(b)))
+
+    def parts(f):
+        """The two pictures, found the two ways programs do, and the second one's numbers."""
+        data = f.read_bytes()
+        xmp = re.search(rb'Item:Semantic="GainMap"[^>]*Item:Length="(\d+)"', data)
+        second = data[-int(xmp[1]):]
+        at = data.index(b"MPF\0") + 4
+        size1, off1 = struct.unpack("<II", data[at + 50 + 4:at + 50 + 12])
+        size2, off2 = struct.unpack("<II", data[at + 50 + 20:at + 50 + 28])
+        assert off1 == 0 and size1 + size2 == len(data) and data[at + off2:] == second and size2 == len(second)
+        assert second[:2] == b"\xff\xd8" and data[size1 - 2:size1] == b"\xff\xd9"
+        most = float(re.search(rb'hdrgm:GainMapMax="([\d.]+)"', second)[1])
+        iso = second.index(HD._ISO) + len(HD._ISO)
+        n = struct.unpack(">HHB14i", second[iso:iso + 61])
+        assert n[:3] == (0, 0, 0x40) and [round(x / y, 4) for x, y in zip(n[3::2], n[4::2])] == \
+            [0, round(most, 4), 0, round(most, 4), 1, round(1 / 64, 4), round(1 / 64, 4)], n
+        assert data[:size1].count(HD._ISO) == 1
+        return cv2.imdecode(np.frombuffer(second, np.uint8), cv2.IMREAD_UNCHANGED).astype(np.float32) / 255 * most
+    back = parts(b)
+    assert back.shape == gain.shape and np.abs(back - gain).max() < 0.05
+    with Image.open(b) as im:
+        assert im.info.get("icc_profile"), "without a profile programs don't show the HDR"
+    # the metadata choices, another colour space; a watermark doesn't glow; a smaller photo
+    o = EO.clean({"space": "p3", "mark": "text", "mark_text": "MMMM", "mark_size": 20, "mark_opacity": 100,
+                  "author": "Me"})
+    EO.save_photo(b, img[:200, :300], src, o, hdr=gain)
+    back = parts(b)
+    assert back.shape == (100, 150) and back[60:95, 90:].min() < 0.1 < back[:40, 90:].min(), "the watermark glows"
+    with Image.open(b) as im:
+        assert b"Display P3" in im.info["icc_profile"] and im.getexif()[0x013B] == "Me"
+    # the photo's own XMP stays; a gain map described by an older one goes
+    own = b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="r"><rdf:Description xmp:Rating="4"/></rdf:RDF></x:xmpmeta>'
+    raw = a.read_bytes()
+    with_own = raw[:2] + HD._segment(0xE1, HD._XMP + own) + raw[2:]
+    once = HD.pack(with_own, gain)
+    assert b'xmp:Rating="4"' in once and once.count(HD._XMP) == 2
+    f = d / "twice.jpg"
+    f.write_bytes(HD.pack(once[:len(once) - int(re.search(rb'Item:Length="(\d+)"', once)[1])], gain))
+    parts(f)
+    assert f.read_bytes().count(b"MPF\0") == 1 and f.read_bytes().count(b"Item:Semantic=\"GainMap\"") == 1
+    # TIFF and PNG don't hold it
+    EO.save_photo(d / "a.tif", img, src, None)
+    EO.save_photo(d / "b.tif", img, src, None, hdr=gain)
+    assert (d / "a.tif").read_bytes() == (d / "b.tif").read_bytes()
+    try:
+        import imagecodecs
+        data = (d / "twice.jpg").read_bytes()
+        got = imagecodecs.ultrahdr_decode(data, dtype="float16")[..., :3].astype(np.float32)
+    except ImportError:
+        return "not compared with Google's decoder (imagecodecs isn't installed)"
+    want = HD.linear(cv2.imread(str(a))[..., ::-1].astype(np.float32) / 255, cv2.resize(gain, (601, 401)))
+    off = np.abs(np.log2((got.sum(2) + 1 / 64) / (want.sum(2) + 1 / 64)))
+    assert np.median(off) < 0.05 and np.percentile(off, 95) < 0.3, (np.median(off), np.percentile(off, 95))
+    return "Google's decoder agrees"
+
+
+@check("HDR: Develop's controls, the preview of what gets brighter, saving, batch, undo, the HDR view (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtGui, QtWidgets
+        from unveil import hdr_view as HV
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import batch as BT, develop_store as DS, edit_copy as EC
+    from unveil.app import MainWindow
+
+    def wait(cond, secs=30):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            if cond():
+                return True
+            time.sleep(0.02)
+        return False
+    d = TMP / "hdrui"
+    d.mkdir(exist_ok=True)
+    f = d / "IMG_0720.png"
+    pic = np.full((600, 900, 3), 60, np.uint8)
+    pic[:300] = 250
+    cv2.imwrite(str(f), pic)
+    ask = QtWidgets.QFileDialog.getSaveFileName
+    w = MainWindow()
+    try:
+        w.resize(1100, 760)
+        w.show()
+        dv, said = w.develop, []
+        dv.status.connect(said.append)
+        w.tabs.setCurrentWidget(dv)
+        dv.load(f)
+        assert wait(lambda: not dv.loading and not dv.provisional and dv.src is not None)
+        dv.show_tool("adjust")
+        assert dv.hdr_btn.isHidden() and not dv.hdr_chk.isChecked()
+        frames = []
+        show = dv.canvas.show_frame
+        dv.canvas.show_frame = lambda img, *a: (frames.append(img), show(img, *a))
+        dv.hdr_chk.click()
+        assert dv.params["hdr"] and not dv.hdr_btn.isHidden()
+        assert wait(lambda: frames), "no preview"
+
+        def rows(q):
+            """The colour of the bright and of the dark half."""
+            return [q.pixelColor(q.width() // 2, q.height() * k // 4).getRgb()[:3] for k in (1, 3)]
+        assert rows(frames[-1]) == [(250,) * 3, (60,) * 3], "HDR changed the ordinary preview"
+        dv.hdr_show_chk.click()
+
+        def shown():                                      # (a preview asked for before the click can still arrive after it)
+            (r, _g, b), dark = rows(frames[-1])
+            return r > b + 60 and max(dark) - min(dark) < 3 and max(dark) < 50
+        assert wait(shown), rows(frames[-1])
+        dv.show_tool("look")
+        assert not dv.hdr_show_chk.isChecked(), "the preview stayed on in another panel"
+        # it goes along with copied settings, and undo takes it back
+        dv._commit_edit()
+        assert "tone" in EC.FIRST and EC.used(dv._snapshot(), "tone")
+        dv.undo()
+        assert not dv.params["hdr"] and not dv.hdr_chk.isChecked() and dv.hdr_btn.isHidden(), "undo"
+        dv.redo()
+        assert dv.params["hdr"] and dv.hdr_chk.isChecked(), "redo"
+        # saved: JPEG with it, TIFF without it and says so; Develop selected makes the same file
+        for name in ("one.jpg", "one.tif"):
+            QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a, n=name, **k: (str(d / n), ""))
+            said.clear()
+            dv.save_dialog()
+            assert wait(lambda: (d / name).is_file() and not dv._saving), (name, said)
+            assert ("Only JPEG" in said[-1]) == (name == "one.tif"), said
+        dv.flush_settings()
+        BT.develop_one(f, DS.get(f), d / "two.jpg")
+        assert b"hdr-gain-map" in (d / "one.jpg").read_bytes(), "saved without it"
+        assert (d / "one.jpg").read_bytes() == (d / "two.jpg").read_bytes(), "Develop selected saves something else"
+        # the view: on a screen without HDR it says so
+        dv.show_tool("adjust")
+        dv.view_hdr()
+        assert wait(lambda: dv.hdr_view is not None and dv.hdr_view.hdr is not None), said
+        v = dv.hdr_view
+        screen = "HDR screen" if v.hdr else "screen without HDR"
+        assert v.page.property("note").startswith("HDR\n" if v.hdr else "This screen isn't showing HDR"), \
+            (v.hdr, v.page.property("note"))
+        assert v.hdr or v.pictures.img.pixelColor(2, 2).red() == 250
+        # and what it hands to one that has it: light, white as bright as in other programs
+        key = lambda k: QtWidgets.QApplication.sendEvent(v, QtGui.QKeyEvent(QtCore.QEvent.KeyPress, k,
+                                                                            QtCore.Qt.NoModifier))
+        v.start(True, white=2.5)
+        light = v.pictures.img.pixelColor(2, 2).getRgbF()[0] if v.pictures.img.format() != \
+            QtGui.QImage.Format_RGBA16FPx4 else np.frombuffer(v.pictures.img.constBits(), np.float16)[0]
+        key(QtCore.Qt.Key_Space)
+        plain = np.frombuffer(v.pictures.img.constBits(), np.float16)[0]
+        assert abs(plain - 2.5 * ((250 / 255 + 0.055) / 1.055) ** 2.4) < 0.01 and light > plain * 1.3, (light, plain)
+        key(QtCore.Qt.Key_Escape)
+        assert wait(lambda: dv.hdr_view is None)
+    finally:
+        QtWidgets.QFileDialog.getSaveFileName = ask
+        w.develop.close()
+        DS.forget(f)
+        w.close()
+
+    class Screens:                                    # two screens, as Windows describes them
+        NAMES = {7: "\\\\.\\DISPLAY1", 8: "\\\\.\\DISPLAY2"}
+
+        class MonitorFromWindow:
+            def __new__(cls, *_):
+                return 1
+
+        def GetMonitorInfoW(self, _mon, info):
+            info._obj.name[:12] = [ord(c) for c in self.NAMES[8]]
+            return 1
+
+        def GetDisplayConfigBufferSizes(self, _f, a, b):
+            a._obj.value, b._obj.value = 2, 4
+            return 0
+
+        def QueryDisplayConfig(self, _f, _n, paths, *_):
+            for i, (src, target) in enumerate(((7, 70), (8, 80))):
+                paths[i * 18 + 2], paths[i * 18 + 7] = src, target
+            return 0
+
+        def DisplayConfigGetDeviceInfo(self, q):
+            h = q._obj.header
+            if h.type == 1:
+                q._obj.name[:12] = [ord(c) for c in self.NAMES[h.id]]
+            else:
+                q._obj.level = {70: 1000, 80: 3000}[h.id]
+            return 0
+    assert HV.white_level(5, Screens()) == 3.0, "the brightness of the wrong screen"
+    assert HV.white_level(5, object()) == 203 / 80
+    return screen
+
+
+# ================================================================ 1.19: MIDI controllers
+@check("MIDI: messages, telling knobs from buttons, waiting knobs, and a damaged file")
+def _():
+    import ctypes as ct
+    from unveil import midi as M, midi_map as MM, shortcuts as SC
+    assert M.parse(bytes((0xBA, 1, 64))) == ("cc/11/1", 64, 127) and M.parse(bytes((0x9A, 8, 127))) == ("note/11/8", 127, 127)
+    assert M.parse(bytes((0x8A, 8, 64)))[1] == 0 and M.parse(bytes((0xE0, 0, 64))) == ("bend/1/0", 8192, 16383)
+    assert M.parse(bytes((0xC0, 5))) == ("prog/1/5", 127, 127)
+    assert all(M.parse(bytes(x)) is None for x in ((), (0xF8,), (0xFE, 0, 0), (0xD0, 5, 0), (10, 10)))
+    assert M.message("cc/11/1", 1.0) == bytes((0xBA, 1, 127)) and M.message("bend/2/0", 0) == bytes((0xE1, 0, 0))
+    assert M.message("note/1/1", 1) is None
+    assert ct.sizeof(M.InCaps) == 76 and ct.sizeof(M.OutCaps) == 84 and ct.sizeof(M.SeqEvent) == 28
+    assert M.windows_name("2- X-TOUCH MINI") == "X-TOUCH MINI" and \
+        M.windows_name("MIDIIN2 (nano)") == M.windows_name("MIDIOUT2 (nano)") == "nano port 2"
+    assert M.number_doubles(["a", "b", "a"]) == ["a", "b", "a (2)"]
+    # ALSA's own library agrees about how an event is laid out
+    alsa = "no ALSA here"
+    try:
+        a = ct.CDLL("libasound.so.2")
+    except OSError:
+        a = None
+    if a is not None:
+        dev, e = ct.c_void_p(), M.SeqEvent()
+        assert a.snd_midi_event_new(ct.c_size_t(16), ct.byref(dev)) == 0
+        a.snd_midi_event_no_status(dev, 1)
+        for data in ((0xBA, 1, 64), (0x9A, 8, 127), (0x81, 8, 3), (0xE3, 5, 100), (0xC2, 9)):
+            data = bytes(data)
+            ct.memset(ct.byref(e), 0, ct.sizeof(e))
+            assert a.snd_midi_event_encode(dev, data, ct.c_long(len(data)), ct.byref(e)) == len(data)
+            assert M.event_bytes(e) == data, data
+            if data[0] >> 4 in (0xB, 0xE):
+                buf = ct.create_string_buffer(8)
+                n = a.snd_midi_event_decode(dev, buf, ct.c_long(8), ct.byref(M.fill_event(M.SeqEvent(), data)))
+                assert buf.raw[:n] == data, (n, buf.raw)
+        a.snd_midi_event_free(dev)
+        alsa = "ALSA agrees"
+
+    def learn(*msgs, gap=0.05):
+        ln, t = MM.Learner(), 0.0
+        for c, v in msgs:
+            t += gap
+            ln.feed("X|" + c, v, t)
+            got = ln.result(t)
+            if got:
+                return got
+        return ln.result(t + 0.6) or ln.result(t + 1.6)
+    knob = [("cc/1/7", v) for v in (60, 61, 62, 64)]
+    assert learn(*knob) == ("X|cc/1/7", "knob") and learn(("cc/1/7", 60)) == ("X|cc/1/7", "knob")
+    assert learn(("note/1/3", 90), ("note/1/3", 0)) == ("X|note/1/3", "button")
+    assert learn(("cc/1/3", 127), ("cc/1/3", 0)) == ("X|cc/1/3", "button")
+    assert learn(*[("cc/1/7", v) for v in (1, 1, 2, 1)])[1] == "endless"
+    assert learn(*[("cc/1/7", v) for v in (65, 65, 66)])[1] == "endless64"
+    assert learn(("note/1/104", 127), *[("bend/1/0", v) for v in (100, 220, 400)]) == ("X|bend/1/0", "knob")
+    assert learn(*[(c, v) for v in (50, 51, 52) for c in ("cc/1/1", "cc/1/33")])[0] == "X|cc/1/1", "a fine fader"
+    assert MM.Learner().result(5) is None
+    assert [MM.clicks(v, "endless") for v in (1, 3, 127, 125, 65, 67)] == [1, 3, -1, -3, -1, -3]
+    assert [MM.clicks(v, "endless64") for v in (65, 63)] == [1, -1]
+    # the ends and the middle are exact, and what is sent back is where the knob would be
+    for lo, hi in ((-300, 300), (0, 100), (30, 300)):
+        for top in (127, 16383):
+            assert MM.place(0, top, lo, hi) == lo and MM.place(top, top, lo, hi) == hi
+            assert MM.place((top + 1) // 2, top, lo, hi) == round((lo + hi) / 2)
+            assert all(abs(round(MM.part(MM.place(v, top, lo, hi), lo, hi, top) * top) - v) <= top / (hi - lo) + 1
+                       for v in range(0, top + 1, max(1, top // 127)))
+    # a waiting knob takes hold when it passes the slider, also in a quick turn
+    k = MM.Knob()
+    assert k.turn(10, 127, "knob", 0, -100, 100, "wait") is None and k.turn(40, 127, "knob", 0, -100, 100, "wait") is None
+    assert k.turn(80, 127, "knob", 0, -100, 100, "wait") == MM.place(80, 127, -100, 100)
+    at = k.put
+    assert k.turn(127, 127, "knob", at, -100, 100, "wait") == 100, "it has hold: any step is followed"
+    assert k.turn(126, 127, "knob", 0, -100, 100, "wait") is None, "the slider was moved meanwhile"
+    assert MM.Knob().turn(10, 127, "knob", 0, -100, 100, "jump") == MM.place(10, 127, -100, 100)
+    assert MM.Knob().turn(70, 127, "knob", 0, -100, 100, "send") and MM.Knob().turn(70, 127, "knob", 0, -100, 100, "wait") is None
+    assert MM.Knob().turn(2, 127, "endless", 99, -100, 100, "wait") == 100
+
+    keep = core.load_state().get("midi")
+    try:
+        core.save_state({"midi": {}})
+        assert not MM.is_on() and MM.mode() == "wait" and MM.current() == {}
+        MM.assign("X|cc/1/1", "slider.exposure", "knob")
+        MM.assign("X|note/1/1", "slider.exposure", "button")
+        MM.assign("X|note/1/2", "develop.next", "button")
+        assert MM.controls("slider.exposure") == ["X|cc/1/1", "X|note/1/1"]
+        MM.assign("X|cc/1/2", "slider.exposure", "endless")          # another knob: the first is free again
+        MM.assign("X|note/1/1", "develop.next", "button")
+        assert MM.controls("slider.exposure") == ["X|cc/1/2"] and MM.controls("develop.next") == ["X|note/1/1"]
+        MM.set_on(True)
+        core.flush_state()
+        core._STATE["data"] = None
+        assert MM.is_on() and MM.current() == {"X|cc/1/2": ("slider.exposure", "endless"),
+                                               "X|note/1/1": ("develop.next", "button")}
+        MM.remove("develop.next")
+        assert list(MM.current()) == ["X|cc/1/2"]
+        for bad in ("x", [1], {"map": [1], "mode": 5, "on": "yes"}, {"mode": ["wait"], "map": {
+                "X|cc/1/1": 5, "nothing": {"to": "a", "kind": "knob"}, "X|cc/1/\u00b2": {"to": "a", "kind": "knob"},
+                "X|cc/1": {"to": "a", "kind": "knob"}, "X|cc/1/1/1": {"to": "a", "kind": "knob"},
+                "X|cc/1/2": {"to": "a", "kind": []}, "X|cc/1/3": {"to": None, "kind": "knob"}}}):
+            core.save_state({"midi": bad})
+            assert MM.current() == {} and MM.mode() == "wait" and not MM.is_on(), bad
+    finally:
+        core.save_state({"midi": keep or {}})
+    name, many = MM.layout_for("X-TOUCH MINI")
+    assert len(many) == 16 + 16 + 2 + 32 and all(t in SC.BY_ID or t.startswith("slider.") for t, _k in many.values())
+    assert MM.layout_for("nanoKONTROL2") is None
+    return alsa
+
+
+@check("MIDI: knobs and buttons at work in every tab, and the setup window (needs Qt)")
+def _():
+    try:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtCore, QtGui, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 is not installed in this Python")
+    import queue
+    import threading
+    from unveil import compare as CP, develop_store as DS, midi as M, midi_map as MM
+    from unveil.app import MainWindow
+    from unveil.midi_control import MidiControl, action_list
+    from unveil.midi_panel import MidiDialog
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class Fake:
+        """A controller that isn't there."""
+        plugged, sent, inbox = ["X-TOUCH MINI"], [], queue.Queue()
+
+        def __init__(self, deliver):
+            self.deliver, self.event = deliver, threading.Event()
+
+        def refresh(self):
+            return list(self.plugged), {"Other": "in use by another program"}
+
+        def send(self, name, data):
+            self.sent.append((name, data))
+
+        def wait(self, _secs):
+            self.event.wait(0.02)
+            self.event.clear()
+            while not self.inbox.empty():
+                self.deliver("X-TOUCH MINI", self.inbox.get())
+
+        def wake(self):
+            self.event.set()
+
+        def close(self):
+            self.sent.append("closed")
+
+    def until(ok, what, secs=15):
+        end = time.time() + secs
+        while not ok():
+            assert time.time() < end, what
+            app.processEvents()
+            time.sleep(0.005)
+
+    def turn(n, *values):
+        for v in values:
+            m.receive(f"X-TOUCH MINI|cc/11/{n}", v, 127)
+
+    def press(n, v=127):
+        m.receive(f"X-TOUCH MINI|note/11/{n}", v, 127)
+    keep, look = core.load_state().get("midi"), M.LOOK_EVERY
+    core.save_state({"midi": {}})
+    M.LOOK_EVERY = 0.05
+    w = MainWindow()
+    d = v = None
+    f, f2 = TMP / "midi1.jpg", TMP / "midi2.jpg"
+    try:
+        w.midi.stop()
+        m = w.midi = MidiControl(w, Fake)
+        assert m.service is None and m.status() == "Off."
+        w.show()
+        w.activateWindow()
+        dv = w.develop
+        ids = [s.id for s in m.sliders.values()]
+        assert len(ids) == len(set(ids)) and all(not s.group.startswith(":") and s.group[-1] != " " for s in m.sliders.values())
+        names = [(s.group, s.name) for s in m.sliders.values()]
+        assert len(names) == len(set(names)), "two sliders can't be told apart"
+        assert all(t in m.sliders or t in {a.id for a in action_list()} for t, _k in MM.layout_for("X-TOUCH MINI")[1].values())
+        # the window: switching on, the ready-made layout
+        d = MidiDialog(m, w)
+        d.show()
+        d.on_chk.setChecked(True)
+        until(lambda: m.devices == ["X-TOUCH MINI"], "the controller wasn't found")
+        assert "Connected: X-TOUCH MINI." in d.state_lbl.text() and "in use by another program" in d.state_lbl.text()
+        assert not d.layout_btn.isHidden()
+        d.use_layout()
+        assert MM.mode() == "send" and d.layout_btn.isHidden() and d.items["slider.exposure"].text(1) == \
+            "X-TOUCH MINI knob 3, button 2", d.items["slider.exposure"].text(1)
+        until(lambda: ("X-TOUCH MINI", bytes((0xBA, 3, 64))) in Fake.sent, "the slider's value wasn't sent")
+        # moving a control finds it in the list; assigning, through the thread
+        d.search.setText("glow")
+        Fake.inbox.put(bytes((0xBA, 4, 70)))
+        until(lambda: d.picked() == "slider.contrast", "the control wasn't found in the list")
+        assert not d.search.text() and dv.params["contrast"] == 0, "sliders stay while the window is open"
+        d.tree.setCurrentItem(d.items["slider.gamma"])
+        d.assign()
+        assert d.learner is not None and "Midtones" in d.say.text()
+        for x in (30, 31, 32):
+            Fake.inbox.put(bytes((0xBA, 4, x)))
+        until(lambda: d.pending, "the knob wasn't recognised")
+        assert "already used for \u2018Contrast\u2019" in d.say.text() and MM.controls("slider.gamma") == []
+        d._stop()
+        assert MM.current()["X-TOUCH MINI|cc/11/4"][0] == "slider.contrast"
+        d.assign()
+        for x in (30, 31, 32):
+            Fake.inbox.put(bytes((0xBA, 4, x)))
+        until(lambda: d.pending, "the knob wasn't recognised")
+        d.take_btn.click()
+        assert MM.controls("slider.gamma") == ["X-TOUCH MINI|cc/11/4"] and not d.kind_box.isHidden()
+        assert len(MM.controls("slider.contrast")) == 1
+        d.tree.setCurrentItem(d.items["develop.next"])               # a command needs a button
+        d.assign()
+        for x in (30, 31, 32):
+            Fake.inbox.put(bytes((0xBA, 4, x)))
+        until(lambda: "needs a button" in d.say.text(), "a knob was taken for a command")
+        d.clear()
+        assert MM.controls("develop.next") == [] and d.kind_box.isHidden()
+        MM.assign_all(MM.layout_for("X-TOUCH MINI")[1])
+        d.accept()
+        MM.set_mode("wait")
+        m.reload()
+
+        # Develop: a turn is one step to undo
+        for i, p in enumerate((f, f2)):
+            cv2.imwrite(str(p), scene(300, 200, seed=i))
+            DS.forget(p)
+        w.activateWindow()
+        w.tabs.setCurrentWidget(dv)
+        dv.load(f)
+        until(lambda: not dv.loading and dv.src is not None, "the photo didn't open")
+        assert m.place() == {"develop", "paint", "photo"}
+        steps = len(dv._undo)
+        turn(3, 20)
+        assert dv.params["exposure"] == 0 and "turn the knob" in w.status_text()
+        turn(3, 70, 80, 96)
+        assert abs(dv.params["exposure"] - 3 * 32 / 63) < 0.02 and w.status_text().startswith("Exposure: +1.5"), w.status_text()
+        assert dv.sliders["exposure"].slider.isSliderDown()
+        until(lambda: not m.held, "the slider wasn't let go")
+        assert not dv.sliders["exposure"].slider.isSliderDown()
+        dv._commit_edit()
+        assert len(dv._undo) == steps + 1, (steps, len(dv._undo))
+        press(18)                                                     # (develop.undo)
+        assert dv.params["exposure"] == 0, "undo"
+        turn(3, 97)
+        assert dv.params["exposure"] == 0, "after undo the knob waits again"
+        turn(3, 60)
+        assert dv.params["exposure"] < 0
+        press(2)
+        assert dv.params["exposure"] == 0 and not m.held, "pressing the knob resets"
+        # buttons
+        press(10)
+        press(10, 0)
+        assert dv.tool == "crop"
+        dv.toggle_crop(False)
+        press(15)
+        assert dv.orig_chk.isChecked()
+        press(15, 0)
+        assert not dv.orig_chk.isChecked()
+        press(23)
+        assert abs(dv.canvas.zoom - 1) < 1e-6
+        # sliders that can't be used now stay as they are
+        MM.assign("X-TOUCH MINI|cc/11/1", "mask.exposure", "endless")
+        m.reload()
+        turn(1, 1)
+        assert dv.adj_rows["exposure"].value() == 0
+        dv.add_adjustment(None)
+        turn(1, 1, 1)
+        assert abs(dv._cur_adj()["exposure"] - 0.06) < 1e-6, dv._cur_adj()
+        MM.assign("X-TOUCH MINI|note/11/9", "paint.larger", "button")
+        m.reload()
+        press(9)
+        assert "works while painting" in w.status_text()
+        dv.toggle_fill_tool(True) if not dv.fill_btn.isChecked() else None
+        size = dv.fill_size_row.value()
+        press(9)
+        assert dv.fill_size_row.value() > size
+        # many messages at once, through the thread
+        MM.assign("X-TOUCH MINI|cc/11/1", "slider.vibrance", "knob")
+        m.reload()
+        for x in range(0, 128):
+            Fake.inbox.put(bytes((0xBA, 1, x)))
+        until(lambda: dv.params["vibrance"] == 100, "the knob's last position was lost")
+        # the controller is told, but not while its knob is turned
+        MM.set_mode("send")
+        m.reload()
+        until(lambda: not m.held and not m.unsent, "not sent")
+        Fake.sent.clear()
+        dv.sliders["vibrance"].set_value(-100)
+        until(lambda: ("X-TOUCH MINI", bytes((0xBA, 1, 0))) in Fake.sent, "a slider moved elsewhere wasn't sent")
+        # other tabs: the same button does the same there
+        done = []
+        w.review.decide = done.append
+        MM.assign("X-TOUCH MINI|note/11/40", "review.keep", "button")
+        MM.assign("X-TOUCH MINI|note/11/41", "library.rate3", "button")
+        m.reload()
+        w.tabs.setCurrentWidget(w.review)
+        app.processEvents()
+        press(40)
+        press(10)
+        assert done == ["keep"] and "doesn't work here" in w.status_text()
+        before = dv.params["vibrance"]
+        turn(1, 0, 60, 127)
+        assert dv.params["vibrance"] == before and "Develop tab" in w.status_text()
+        w.review.preview.set_photo_size(300, 200)
+        press(23)
+        assert abs(w.review.preview.zoom - 1) < 1e-6
+        e, rated = {"path": f, "name": f.name, "rating": 0}, []
+        v = CP.Viewer([e], [e], lambda es, n: rated.append(n))
+        v.show()
+        v.activateWindow()
+        app.processEvents()
+        press(41)
+        press(23)
+        assert rated == [3], "stars in Compare"
+        # unplugged while a button is down, and off
+        w.activateWindow()
+        w.tabs.setCurrentWidget(dv)
+        app.processEvents()
+        press(15)
+        assert dv.orig_chk.isChecked()
+        Fake.plugged = []
+        until(lambda: not m.devices, "unplugging wasn't noticed")
+        assert not dv.orig_chk.isChecked() and "Other" in m.status()
+        m.set_on(False)
+        assert Fake.sent[-1] == "closed" and m.status() == "Off." and not MM.is_on()
+
+        def broken(_deliver):
+            raise M.MidiError("no luck")
+        m.make = broken
+        m.start()
+        until(lambda: m.problem, "the problem wasn't told")
+        assert m.status() == "MIDI can't be used: no luck."
+    finally:
+        M.LOOK_EVERY = look
+        w.midi.stop()
+        core.save_state({"midi": keep or {}})
+        for x in (d, v):
+            if x is not None:
+                x.close()
+                x.deleteLater()
+        w.develop.flush_settings()
+        w.server.close()
+        w.close()
+    return f"{len(ids)} sliders"
+
+
+# ================================================================ 1.19: the new features together
+@check("together: skin area, red eye, HDR and keywords in one saved photo, also from a photo that was HDR already")
+def _():
+    from unveil import batch as BT, develop_store as DS, keywords as KW, printing as PR
+    import ir_grade as G
+    import ir_hdr as HD
+    import ir_xmp
+    d = TMP / "together"
+    d.mkdir(exist_ok=True)
+    f = d / "a.jpg"
+    img = np.full((300, 400, 3), 235, np.uint8)
+    img[:, :200] = (120, 150, 210)                                     # (BGR) skin
+    cv2.circle(img, (300, 150), 14, (40, 30, 220), -1)                 # a red eye
+    cv2.imwrite(str(f), img, [cv2.IMWRITE_JPEG_QUALITY, 98])
+    f.write_bytes(HD.pack(f.read_bytes(), np.ones((150, 200), np.float32)))      # as a phone saves it
+    KW.edit(f, add=["Oslo", "Tom & Eva"])
+    look = next(p for p in C.BUILTIN_PRESETS if p["name"].startswith("Aerochrome"))
+    p = C.merge_params(look["params"])
+    pick = [float(np.median(v)) for v in G._ratios(C.to_float(C.load_photo(f)[0])[140:160, 40:60])]
+    p.update(spots_ref=[400, 300], hdr=True, skin=[pick], skin_amount=100.0,
+             spots=[{"x": 100, "y": 0, "r": 16, "kind": "eye"}],
+             skin_area=[{"pts": [[-150, 0], [-150, 1]], "r": 40, "feather": 0.1, "strength": 1.0, "erase": False}])
+    s = {"params": p, "steps": look.get("steps") or []}
+    out = BT.develop_one(f, s, d / "out.jpg")
+    data = out.read_bytes()
+    assert data.count(b"MPF\0") == 1 and data.count(b'Item:Semantic="GainMap"') == 1, "saved without its HDR"
+    assert KW.inside(out) == ["Oslo", "Tom & Eva"], KW.inside(out)
+    # keywords stay when the rest of the XMP describes another HDR photo
+    stale = HD.pack(f.read_bytes(), np.ones((150, 200), np.float32), xmp=ir_xmp.packet(["Oslo"]))
+    (d / "stale.jpg").write_bytes(stale)
+    assert KW.inside(d / "stale.jpg") == ["Oslo"] and stale.count(b'Item:Semantic="GainMap"') == 1
+    # each did its own part of the picture: a black pupil, and skin that is protected only where it was painted
+    got = cv2.imread(str(out)).astype(int)
+    assert got[145:155, 295:305].max() < 20, "the red eye is still there"
+    assert np.abs(got[150, 50] - got[150, 150]).max() > 40, "the painted skin area has no effect"
+    # printed without the HDR part, but otherwise the same
+    DS.put(f, s)
+    try:
+        assert np.abs(PR.full(PR.Item(str(f), (), s))[..., ::-1] * 255 - got).mean() < 3
+    finally:
+        DS.forget(f)
+
+
+@check("together: renaming in an open album keeps the album, place, keywords and edit; the slideshow and undo (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    from unveil import albums as AL, develop_store as DS, keywords as KW, places as PL, rename as RN
+    from unveil.app import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    d = TMP / "togtab"
+    d.mkdir()
+    a, b = d / "A.jpg", d / "B.jpg"
+    for i, f in enumerate((a, b)):
+        cv2.imwrite(str(f), scene(300, 200, i + 40))
+
+    def wait(done, what):
+        t0 = time.time()
+        while not done():
+            assert time.time() - t0 < 30, what
+            app.processEvents()
+            time.sleep(0.01)
+    were = core.load_state().get("library_pairs", True)
+    AL._STORE = None
+    w = MainWindow()
+    try:
+        lib = w.library
+        w.resize(1400, 900)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        lib.show_box.setCurrentIndex(0)
+        id_ = AL.store().create("Trip", [a, b])
+        KW.edit(a, add=["Oslo"])
+        DS.put(a, {"params": dict(C.default_params(), contrast=20.0)})
+        lib.open_album(id_)
+        wait(lambda: len(getattr(lib, "entries", [])) == 2, "the album wasn't read")
+        lib.show_map(True)
+        wait(lambda: all("place" in e for e in lib.entries), "the places weren't read")
+        lib._select_rows([0])
+        assert lib._selected()[0]["path"] == a
+        lib.set_place((59.9, 10.7))
+        wait(lambda: lib._place_undo and not lib.placing, "the place wasn't saved")
+        assert lib.map_page.fitted == id_, "the map can't tell two albums apart"
+        lib.slideshow()
+        show = lib.show_window
+        gone = []
+        show.destroyed.connect(lambda *_: gone.append(1))
+        # the two swap their names
+        rows = [RN.Row((a,), ("B.jpg",)), RN.Row((b,), ("A.jpg",))]
+        lib._run_rename(rows, False)
+        wait(lambda: not lib.renaming and gone, "the slideshow stayed open, with the old names")
+        wait(lambda: len(lib.entries) == 2 and all("place" in e for e in lib.entries), "the album wasn't read again")
+        e = next(e for e in lib.entries if e["path"] == b)
+        assert e["keywords"] == ["Oslo"] and e["place"][:2] == (59.9, 10.7) and DS.get(b)["params"]["contrast"] == 20, e
+        assert sorted(map(str, AL.store().photos(id_))) == [str(a), str(b)] and lib.album == id_
+        assert PL.of_photo([a]) is None and DS.get(a) is None and not KW.for_export(a) and KW.for_export(b) == ["Oslo"]
+        # Undo on the map now means the photo's new name
+        lib.undo_place()
+        wait(lambda: not lib.placing and PL.of_photo([b]) is None, "Undo went to the photo that has the old name")
+        assert PL.of_photo([a]) is None
+    finally:
+        w.close()
+        DS.forget(a)
+        DS.forget(b)
+        core.save_state({"library_pairs": were, "library_album": ""})
+        AL._STORE = None
+
+
+@check("together: MIDI buttons in the slideshow and the HDR view, the skin brush on a knob, one overlay at a time (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    from unveil import shortcuts as SC, slideshow as SS
+    from unveil.app import MainWindow
+    from unveil.hdr_view import HdrView
+    from unveil.midi_control import action_list
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    f = TMP / "togmidi.jpg"
+    cv2.imwrite(str(f), scene(300, 200, 5))
+    ids = [a.id for a in action_list()]
+    assert len(ids) == len(set(ids)) and {"slideshow.play", "slideshow.names", "hdr.on_off", "library.print", "library.map",
+                                          "library.album", "library.rename"} <= set(ids)
+    assert "slideshow.next" not in ids and "viewer.next" not in ids, "Next photo is listed more than once"
+    for a in SC.ACTIONS:                                   # as they come, no key means two things
+        assert not SC.clashes(a.id, a.keys), (a.id, SC.clashes(a.id, a.keys))
+    w = MainWindow()
+    v = h = None
+    try:
+        w.show()
+        m, dv = w.midi, w.develop
+        assert "brush.skin" in m.sliders and "slider.hdr_peak" in m.sliders
+        m.map = {"X|note/1/1": ("slideshow.play", "button"), "X|note/1/2": ("develop.next", "button"),
+                 "X|note/1/3": ("hdr.on_off", "button")}
+        press = lambda n: m.receive(f"X|note/1/{n}", 127, 127)
+        v = SS.Slideshow([{"path": f, "twin": None, "outputs": []}] * 3, 0, w)
+        v.show()
+        m._window = lambda: v
+        assert m.place() == {"slideshow"} and v.playing
+        press(1)
+        press(2)
+        assert not v.playing and v.slides.now == 1
+        v.close()
+        v = None
+        h = HdrView(np.full((20, 30, 3), 0.9, np.float32), np.ones((20, 30), np.float32))
+        h.start(True, white=2.5)
+        m._window = lambda: h
+        assert h.with_gain and m.place() == {"hdr"}
+        press(3)
+        assert not h.with_gain and "Space" in h.page.property("note")
+        # the two boxes that colour the preview
+        dv.hdr_show_chk.setChecked(True)
+        dv.skin_show_chk.setChecked(True)
+        assert not dv.hdr_show_chk.isChecked()
+        dv.hdr_show_chk.setChecked(True)
+        assert not dv.skin_show_chk.isChecked()
+    finally:
+        for x in (v, h):
+            if x is not None:
+                x.close()
+        w.close()
+
+
+@check("Smart masks: finding, keeping, copying, placing, and brush strokes on top")
+def _():
+    import copy
+    import ir_smart as S
+    import ir_tone as T
+    from unveil import batch as BT, edit_copy as EC, models as MD, smart_masks as SM
+    real = S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready
+    half = np.zeros((400, 600), np.float32)
+    half[:200] = 1
+    calls = []
+    S.find_sky = lambda x, run: calls.append("sky") or half
+    S.find_subject = lambda x, run: calls.append("subject") or half[::-1].copy()
+    S.look_at = lambda x, run: calls.append("look") or "seen"
+    S.find_object = lambda x, seen, run, box, points: half * (0.5 if points else 1.0)
+    MD.Pack.ready = lambda self: True
+    try:
+        # brush strokes and drawn shapes without a smart mask come out as they always did
+        Y, X = np.mgrid[0:400, 0:600].astype(np.float32)
+        st = lambda y, erase=False: {"pts": [[-50, y], [50, y]], "r": 40, "feather": 0.3, "strength": 1.0, "erase": erase}
+        brush = {"type": "brush", "strokes": [st(-100), st(-100, True)]}
+        assert T.shape_mask([brush], X, Y, (600, 400), 600, 400)[100, 300] < 0.05
+        img = np.full((400, 600, 3), 0.4, np.float32)
+        f = SM.Finder(img)
+        sky = SM.new_shape("sky")
+        assert abs(f.fill(sky) - 0.5) < 0.01 and sky["size"] == [600, 400] and len(sky["mask"]) == 20
+        assert f.find("sky")[0] == sky["mask"] and calls == ["sky"], "only worked out once"
+        back = SM.new_shape("background")
+        f.fill(back)
+        m = T.shape_mask([sky], X, Y, (600, 400), 600, 400)
+        assert m[50].min() > 0.98 and m[350].max() < 0.02
+        assert np.allclose(T.shape_mask([back], X, Y, (600, 400), 600, 400)[[50, 350]].mean(1), [1, 0], atol=0.02)
+        # the same mask on the photo at half the size
+        m = T.shape_mask([sky], X / 2 - 0.25, Y / 2 - 0.25, (600, 400), 300, 200)
+        assert m[50].min() > 0.98 and m[350].max() < 0.02
+        # the brush takes away from it and adds to it, whatever comes first in the list
+        for order in (1, -1):
+            shapes = [sky, {"type": "brush", "strokes": [st(-100, True), st(100)]}][::order]
+            m = T.shape_mask(shapes, X, Y, (600, 400), 600, 400)
+            assert m[100, 300] < 0.05 and m[300, 300] > 0.95 and m[100, 20] > 0.95 and m[300, 20] < 0.05, order
+        # a mask that isn't found yet changes nothing, not even inverted
+        adj = {"name": "a", "on": True, "shapes": [SM.new_shape("sky")], "invert": True, "exposure": -2.0, "opacity": 100}
+        assert T.adjustment_mask(adj, img, {}).max() == 0
+        # copying: found again on the other photo; an object and drawn shapes keep their place
+        obj = dict(SM.new_shape("object"), box=[0, 0, 1, 1], points=[])
+        f.fill(obj)
+        params = dict(C.default_params(), local=[dict(adj, invert=False, shapes=[sky, back, obj])], spots_ref=[600, 400])
+        before = copy.deepcopy(params)
+        there = SM.for_another_photo(params)
+        assert params == before and [s["kind"] for s in SM.waiting(there)] == ["sky", "background"]
+        assert SM.placed(params["local"]) and not SM.placed([dict(adj, shapes=[sky])])
+        own = EC.fresh(TMP / "x.png")
+        own["params"].update(spots=[{"x": 5, "y": 5, "r": 9}], spots_ref=[3000, 2000])
+        src = EC.fresh(TMP / "y.png")
+        src["params"].update(local=[dict(adj, shapes=[sky])], spots_ref=[600, 400])
+        got, left = EC.merge(own, src, ["masks"])
+        assert not left and got["params"]["local"] and got["params"]["spots_ref"] == [3000, 2000]
+        src["params"]["local"][0]["shapes"].append(obj)
+        assert EC.merge(own, src, ["masks"])[1] == ["masks"]
+        # exporting finds what is waiting, and says what is missing without the models
+        info = {}
+        look = dict(C.default_params(), local=[dict(adj, invert=False, shapes=[SM.new_shape("sky")])])
+        out = BT.render(img, C.merge_params(look), [], TMP / "x.png", info=info)
+        assert out[50].mean() < 0.7 * out[350].mean() and not SM.waiting(info["params"]) and SM.waiting(look)
+        MD.Pack.ready = lambda self: False
+        try:
+            BT.render(img, C.merge_params(look), [], TMP / "x.png")
+            raise AssertionError("no error without the models")
+        except RuntimeError as e:
+            assert "smart mask" in str(e)
+        look["local"][0]["on"] = False
+        BT.render(img, C.merge_params(look), [], TMP / "x.png")          # (switched off: not needed)
+        assert SM._read("../../settings") is None
+    finally:
+        S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready = real
+
+
+@check("Smart masks: the sky model that comes with Unveil is whole, and finds a sky (needs ONNX Runtime)")
+def _():
+    import hashlib
+    import ir_smart as S
+    from unveil import models as MD, smart_masks as SM
+    f = SM.PACK.files[0]
+    data = MD.path_of(f).read_bytes()
+    assert len(data) == f.size and hashlib.sha256(data).hexdigest() == f.sha256
+    assert S._no_memory().shape == (1, 256, 1, 1)
+    if not MD.runtime_ready():
+        raise _Skip("ONNX Runtime not installed here")
+    rng = np.random.default_rng(1)                         # soft clouds over dark, rough hills
+    yy, xx = np.mgrid[0:400, 0:600].astype(np.float32)
+    soft, rough = (cv2.normalize(cv2.GaussianBlur(rng.random((400, 600), np.float32), (0, 0), r), None, 0, 1, cv2.NORM_MINMAX)
+                   for r in (25, 1.2))
+    img = np.where(yy < 240 + 25 * np.sin(xx / 70), 0.7 - 0.0006 * yy + 0.15 * soft, 0.08 + 0.3 * rough)
+    m = S.find_sky(np.repeat(img[..., None], 3, 2).astype(np.float32), MD.run)
+    assert m.shape == (400, 600) and m[:180].mean() > 0.8 and m[320:].mean() < 0.2, (m[:180].mean(), m[320:].mean())
+
+
+@check("Develop: smart mask buttons, picking an object, pasting to another photo, undo (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtTest, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    import ir_smart as S
+    from unveil import models as MD, smart_masks as SM
+    from unveil.app import MainWindow
+    Qt = QtCore.Qt
+    real = S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready
+    here, asked, hold = [], [], [False]
+
+    def find(share):
+        def f(x, *a):
+            here.append(threading.current_thread() is threading.main_thread())
+            while hold[0]:
+                time.sleep(0.005)
+            m = np.zeros(x.shape[:2], np.float32)
+            m[:int(share * x.shape[0])] = 1
+            return m
+        return f
+
+    def obj(x, seen, run, box, points):
+        asked.append((box, [tuple(p) for p in points]))
+        return find(0.2 + 0.1 * len(points))(x)
+    import threading
+    S.find_sky, S.find_subject, S.look_at, S.find_object = find(0.4), find(0.0), lambda x, run: 1, obj
+    MD.Pack.ready = lambda self: True
+    fs = [TMP / f"smart_{i}.png" for i in (1, 2)]
+    for i, f in enumerate(fs):
+        cv2.imwrite(str(f), scene(600, 400, 180 + i))
+    w = MainWindow()
+    w.resize(1100, 760)
+    w.show()
+    w.tabs.setCurrentWidget(w.develop)
+    dv, c = w.develop, w.develop.canvas
+
+    def wait(cond, secs=20):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            if cond():
+                return
+            time.sleep(0.01)
+        raise AssertionError("timed out")
+
+    def load(f):
+        dv.load(str(f))
+        wait(lambda: not dv.loading and dv.src is not None and dv.src_info.get("name") == f.name)
+    try:
+        load(fs[0])
+        dv.show_tool("masks")
+        press = {b.text(): b for b in dv.findChildren(QtWidgets.QPushButton)}
+        press["Sky"].click()
+        wait(lambda: dv._adjs())
+        a = dv._cur_adj()
+        assert a["name"] == "Sky 1" and a["shapes"][0]["mask"] and not any(here), "found outside the window's thread"
+        assert dv.show_mask_chk.isChecked() and dv.adj_lbl.text().startswith("Sky.")
+        dv._adj_slider("exposure", -1.0, False)
+        assert not dv.show_mask_chk.isChecked(), "the red goes at the first change"
+        dv._commit_edit()
+        n = len(dv._undo)
+        press["Subject"].click()                           # nothing found: no adjustment, and it says so
+        wait(lambda: "stands out" in w.status_text())
+        assert len(dv._adjs()) == 1
+        # an object: a box, then a click that adds and one that leaves out
+        press["Object"].click()
+        assert c.tool is dv.object_tool
+        wait(lambda: c.img is not None and c.size_img is not None)
+
+        def at(fx, fy):
+            q = c.to_screen(*dv._from_base([(fx * 600 - 0.5, fy * 400 - 0.5)])[0])
+            return QtCore.QPoint(round(q[0]), round(q[1]))
+        QtTest.QTest.mouseClick(c, Qt.RightButton, Qt.NoModifier, at(0.5, 0.5))
+        assert not asked and "Pick the object first" in w.status_text()
+        QtTest.QTest.mousePress(c, Qt.LeftButton, Qt.NoModifier, at(0.6, 0.7))
+        QtTest.QTest.mouseMove(c, at(0.4, 0.4))
+        w.grab()
+        QtTest.QTest.mouseRelease(c, Qt.LeftButton, Qt.NoModifier, at(0.2, 0.3))
+        wait(lambda: len(dv._adjs()) == 2)
+        assert np.allclose(asked[-1][0], [0.2, 0.3, 0.6, 0.7], atol=0.01) and dv._cur_adj()["name"] == "Object 2"
+        for btn, x in ((Qt.LeftButton, 0.7), (Qt.RightButton, 0.3)):
+            was = dv._cur_adj()["shapes"][0]["mask"]
+            QtTest.QTest.mouseClick(c, btn, Qt.NoModifier, at(x, 0.5))
+            wait(lambda: dv._cur_adj()["shapes"][0]["mask"] != was)
+        sh = dv._cur_adj()["shapes"][0]
+        assert len(dv._adjs()) == 2 and [p[2] for p in sh["points"]] == [1, 0] and len(sh["box"]) == 4
+        w.grab()
+        QtTest.QTest.keyClick(dv, Qt.Key_Escape)
+        assert c.tool is None
+        dv.toggle_mask_tool()                              # "Edit shapes" goes on with the object
+        assert c.tool is dv.object_tool and len(dv.object_points_view()) == 2
+        dv._commit_edit()
+        assert len(dv._undo) > n
+        dv.undo()
+        assert c.tool is None
+        dv.redo()
+        assert len(dv._adjs()) == 2
+        # pasted on another photo: its own sky, in the same undo step; what is found for a photo left meanwhile is dropped
+        dv.copy_settings()
+        load(fs[1])
+        assert not dv.show_mask_chk.isChecked()
+        S.find_sky = find(0.7)
+        hold[0] = True
+        dv.paste_settings()
+        assert [s["kind"] for s in SM.waiting(dv.params)] == ["sky"]
+        dv.selected_adj = 0
+        dv._show_adj()
+        assert "Being found" in dv.adj_lbl.text()
+        n = len(dv._undo)
+        hold[0] = False
+        wait(lambda: not SM.waiting(dv.params))
+        dv._commit_edit()
+        assert len(dv._undo) == n, "finding it isn't a step of its own"
+        mine = dv.params["local"][0]["shapes"][0]["mask"]
+        assert mine != a["shapes"][0]["mask"]
+        dv.undo()
+        assert not dv._adjs()
+        dv.redo()
+        assert dv.params["local"][0]["shapes"][0]["mask"] == mine
+        hold[0] = True
+        press["Sky"].click()
+        load(fs[0])
+        hold[0] = False
+        wait(lambda: not dv._smart_busy)
+        app.processEvents()
+        assert len(dv._adjs()) == 2 and dv.params["local"][0]["shapes"][0]["mask"] == a["shapes"][0]["mask"]
+    finally:
+        hold[0] = False
+        S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready = real
+        dv.flush_settings()
+        w.server.close()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+# ================================================================ 1.20: noise reduction of RAW files
+@check("AI noise reduction: tiles without seams, the photo's own colours, highlights, stopping")
+def _ai_noise_tiles():
+    import threading
+    import ir_denoise as D
+    big = cv2.resize(scene(400, 300, 3), (1000, 800), interpolation=cv2.INTER_CUBIC)
+    img = (cv2.GaussianBlur(big, (0, 0), 2).astype(np.uint16) * 200 + 3000).astype(np.uint16)
+    seen, steps = [], []
+
+    def same(x):
+        seen.append((x.shape, x.dtype, float(x.min()), float(x.max())))
+        return x
+    out = D.reduce_noise(img, same, progress=steps.append)
+    assert out.shape == img.shape and out.dtype == np.uint16
+    assert np.abs(out.astype(int) - img).max() < 40, np.abs(out.astype(int) - img).max()
+    assert len(seen) == 4 and steps[-1] == 1 and sorted(steps) == steps
+    assert all(s[0] == (1, 3, D.TILE, D.TILE) and s[1] == np.float32 and 0 <= s[2] and s[3] <= 1 for s in seen)
+    # a model that shifts the colours: they come back
+    tint = np.array([1.15, 1.0, 0.8], np.float32).reshape(1, 3, 1, 1)
+    out = D.reduce_noise(img, lambda x: np.clip(x * tint, 0, 1))
+    off = np.abs(out.reshape(-1, 3).mean(0) / img.reshape(-1, 3).mean(0) - 1).max()
+    assert off < 0.01, off
+    # developed darker (RAW): the model sees it at normal brightness, and what is above white is kept
+    ramp = np.repeat(np.linspace(0, 65535, 900, dtype=np.uint16)[None, :, None], 300, 0).repeat(3, 2).copy()
+    seen.clear()
+    out = D.reduce_noise(ramp, same, headroom=4.0)
+    assert seen[0][3] == 1.0 and np.abs(out.astype(int) - ramp).max() < 150, np.abs(out.astype(int) - ramp).max()
+    tiny = img[:40, :50]
+    assert np.abs(D.reduce_noise(tiny, same).astype(int) - tiny).max() < 40
+    stop = threading.Event()
+    stop.set()
+    for bad, want in ((lambda: D.reduce_noise(img, same, stop=stop), D.Stopped),
+                      (lambda: D.reduce_noise(img, lambda x: x * np.nan), RuntimeError)):
+        try:
+            bad()
+        except want:
+            continue
+        raise AssertionError("went on")
+
+
+class _FakeNoiseModel:
+    """The AI noise reduction without its model: smooths the photo, and can be held up."""
+
+    def __enter__(self):
+        import threading
+        import types
+        from unveil import ai_noise as NR
+        self.NR, self.runs, self.go, self.there = NR, 0, threading.Event(), True
+        self.go.set()
+        self.was = NR.PACK, NR.models.run
+        NR.PACK = types.SimpleNamespace(ready=lambda: self.there, missing_bytes=lambda: 0)
+
+        def run(name, inputs, outputs=None):
+            self.go.wait(20)
+            self.runs += 1
+            return [cv2.GaussianBlur(inputs["input"][0].transpose(1, 2, 0), (0, 0), 3).transpose(2, 0, 1)[None]]
+        NR.models.run = run
+        return self
+
+    def __exit__(self, *_):
+        self.go.set()
+        self.NR.PACK, self.NR.models.run = self.was
+        self.NR._kept.clear()
+        for f in self.NR.folder().glob("*"):
+            f.unlink()
+
+
+@check("RAW noise reduction: old edits unchanged, High quality, the AI's result is kept, batch and slideshow")
+def _noise_methods():
+    import ir_hotpixel_fix as H_
+    from unveil import batch as BT
+    from unveil import edit_copy as EC
+    from unveil import ir_thumbs as IT
+    assert C.default_params()["nr_method"] == "standard" and C.merge_params({"nr_lum": 5})["nr_method"] == "standard"
+    f = TMP / "noise_a.NEF"
+    f.write_bytes(b"noise" * 5000)
+    real, clean = H_.RawFrame, C.clean_raw_frame
+    H_.RawFrame, C.clean_raw_frame = _fake_raw(6), lambda *a: 0
+    with _FakeNoiseModel() as m:
+        NR = m.NR
+        try:
+            hr = C.RAW_HEADROOM
+            plain = C.load_photo(f, headroom=hr, denoise=False)[0]
+            std, hq = C.load_photo(f, headroom=hr)[0], C.load_photo(f, headroom=hr, denoise="hq")[0]
+            assert np.array_equal(std, H_.denoise(plain, 1.0, 1.0)) and np.array_equal(hq, H_.denoise_hq(plain, 1.0, 1.0))
+            got, info = NR.load(f, headroom=hr)
+            assert np.array_equal(got, std) and info["nr"] == "standard"
+            got, info = NR.load(f, headroom=hr, method="nind", wait=False)      # not done yet: High quality
+            assert np.array_equal(got, hq) and info["nr"] == "hq" and not m.runs
+            ai, info = NR.load(f, headroom=hr, method="nind")
+            n = m.runs
+            assert n and info["nr"] == "nind" and info["headroom"] == hr and not np.array_equal(ai, hq)
+            moved = TMP / "noise_b.NEF"
+            f.rename(moved)                                                    # renamed: it is still known
+            again, info = NR.load(moved, headroom=hr, method="nind", wait=False)
+            assert np.array_equal(again, ai) and m.runs == n and info["name"] == moved.name
+            f = moved
+            grey, info = NR.load(f, headroom=hr, method="nind", mono=True)
+            assert m.runs > n and info["mono"] and (grey[..., 0] == grey[..., 2]).all()
+            # saving many photos: the same as Develop shows; without the model it says what to do
+            s = {"params": {"nr_method": "nind"}, "raw_wb": "Camera"}
+            out = BT.developed(f, s)[0]
+            n = m.runs
+            assert np.array_equal(BT.developed(f, s)[0], out) and m.runs == n
+            assert not np.array_equal(BT.developed(f, {"params": {}, "raw_wb": "Camera"})[0], out)
+            for x in NR.folder().glob("*"):
+                x.unlink()
+            m.there = False
+            done, failed = BT.develop_many([(f, s, TMP / "noise_out.png")])
+            assert not done and "Settings > AI models" in failed[0][1], failed
+            recipe, IT.recipe = IT.recipe, lambda *a: (f, s)
+            try:
+                assert IT.full_picture(f).dtype == np.uint8                    # a slideshow goes on without it
+            finally:
+                IT.recipe = recipe
+            m.there = True
+            # a damaged or missing result is made again; a full disk doesn't lose it
+            ai = NR.load(f, headroom=hr, method="nind")[0]
+            x = next(NR.folder().glob("*.npy"))
+            x.write_bytes(b"rubbish")
+            assert np.array_equal(NR.load(f, headroom=hr, method="nind")[0], ai)
+            for x in NR.folder().glob("*"):
+                x.unlink()
+            save, NR.np.save = NR.np.save, lambda *a, **k: (_ for _ in ()).throw(OSError(28, "full"))
+            try:
+                NR.load(f, headroom=hr, method="nind")
+            finally:
+                NR.np.save = save
+            assert not list(NR.folder().glob("*"))
+            assert np.array_equal(NR.load(f, headroom=hr, method="nind", wait=False)[0], ai)
+            # only the newest fit
+            keep, NR.KEEP_MB = NR.KEEP_MB, 0
+            try:
+                NR.load(f, headroom=hr, method="nind", mono=True)
+                NR.load(f, headroom=hr, method="nind", soft=True)
+                assert len(list(NR.folder().glob("*.npy"))) == 1
+            finally:
+                NR.KEEP_MB = keep
+        finally:
+            H_.RawFrame, C.clean_raw_frame = real, clean
+    new, _left = EC.merge({"params": {}}, {"params": {"nr_method": "hq"}}, ["detail"])
+    assert new["params"]["nr_method"] == "hq"
+
+
+@check("RAW noise reduction in Develop: shown while the AI works, finished, stopped, undone, failed, saving")
+def _noise_develop():
+    from PySide6 import QtWidgets
+    from unveil import develop_noise as DN
+    from unveil import develop_store as DS
+    from unveil import develop_tab as DV
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class Main(QtWidgets.QWidget):
+        def status_text(self):
+            return ""
+    f, g = TMP / "noise_dev.NEF", TMP / "noise_dev2.NEF"
+    f.write_bytes(b"dev1" * 5000)
+    g.write_bytes(b"dev2" * 5000)
+    calls = []
+
+    def fake(path, mp=None, raw_wb="as-shot", headroom=1.0, denoise=True, soft_gamut=False, mono=False, **k):
+        calls.append(denoise)
+        return (scene(300, 200).astype(np.uint16) * 60), {"path": str(path), "name": Path(path).name, "kind": "raw",
+                                                          "headroom": headroom, "soft_gamut": soft_gamut, "mono": mono}
+    load, C.load_photo = C.load_photo, fake
+    ensure, ask = DN.ensure, QtWidgets.QMessageBox.question
+    dv = None
+
+    def until(what, secs=20):
+        t0 = time.time()
+        while not what():
+            assert time.time() - t0 < secs, (calls, dv.src_info.get("nr"), dv.noise_state.text())
+            app.processEvents()
+            time.sleep(0.01)
+
+    def pick(name):
+        dv.noise_box.setCurrentText(name)
+        dv.noise_box.activated.emit(dv.noise_box.currentIndex())
+    with _FakeNoiseModel() as m:
+        try:
+            dv = DV.DevelopTab(Main())
+            shown = lambda: None if dv.loading else dv.src_info.get("nr")          # noqa: E731
+            dv.show_tool("adjust")                               # (another test may have left it at Crop)
+            dv.load(f)
+            until(lambda: shown() == "standard")
+            assert calls == [True] and dv.noise_box.currentText() == "Standard" and not dv.noise_state.text()
+            pick("High quality")
+            until(lambda: shown() == "hq")
+            assert calls[1:] == ["hq"]
+            dv._commit_edit()
+            # no download: the choice stays as it was
+            m.there = False
+            DN.ensure = lambda *a: False
+            pick("AI (NIND)")
+            assert dv.params["nr_method"] == "hq" and dv.noise_box.currentText() == "High quality"
+            DN.ensure = ensure
+            m.there = True
+            # High quality is shown while the AI works; then its photo, by itself
+            m.go.clear()
+            pick("AI (NIND)")
+            assert shown() == "hq" and dv._noise_job and "High quality" in dv.noise_state.text() and dv._noise_tasks()
+            asked = []
+            QtWidgets.QMessageBox.question = lambda *a, **k: asked.append(a[2]) or QtWidgets.QMessageBox.No
+            assert not dv._noise_settled("Save") and "isn't finished" in asked[0]
+            dv.crop_mode = True                                  # not in the middle of cropping
+            m.go.set()
+            until(lambda: dv._noise_job is None)
+            assert shown() == "hq" and "leave Crop" in dv.noise_state.text()
+            dv.crop_mode = False
+            until(lambda: shown() == "nind")
+            assert dv._noise_settled("Save") and not dv.noise_state.text() and not dv._noise_tasks()
+            n = m.runs
+            dv._commit_edit()
+            dv.undo()
+            until(lambda: shown() == "hq")
+            assert dv.noise_box.currentText() == "High quality"
+            dv.redo()
+            until(lambda: shown() == "nind")
+            assert m.runs == n                                   # kept, so at once
+            dv.apply_preset(next(p["name"] for p in C.BUILTIN_PRESETS if p["name"].startswith("Red/blue swap")))
+            assert dv.params["nr_method"] == "nind" and not dv.loading
+            # another photo starts with Standard, and stops the AI's work on the one being left
+            dv.load(g)
+            until(lambda: shown() == "standard")
+            m.go.clear()
+            pick("AI (NIND)")
+            until(lambda: shown() == "hq" and dv._noise_job)
+            job = dv._noise_job
+            dv.load(f)
+            assert job["stop"].is_set() and dv._noise_job is None
+            m.go.set()
+            until(lambda: shown() == "nind")                     # remembered with the photo's edit
+            # the AI can't do it: said once, High quality stays
+            dv.load(g)
+            run, m.NR.models.run = m.NR.models.run, lambda *a, **k: [np.full((1, 3, 768, 768), np.nan, np.float32)]
+            until(lambda: dv._noise_failed is not None)
+            assert shown() == "hq" and dv._noise_job is None and "didn't work" in dv.noise_state.text()
+            m.NR.models.run = run
+            pick("AI (NIND)")
+            until(lambda: shown() == "nind")
+            dv._reset_keys(["nr_method"])
+            until(lambda: shown() == "standard")
+        finally:
+            C.load_photo, DN.ensure, QtWidgets.QMessageBox.question = load, ensure, ask
+            if dv is not None:
+                dv.close()
+            for p in (f, g):
+                DS.forget(p)
+
+
+@check("Optional models: download, checksum, cancel, damaged file")
+def _models_download():
+    import hashlib
+    import threading
+    from unveil import models as MD
+    d = TMP / "model_source"
+    d.mkdir()
+    data = np.random.default_rng(1).bytes(700_000)
+    (d / "a.onnx").write_bytes(data)
+    good = hashlib.sha256(data).hexdigest()
+    url = (d / "a.onnx").as_uri()
+    old = MD.runtime_ready
+    MD.runtime_ready = lambda: True                       # (nothing is installed by a test)
+    try:
+        f = MD.File("a.onnx", url, good, len(data))
+        pack = MD.Pack("test", "Test", (f,), licence="MIT", credit="Somebody")
+        assert not pack.ready() and pack.missing_bytes() == len(data)
+        stop = threading.Event()
+        stop.set()
+        try:
+            pack.download(stop=stop)
+            raise AssertionError("not cancelled")
+        except MD.Stopped:
+            pass
+        seen = []
+        pack.download(lambda n, total: seen.append((n, total)))
+        assert pack.ready() and pack.missing_bytes() == 0 and seen[-1] == (len(data), len(data))
+        assert "MIT" in (MD.folder() / "test-licence.txt").read_text(encoding="utf-8")
+        assert not list(MD.folder().glob("*.part"))
+        (MD.folder() / "a.onnx").write_bytes(b"x" * len(data))      # damaged later: found out when it is loaded
+        rt, MD._runtime = MD._runtime, lambda: None
+        try:
+            MD.session("a.onnx")
+            raise AssertionError("a damaged model was used")
+        except AttributeError:
+            raise AssertionError("the runtime was reached before the checksum")
+        except RuntimeError as e:
+            assert "damaged" in str(e)
+        finally:
+            MD._runtime = rt
+        assert not pack.ready()
+        MD.runtime_ready = lambda: False                      # OpenCV runs this one
+        cv = MD.Pack("test", "Test", (f,), licence="MIT", runtime=False)
+        assert cv.missing_bytes() == len(data)
+        cv.download()
+        assert cv.ready() and MD.checked("a.onnx") == MD.folder() / "a.onnx"
+        assert "ONNX" not in (MD.folder() / "test-licence.txt").read_text(encoding="utf-8")
+        assert not pack.ready() and pack.missing_bytes() == MD.RUNTIME_BYTES
+        cv.remove()
+        MD.runtime_ready = lambda: True
+        import zipfile
+        with zipfile.ZipFile(d / "a.zip", "w", zipfile.ZIP_DEFLATED) as z:      # a model inside a zip
+            z.writestr("m/a.onnx", data)
+            z.writestr("../evil.txt", "x")
+        zb = (d / "a.zip").read_bytes()
+        zf = dict(url=(d / "a.zip").as_uri(), size=len(data), download_size=len(zb),
+                  download_sha256=hashlib.sha256(zb).hexdigest())
+        zp = MD.Pack("test", "Test", (MD.File("z.onnx", sha256=good, inside="m/a.onnx", **zf),))
+        assert zp.missing_bytes() == len(zb)
+        zp.download(lambda n, total: seen.append((n, total)))
+        assert zp.ready() and seen[-1] == (len(zb), len(zb)) and (MD.folder() / "z.onnx").read_bytes() == data
+        zp.remove()
+        for inside, sha in (("m/none.onnx", good), ("m/a.onnx", "0" * 64)):
+            try:
+                MD.Pack("test", "Test", (MD.File("z.onnx", sha256=sha, inside=inside, **zf),)).download()
+                raise AssertionError("a wrong file was taken out of the zip")
+            except RuntimeError:
+                pass
+        assert not list(MD.folder().glob("z.onnx*")) and not list(TMP.rglob("evil.txt"))
+        bad = MD.Pack("test", "Test", (MD.File("b.onnx", url, "0" * 64, len(data)),))
+        try:
+            bad.download()
+            raise AssertionError("a wrong checksum was accepted")
+        except RuntimeError as e:
+            assert "one piece" in str(e)
+        assert not (MD.folder() / "b.onnx").exists()
+        pack.download()
+        pack.remove()
+        assert not (MD.folder() / "a.onnx").exists()
+    finally:
+        MD.runtime_ready = old
+        MD.PACKS.pop("test", None)
+
+
+def _drawn_face(spots=(), size=520):
+    """A made-up face (nobody's): skin with a little grain, eyes and a mouth, dark spots; and its row as find() gives it."""
+    rng = np.random.default_rng(3)
+    img = np.full((size, size, 3), (205, 160, 140), np.float32) + cv2.GaussianBlur(rng.normal(0, 6, (size, size, 3)), (0, 0), 1.5)
+    for x, y, r in [(200, 210, 14), (320, 210, 14), (245, 285, 5), (275, 285, 5)]:
+        cv2.circle(img, (x, y), r, (50, 40, 40), -1, cv2.LINE_AA)
+    cv2.ellipse(img, (260, 350), (45, 9), 0, 0, 360, (150, 70, 70), -1, cv2.LINE_AA)
+    for x, y, r in spots:
+        cv2.circle(img, (x, y), r, (130, 85, 75), -1, cv2.LINE_AA)
+    img = np.clip(cv2.GaussianBlur(img, (0, 0), 1), 0, 255).astype(np.uint8)
+    return img, np.array([110, 90, 300, 340, 200, 210, 320, 210, 260, 280, 215, 350, 305, 350, 0.95], np.float32)
+
+
+@check("faces: blemishes on the skin, not the eyes, nose or mouth, also in infrared colours and on a leaning head")
+def _():
+    import ir_faces as FA
+    spots = [(165, 290, 5), (345, 300, 6), (255, 140, 5)]
+    img, face = _drawn_face(spots)
+    clean = _drawn_face()[0]
+
+    def same(got, want):
+        return len(got) == len(want) and all(any(abs(x - a) < 3 and abs(y - b) < 3 and c <= r < 3 * c + 4 for x, y, r in got)
+                                             for a, b, c in want)
+    assert FA.blemishes(clean, face) == []
+    assert same(FA.blemishes(img, face), spots), FA.blemishes(img, face)
+    for other in (img.astype(np.uint16) * 257, img.astype(np.float32) / 255, img[..., ::-1].copy(),
+                  (img * np.array([1.0, 0.3, 0.35])).astype(np.uint8)):          # (red all over, as from an infrared camera)
+        assert same(FA.blemishes(other, face), spots), (other.dtype, FA.blemishes(other, face))
+    # twice as large: the same spots
+    big = face.copy()
+    big[:14] *= 2
+    got = FA.blemishes(cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC), big)
+    assert same([(x / 2, y / 2, r / 2) for x, y, r in got], spots), got
+    # the head leans: the points turn, the box stays upright
+    m = cv2.getRotationMatrix2D((260, 260), 25, 1)
+    turn = lambda x, y: tuple(m @ (x, y, 1))
+    lean = face.copy()
+    lean[4:14] = np.concatenate([turn(*p) for p in face[4:14].reshape(5, 2)])
+    cx, cy = turn(260, 260)
+    lean[:2] = cx - 150, cy - 170
+    got = FA.blemishes(cv2.warpAffine(img, m, (520, 520), borderMode=cv2.BORDER_REPLICATE), lean)
+    assert same(got, [(*turn(x, y), r) for x, y, r in spots]), got
+    assert len(FA.avoid(face)) == 4
+    # too small, and hanging over the edge of the photo
+    small = face.copy()
+    small[:14] *= 0.25
+    assert FA.blemishes(cv2.resize(img, (130, 130), interpolation=cv2.INTER_AREA), small) == []
+    FA.blemishes(img[200:, 150:], face - np.array([150, 200, 0, 0] + [150, 200] * 5 + [0], np.float32))
+    # a photo without a face
+    assert FA.available() and FA.find(np.full((300, 400, 3), 120, np.uint8)) == [] and FA.find(np.zeros((8, 8, 3), np.uint8)) == []
+
+
+@check("faces: groups of one person each, however many faces")
+def _():
+    import ir_faces as FA
+    rng = np.random.default_rng(5)
+    who = rng.normal(size=(12, 128))
+    who /= np.linalg.norm(who, axis=1, keepdims=True)
+    ids = rng.integers(0, 10, 400)
+    ids[:2] = 10, 11                                             # two who are seen once
+    v = who[ids] + rng.normal(size=(400, 128)) * 0.06
+    v = (v / np.linalg.norm(v, axis=1, keepdims=True)).astype(np.float32)
+    was = FA.MOST_AT_ONCE
+    try:
+        for FA.MOST_AT_ONCE in (was, 250):                       # all at once, and the later ones joining
+            g = FA.group(v)
+            assert sorted(i for x in g for i in x) == list(range(400)) and len(g) == 12, len(g)
+            assert all(len(set(ids[x])) == 1 for x in g) and [len(x) for x in g] == sorted(map(len, g), reverse=True)
+    finally:
+        FA.MOST_AT_ONCE = was
+    assert FA.group([]) == [] and FA.group(v[:1]) == [[0]]
+    assert FA.likeness(v[ids == 1], v[ids == 1]) > FA.SAME_GROUP > FA.SAME_PERSON > FA.likeness(v[ids == 1], v[ids == 2])
+
+
+@check("Develop: Find blemishes heals them as ordinary spots, one step to undo, nothing for another photo (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    import ir_faces as FA
+    from unveil import develop_store as DS, edit_history as EH
+    from unveil.app import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def wait(ok, what):
+        t = time.time()
+        while time.time() - t < 30 and not ok():
+            app.processEvents()
+            time.sleep(0.01)
+        app.processEvents()
+        assert ok(), what
+    spots = [(165, 290, 5), (345, 300, 6), (255, 140, 5)]
+    img, face = _drawn_face(spots)
+    a, b = TMP / "blem_a.png", TMP / "blem_b.png"
+    cv2.imwrite(str(a), img[..., ::-1])
+    cv2.imwrite(str(b), scene(300, 200))
+    find, faces = FA.find, [face]
+    FA.find = lambda rgb: [f * np.array([rgb.shape[1] / 520] * 14 + [1], np.float32) for f in faces]
+    w = MainWindow()
+    said = []
+    try:
+        dv = w.develop
+        dv.status.connect(said.append)
+        dv.find_blemishes()
+        assert "Open a photo" in said[-1]
+        dv.load(a)
+        wait(lambda: dv.base is not None and not dv.loading and not dv.provisional, "the photo didn't open")
+        dv.blem_btn.click()
+        assert not dv.blem_btn.isEnabled()
+        wait(dv.blem_btn.isEnabled, "no answer")
+        got = dv.params["spots"]
+        assert len(got) == 3 and all(s["kind"] == "heal" for s in got) and "Healed 3 spots on 1 face" in said[-1], (got, said[-1])
+        k, (W, H_) = dv._ref_scale()[1], dv._base_wh()
+        for s in got:
+            x, y = s["x"] * k + W / 2, s["y"] * k + H_ / 2
+            assert any(abs(x - p) < 3 and abs(y - q) < 3 for p, q, _r in spots), (x, y)
+            # healed from other skin, not from a spot, an eye or the mouth
+            sx, sy, r = s["sx"] * k + W / 2, s["sy"] * k + H_ / 2, s["r"] * k
+            assert all(np.hypot(sx - p, sy - q) >= r for p, q, _r in spots + FA.avoid(face)), (sx, sy)
+        assert EH._spots([], got) == "3 spots removed"
+        dv.blem_btn.click()                                      # once more: they are there already
+        wait(dv.blem_btn.isEnabled, "no answer")
+        assert len(dv.params["spots"]) == 3 and "no more blemishes" in said[-1], said[-1]
+        dv.undo_spot()
+        assert not dv.params["spots"]
+        faces[:] = []
+        dv.blem_btn.click()
+        wait(dv.blem_btn.isEnabled, "no answer")
+        assert "No face found" in said[-1] and not dv.params["spots"]
+        faces[:] = [face]
+        dv.blem_btn.click()                                      # another photo is opened meanwhile
+        dv.load(b)
+        wait(lambda: dv.src_info.get("path") == str(b) and dv.base is not None and not dv.loading and not dv.provisional and dv.blem_btn.isEnabled(),
+             "the other photo didn't open")
+        t = time.time()
+        while time.time() - t < 0.5:
+            app.processEvents()
+        assert not dv.params.get("spots"), "the spots went to the other photo"
+        FA.find = lambda rgb: 1 / 0
+        dv.blem_btn.click()
+        wait(dv.blem_btn.isEnabled, "no answer after an error")
+        assert "failed" in said[-1]
+    finally:
+        FA.find = find
+        w._close_confirmed = True
+        w.close()
+        DS.forget(a)
+        DS.forget(b)
+
+
+def _person(n, seed=0):
+    """A made-up description of person n's face, a little different for every seed."""
+    v = np.random.default_rng(n).normal(size=128)
+    v = v / np.linalg.norm(v) + np.random.default_rng(1000 * n + seed).normal(size=128) * 0.03
+    return (v / np.linalg.norm(v)).astype(np.float32)
+
+
+@check("people: names, suggestions, Not them, Undo, photos read again or renamed, a damaged file")
+def _():
+    import sqlite3
+    from unveil import people as PP
+    d = TMP / "people"
+    d.mkdir()
+    pic = cv2.imencode(".jpg", np.full((8, 8, 3), 90, np.uint8))[1].tobytes()
+    f = [d / f"{i}.jpg" for i in range(6)]
+    for p in f:
+        p.write_bytes(b"x")
+    st = PP.PeopleStore(d / "people.db")
+    face = lambda n, seed, x=0.1: (x, 0.1, 0.2, 0.3, _person(n, seed), pic)
+    assert st.unread(f + [d / "gone.jpg"]) == f
+    for i, who in enumerate([(1, 2), (1,), (1,), (2,), (3,), ()]):
+        st.put(f[i], st.stamp(f[i]), [face(n, i, 0.1 + 0.5 * j) for j, n in enumerate(who)])
+    assert st.unread(f) == [] and st.counts() == (6, 6) and st.picture(1).shape == (8, 8, 3) and st.picture(99) is None
+    g = st.groups()
+    assert [len(x) for x, _l in g] == [3, 2, 1] and all(like is None for _x, like in g), g
+    ones, twos = g[0][0], g[1][0]
+    for bad in ("", "  "):
+        try:
+            st.give_name(ones, bad)
+            raise AssertionError("no name was accepted")
+        except ValueError:
+            pass
+    # a name for some; the rest of that person is suggested, never named by itself
+    p = st.give_name(ones[:2], " Anna ")
+    assert st.people() == [(p, "Anna", ones[:2])] and st.find("anna") == p
+    assert dict((tuple(x), like) for x, like in st.groups())[(ones[2],)] == p
+    assert st.names_in([f[0]]) == ["Anna"] and st.names_in([f[2]]) == [] and st.names_in([None, f[0], f[1]]) == ["Anna"]
+    before, names = st.state([ones[2]]), st.names()
+    st.not_them([ones[2]], p)
+    assert dict((tuple(x), like) for x, like in st.groups())[(ones[2],)] is None, "suggested again"
+    st.put_back(before)
+    assert dict((tuple(x), like) for x, like in st.groups())[(ones[2],)] == p
+    # one name for two groups puts them together; Undo parts them again
+    q = st.give_name(twos, "Bo")
+    before, names = st.state(ones[:2]), st.names()
+    st.rename_person(p, "BO")
+    assert [(i, n, len(x)) for i, n, x in st.people()] == [(q, "Bo", 4)] and st.names_in([f[0]]) == ["Bo"]
+    now = st.names()
+    st.put_back(before, {i: n for i, n in names.items() if now.get(i) != n})
+    assert st.people() == [(p, "Anna", ones[:2]), (q, "Bo", twos)]
+    st.rename_person(q, "Bodil")
+    st.not_them(twos, q)                                         # nobody left: the name goes too
+    assert [n for _i, n, _x in st.people()] == ["Anna"] and st.find("Bodil") is None
+    # not a person: gone from the groups, also after the photo is read again
+    three = st.groups()[-1][0]
+    st.hide(three)
+    assert st.counts() == (6, 5) and all(x != three for x, _l in st.groups())
+    st.put(f[4], "new", [face(3, 9)])
+    assert st.counts() == (6, 5)
+    # the photo changed: the face in the same place keeps its name, a new one has none
+    st.put(f[0], "new", [face(2, 7, 0.62), face(1, 7, 0.12), face(4, 7, 0.4)])
+    assert st.names_in([f[0]]) == ["Anna"] and f[0] in st.unread(f)
+    at = {x: n for x, n in st._all("SELECT round(x, 2), people.name FROM faces LEFT JOIN people ON person = people.id WHERE photo = ?",
+                                   (PP.key(f[0]),))}
+    assert at == {0.62: None, 0.12: "Anna", 0.4: None}, at
+    # two photos swap their names, and one takes the name of a photo that is gone
+    st.renamed({f[0]: f[4], f[4]: f[0], f[3]: f[5]})
+    assert st.names_in([f[4]]) == ["Anna"] and st.names_in([f[0]]) == [] and st.counts()[0] == 5
+    ids = next(x for _i, n, x in st.people() if n == "Anna")
+    assert set(st.photos_of(ids).values()) == {str(f[4]), str(f[1])}
+    st.close()
+    st = PP.PeopleStore(d / "people.db")                         # it was all saved
+    assert st.names_in([f[4]]) == ["Anna"]
+    st.forget_all()
+    assert st.counts() == (0, 0) and not st.people() and st.groups() == [] and pic not in (d / "people.db").read_bytes()
+    st.close()
+    (d / "people.db").write_bytes(b"not a database" * 300)
+    st = PP.PeopleStore(d / "people.db")
+    assert st.counts() == (0, 0) and list(d.glob("*.bad*"))
+    st.close()
+    sqlite3.connect(d / "people.db").close()
+
+
+@check("people: off until agreed, the window from download to search, album, Undo and delete (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    import ir_faces as FA
+    from unveil import albums as AL, models as MD, people as PP, rename as RN
+    from unveil.app import MainWindow
+    from unveil.people_window import DATA, PeopleDialog
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def wait(ok, what):
+        t = time.time()
+        while time.time() - t < 30 and not ok():
+            app.processEvents()
+            time.sleep(0.01)
+        app.processEvents()
+        assert ok(), what
+    d = TMP / "people_lib"
+    d.mkdir()
+    for name, grey in (("a1", 60), ("a2", 62), ("a3", 64), ("b1", 160), ("b2", 162), ("none", 250)):
+        cv2.imwrite(str(d / f"{name}.jpg"), np.full((200, 300, 3), grey, np.uint8))
+    (d / "broken.jpg").write_bytes(b"\xff\xd8nothing")
+
+    class Pack:                                                  # stands in for the download
+        licence, link, here, asked = "Apache 2.0", "https://example.org", False, 0
+        ready = lambda self: self.here
+        missing_bytes = lambda self: 0 if self.here else 38696353
+
+        def download(self, progress=None, stop=None):
+            self.asked += 1
+            if self.asked == 1:
+                raise RuntimeError("No internet, for the test.")
+            progress(5, 10)
+            self.here = True
+
+        def remove(self):
+            self.here = False
+
+    class Recogniser:                                            # tells the made-up people apart by their grey
+        def __init__(self, path):
+            pass
+
+        def describe(self, rgb, face):
+            return _person(int(rgb.mean() > 100) + 1, int(rgb.mean()))
+    were = PP.PACK, FA.Recogniser, FA.find, MD.checked
+    pack = PP.PACK = Pack()
+    FA.Recogniser, MD.checked = Recogniser, lambda name: name
+    FA.find = lambda rgb: [np.array([90, 50, 60, 80] + [100, 70] * 5 + [0.9], np.float32)] if rgb.mean() < 220 else []
+    PP._STORE = None
+    db = core.data_dir() / "people.db"
+    w = MainWindow()
+    lib = w.library
+    win = []
+
+    def dialog():
+        """The window as show_people() opens it, without waiting for it to close."""
+        ex, PeopleDialog.exec = PeopleDialog.exec, lambda self: (self.show(), win.append(self))
+        dl, PeopleDialog.deleteLater = PeopleDialog.deleteLater, lambda self: None
+        try:
+            lib.people_btn.click()
+        finally:
+            PeopleDialog.exec, PeopleDialog.deleteLater = ex, dl
+        return win[-1]
+    rows = lambda p: [p.list.item(i).text().replace("\n", ", ") for i in range(p.list.count())]
+    try:
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        lib.add_root(d)
+        lib.open_folder(d)
+        wait(lambda: len(getattr(lib, "entries", [])) == 7, "the folder wasn't read")
+        assert not db.exists() and not PP.known(), "something was stored before it was turned on"
+        p = dialog()
+        assert p.pages.currentIndex() == 0 and "39 MB" in p.on_btn.text() and not pack.asked and not db.exists()
+        p.on_btn.click()                                         # the first try fails, and says so
+        wait(lambda: not p.downloading, "the download never ended")
+        assert "No internet" in p.size_lbl.text() and p.on_btn.isEnabled() and not PP.is_on()
+        p.on_btn.click()
+        wait(lambda: p.pages.currentIndex() == 1 and p.scan_btn.isEnabled(), "it didn't turn on")
+        assert PP.is_on() and "7 photos in people_lib not looked at" in p.scan_lbl.text(), p.scan_lbl.text()
+        p.scan_btn.click()
+        assert any("Looking for faces" in t for t, _s in lib.busy_tasks())
+        wait(lambda: not lib.people.left and p.list.count() == 2, "the faces weren't found")
+        assert rows(p) == ["No name yet, 3 faces", "No name yet, 2 faces"], rows(p)
+        assert "5 faces in 6 photos" in p.scan_lbl.text() and "1 couldn't be read" in p.scan_lbl.text(), p.scan_lbl.text()
+        # a name; the next group is then ready for its own
+        assert not p.name_btn.isEnabled()
+        p.name.setText("Anna")
+        p.name_btn.click()
+        wait(lambda: rows(p) == ["Anna, 3 faces", "No name yet, 2 faces"], rows(p))
+        assert p.list.currentRow() == 1 and p.name.text() == ""
+        e = next(e for e in lib.entries if Path(e["path"]).name == "a1.jpg")
+        assert e["people"] == ["Anna"]
+        # one face isn't Anna; Undo
+        p.list.setCurrentRow(0)
+        assert not p.not_btn.isEnabled() and p.not_btn.text() == "Not Anna"
+        p.grid.item(0).setSelected(True)
+        p.not_btn.click()
+        wait(lambda: "Anna, 2 faces" in rows(p), rows(p))
+        assert e["people"] == [] and not any(r.startswith("Anna?") for r in rows(p)), rows(p)
+        p.undo_btn.click()
+        wait(lambda: "Anna, 3 faces" in rows(p), rows(p))
+        assert e["people"] == ["Anna"] and p.undo_btn.isEnabled()
+        # a face taken off without a "not": suggested, and Yes puts it back
+        faces = p.list.item(0).data(DATA)[2]
+        with PP.store().lock, PP.store().db:
+            PP.store().db.execute("UPDATE faces SET person = NULL WHERE id = ?", (faces[0],))
+            PP.store()._changed()
+        p.fill()
+        wait(lambda: "Anna?, 1 face" in rows(p), rows(p))
+        p.list.setCurrentRow(rows(p).index("Anna?, 1 face"))
+        assert not p.yes_btn.isHidden() and p.yes_btn.text() == "Yes, Anna"
+        p.yes_btn.click()
+        wait(lambda: "Anna, 3 faces" in rows(p), rows(p))
+        # an album, and the search
+        p.list.setCurrentRow(0)
+        p.album_btn.click()
+        assert "Made the album Anna with 3 photos" in p.note.text() and len(AL.store().photos(AL.store().find("Anna"))) == 3
+        p.show_btn.click()
+        wait(lambda: lib.count_lbl.text().startswith("3 shown"), lib.count_lbl.text())
+        assert lib.search.text() and not p.isVisible()
+        # renamed: the name stays with the photo, and a folder read again still has it
+        assert lib._run_rename([RN.Row((d / "a1.jpg",), ("z1.jpg",))], False) or True
+        wait(lambda: not lib.renaming and any(Path(e["path"]).name == "z1.jpg" for e in lib.entries), "not renamed")
+        e = next(e for e in lib.entries if Path(e["path"]).name == "z1.jpg")
+        assert e["people"] == ["Anna"]
+        # off, but kept: the search forgets the names, turning it on brings them back
+        p = dialog()
+        wait(lambda: p.list.count() == 2, "the people weren't shown again")
+        p.turn_off(False)
+        assert p.pages.currentIndex() == 0 and p.on_btn.text() == "Turn on" and not any(e["people"] for e in lib.entries)
+        p.on_btn.click()
+        wait(lambda: "Anna, 3 faces" in rows(p), rows(p))
+        p.turn_off(True)
+        assert not pack.here and PP.store().counts() == (0, 0) and not any(e["people"] for e in lib.entries)
+        assert "39 MB" in p.on_btn.text() and pack.asked == 2
+        p.close()
+        assert (d / "z1.jpg").exists() and AL.store().find("Anna"), "a photo or an album was touched"
+    finally:
+        for p in win:
+            p.close()
+        lib.search.clear()
+        w.close()
+        PP.PACK, FA.Recogniser, FA.find, MD.checked = were
+        PP.turn(False)
+        if PP._STORE:
+            PP._STORE.close()
+        PP._STORE = None
+        db.unlink(missing_ok=True)
+
+
+@check("Optional models: the download window and the list in Settings")
+def _models_window():
+    import hashlib
+    from PySide6 import QtTest, QtWidgets
+    from unveil import model_download as MW, models as MD
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    data = b"model" * 1000
+    src = TMP / "window_model.onnx"
+    src.write_bytes(data)
+    f = MD.File("w.onnx", src.as_uri(), hashlib.sha256(data).hexdigest(), len(data))
+    pack = MD.Pack("test_window", "Test model", (f,), licence="MIT", credit="Somebody", runtime=False)
+    d = lst = None
+    try:
+        d = MW.ModelDialog(None, pack)
+        d.start()
+        for _ in range(100):
+            QtTest.QTest.qWait(20)
+            if d.result() == QtWidgets.QDialog.Accepted:
+                break
+        assert d.result() == QtWidgets.QDialog.Accepted and pack.ready() and MW.ensure(None, pack)
+        lst = MW.ModelList()
+        lbl, btn = lst.rows["test_window"]
+        assert lbl.text().startswith("Downloaded") and btn.text() == "Remove"
+        pack.remove()
+        lst.refresh()
+        assert lbl.text().startswith("Not downloaded") and btn.text() == "Download..."
+        src.unlink()                                      # the source is gone: said in the window, and can be tried again
+        d2 = MW.ModelDialog(None, pack)
+        d2.start()
+        for _ in range(100):
+            QtTest.QTest.qWait(20)
+            if d2.go.isEnabled():
+                break
+        assert d2.go.text() == "Try again" and "couldn't be downloaded" in d2.lbl.text(), d2.lbl.text()
+        d2.reject()
+    finally:
+        MD.PACKS.pop("test_window", None)
+        for w in (d, lst):
+            if w is not None:
+                w.deleteLater()
+        app.processEvents()
+
+
+@check("Optional models: Download all gets what is missing, ONNX Runtime once, and People stays off")
+def _models_all():
+    import hashlib
+    import threading
+    from collections import OrderedDict
+    from PySide6 import QtTest, QtWidgets
+    from unveil import model_download as MW, models as MD, people as PP
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    was = MD.PACKS, MD.runtime_ready, MD._install_runtime, core.load_state().get("people_on")
+    MD.PACKS, installed = OrderedDict(), []
+    MD.runtime_ready = lambda: bool(installed)
+    MD._install_runtime = lambda stop=None: installed.append(1)
+    srcs, lst, d = [], None, None
+    try:
+        for i, runtime in enumerate((True, False, True)):
+            data = bytes([65 + i]) * 300_000 * (i + 1)
+            srcs.append(TMP / f"all_{i}.onnx")
+            srcs[-1].write_bytes(data)
+            MD.Pack(f"all{i}", f"Model {i}", (MD.File(f"all_{i}.onnx", srcs[-1].as_uri(), hashlib.sha256(data).hexdigest(),
+                                                      len(data)),), licence=f"L{i}", credit="Somebody", runtime=runtime)
+        packs, every = list(MD.PACKS.values()), MD.Missing()
+        core.save_state({"people_on": False})
+        lst = MW.ModelList()
+        assert lst.all_btn.isEnabled() and MW.mb(1_800_000 + MD.RUNTIME_BYTES) in lst.all_btn.text(), lst.all_btn.text()
+        packs[0].download()                                # one is here already: only the others are fetched
+        assert installed == [1] and every.missing_bytes() == 1_500_000 and "L0" not in every.about() and "L2" in every.about()
+        installed.clear()
+        seen, stop = [], threading.Event()
+        try:                                               # stopped after the second: that one stays
+            every.download(lambda n, total: (seen.append((n, total)), n >= 600_000 and stop.set()), stop)
+            raise AssertionError("not stopped")
+        except MD.Stopped:
+            pass
+        total = 1_500_000 + MD.RUNTIME_BYTES
+        assert {t for _n, t in seen} == {total} and [n for n, _t in seen] == sorted(n for n, _t in seen), seen
+        assert installed, "the model that was here gets what runs it"
+        assert not every.ready()
+        d = MW.ModelDialog(None, every)
+        d.start()
+        for _ in range(200):
+            QtTest.QTest.qWait(20)
+            if d.result() == QtWidgets.QDialog.Accepted:
+                break
+        assert d.result() == QtWidgets.QDialog.Accepted and every.ready() and all(p.ready() for p in packs)
+        assert installed == [1], "ONNX Runtime was installed more than once"
+        lst.refresh()
+        assert not lst.all_btn.isEnabled() and lst.all_btn.text() == "All downloaded"
+        assert not PP.is_on() and not core.load_state().get("people_on"), "People was turned on by a download"
+        packs[1].remove()
+        lst.refresh()
+        assert lst.all_btn.isEnabled() and every.packs() == [packs[1]]
+    finally:
+        for p in list(MD.PACKS.values()):
+            p.remove()
+        MD.PACKS, MD.runtime_ready, MD._install_runtime = was[:3]
+        core.save_state({"people_on": was[3]})
+        for w in (lst, d):
+            if w is not None:
+                w.deleteLater()
+        app.processEvents()
+
+
+@check("Optional models: a Python that ONNX Runtime doesn't have yet: said plainly, the rest still comes, Install.bat offers another")
+def _models_new_python():
+    import hashlib
+    import importlib.util
+    import types
+    from collections import OrderedDict
+    from unveil import models as MD
+    none = ("ERROR: Could not find a version that satisfies the requirement onnxruntime (from versions: none)\n"
+            "ERROR: No matching distribution found for onnxruntime\n")
+    offline = "WARNING: Retrying (Retry(total=4)) after connection broken by 'NewConnectionError'\n" + none
+    ver = f"Python {sys.version_info[0]}.{sys.version_info[1]} "
+    assert ver in MD._why_not(none) and ver not in MD._why_not(offline) and "internet" in MD._why_not(offline)
+    assert MD._why_not("ERROR: Something odd\n").endswith("Something odd") and "log" in MD._why_not("")
+    # one pack can't be used: the other is downloaded all the same, and nothing is fetched for the first
+    was = MD.PACKS, MD.runtime_ready, MD._install_runtime
+    MD.PACKS, MD.runtime_ready = OrderedDict(), lambda: False
+
+    def fails(stop=None):
+        raise RuntimeError(MD._why_not(none))
+    MD._install_runtime = fails
+    try:
+        for i, runtime in enumerate((True, False)):
+            data = bytes([75 + i]) * 1000
+            src = TMP / f"newpy_{i}.onnx"
+            src.write_bytes(data)
+            MD.Pack(f"newpy{i}", "Model", (MD.File(f"newpy_{i}.onnx", src.as_uri(), hashlib.sha256(data).hexdigest(), 1000),),
+                    runtime=runtime)
+        a, b = MD.PACKS.values()
+        try:
+            MD.Missing().download()
+            raise AssertionError("no error")
+        except RuntimeError as e:
+            assert ver in str(e), e
+        assert b.ready() and not MD.have(a.files[0])
+    finally:
+        for p in MD.PACKS.values():
+            p.remove()
+        MD.PACKS, MD.runtime_ready, MD._install_runtime = was
+    # the setup program
+    spec = importlib.util.spec_from_file_location("install_unveil", HERE.parent / "setup" / "install_unveil.py")
+    S = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(S)
+    said, ran = [], []
+
+    def pip(cmd, **_k):
+        text = {"3.13": "", "offline": offline}.get(next((k for k in ("3.13", "offline") if k in cmd[0]), ""), none)
+        return types.SimpleNamespace(returncode=1 if text else 0, stdout="", stderr=text)
+    S.subprocess = types.SimpleNamespace(run=pip, TimeoutExpired=S.subprocess.TimeoutExpired)
+    S.print, S.say = lambda *a: said.append(" ".join(a)), said.append
+    assert S.runs_models("py3.13") and S.runs_models("py3.15") is False and S.runs_models("offline") is None
+    env, exe, home = dict(os.environ), sys.executable, TMP / "newpy"
+    try:
+        os.environ.update(LOCALAPPDATA=str(home), ProgramFiles=str(home / "none"))
+        os.environ.pop("UNVEIL_PYTHON_CHOSEN", None)
+        sys.executable = "py3.15"
+        S.ask = lambda q, default=True: said.append(q) or True
+        S.winget = lambda: None
+        assert S.better_python() is None and "python.org" in said[-1], "no winget: it says what to do, and goes on"
+        there = home / "Python" / "pythoncore-3.13-64" / "python.exe"
+
+        def winget_run(cmd, **_k):
+            ran.append(cmd)
+            there.parent.mkdir(parents=True)
+            there.write_bytes(b"")
+        S.winget, S.run = lambda: "winget", winget_run
+        assert S.better_python() == there and "Python.Python.3.13" in ran[0]
+        assert S.better_python() == there and len(ran) == 1, "one that is here already is used"
+        S.ask = lambda q, default=True: False
+        assert S.better_python() is None
+        sys.executable = "py3.13"
+        S.ask = None                                       # nothing to ask
+        assert S.better_python() is None
+        sys.executable, os.environ["UNVEIL_PYTHON_CHOSEN"] = "py3.15", "1"
+        assert S.better_python() is None, "it would start itself again and again"
+    finally:
+        sys.executable = exe
+        os.environ.clear()
+        os.environ.update(env)
+
+
+# ================================================================ 1.20: the three new parts with each other and the rest
+@check("together: one downloader for every AI model; a smart mask, RAW noise, healed spots and HDR in one saved photo")
+def _together_ai():
+    import ir_smart as S
+    from unveil import ai_noise as NR, batch as BT, models as MD, people as PP, smart_masks as SM
+    packs = [MD.PACKS[k] for k in ("noise", "masks", "faces")]
+    assert packs == [NR.PACK, SM.PACK, PP.PACK]
+    names = [f.name for p in packs for f in p.files]
+    assert len(names) == len(set(names)) and [p.runtime for p in packs] == [True, True, False], "ONNX Runtime once, not for faces"
+    f, g = TMP / "tog_ai.NEF", TMP / "tog_ai2.NEF"
+    f.write_bytes(b"together" * 5000)
+    g.write_bytes(b"another" * 5000)
+    calls = []
+
+    def fake(path, mp=None, raw_wb="as-shot", headroom=1.0, denoise=True, soft_gamut=False, mono=False, **k):
+        calls.append(denoise)
+        return (scene(300, 200).astype(np.uint16) * 60), {"path": str(path), "name": Path(path).name, "kind": "raw",
+                                                          "headroom": headroom, "soft_gamut": soft_gamut, "mono": mono}
+
+    def upper_half(x, *_a):
+        m = np.zeros(x.shape[:2], np.float32)
+        m[:x.shape[0] // 2] = 1
+        return m
+    load, C.load_photo = C.load_photo, fake
+    sky, S.find_sky = S.find_sky, upper_half
+    ready, MD.Pack.ready = MD.Pack.ready, lambda self: True
+    with _FakeNoiseModel() as m:
+        try:
+            p = C.default_params()
+            p.update(nr_method="nind", hdr=True, hdr_boost=60.0,
+                     spots=[{"x": 0.0, "y": 60.0, "r": 6.0, "kind": "heal", "sx": 40.0, "sy": 60.0}],
+                     local=[{"on": True, "name": "Sky 1", "shapes": [SM.new_shape("sky")], "exposure": -1.5}])
+            edit = {"params": p, "steps": []}
+            plain, _ = BT.developed(f, {"params": dict(p, local=[], spots=[]), "steps": []})
+            got, _ = BT.developed(f, edit)
+            assert m.runs == calls.count(False) and calls.count(False) == 1, "the AI's result is kept: once for both"
+            assert got[:60].mean() < plain[:60].mean() * 0.8 and np.abs(got[-20:] - plain[-20:]).max() < 0.02
+            assert SM.waiting(p), "saving doesn't change the edit that was given"
+            out = BT.develop_one(f, edit, TMP / "tog_ai.jpg")
+            assert b"hdr-gain-map" in out.read_bytes()
+            # on another photo: the same choices, and a mask of its own
+            p["local"][0]["shapes"][0].update(mask="gone.png", size=[300, 200])
+            other = SM.for_another_photo(p)
+            assert other["nr_method"] == "nind" and other["hdr"] and SM.waiting(other)
+            BT.developed(g, dict(edit, params=other))
+            assert calls.count(False) == 2
+        finally:
+            C.load_photo, S.find_sky, MD.Pack.ready = load, sky, ready
+
+
+@check("together: the AI's photo waits for a mask or blemishes being found; Stop printing stops the AI (needs Qt)")
+def _together_waits():
+    import threading
+    try:
+        from PySide6 import QtGui, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    import ir_faces as FA
+    from PySide6.QtPrintSupport import QPrinter
+    from unveil import develop_store as DS, printing as P, smart_masks as SM
+    from unveil.app import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    f = TMP / "tog_wait.NEF"
+    f.write_bytes(b"waits" * 5000)
+    slow = threading.Event()
+
+    def fake(path, mp=None, raw_wb="as-shot", headroom=1.0, denoise=True, soft_gamut=False, mono=False, **k):
+        return (scene(300, 200).astype(np.uint16) * 60), {"path": str(path), "name": Path(path).name, "kind": "raw",
+                                                          "headroom": headroom, "soft_gamut": soft_gamut, "mono": mono}
+
+    class Finder:
+        def __init__(self, img):
+            self.size = img.shape[1], img.shape[0]
+
+        def find(self, *_a):
+            slow.wait(20)
+            return SM.keep(np.eye(self.size[1], self.size[0], dtype=np.float32)), 0.5
+
+    def until(what, why):
+        t0 = time.time()
+        while not what():
+            assert time.time() - t0 < 25, why
+            app.processEvents()
+            time.sleep(0.01)
+    load, C.load_photo = C.load_photo, fake
+    finder, SM.Finder = SM.Finder, Finder
+    find, FA.find = FA.find, lambda _img: (slow.wait(20), [])[1]
+    w = MainWindow()
+    with _FakeNoiseModel() as m:
+        try:
+            dv = w.develop
+            dv.show_tool("adjust")
+            dv.load(f)
+            until(lambda: not dv.loading and dv.base is not None and dv.src_info.get("nr") == "standard", "not opened")
+
+            def pick(name):
+                dv.noise_box.setCurrentText(name)
+                dv.noise_box.activated.emit(dv.noise_box.currentIndex())
+            m.go.clear()
+            pick("AI (NIND)")
+            until(lambda: dv._noise_job and not dv.loading, "the AI didn't start")
+            dv._smart_submit({"for": "adjust", "kind": "sky"})
+            m.go.set()
+            until(lambda: dv._noise_waits, "it doesn't wait for the mask")
+            assert "in a moment" in dv.noise_state.text() and not dv.loading
+            slow.set()
+            until(lambda: dv.src_info.get("nr") == "nind" and not dv.loading, "never shown")
+            assert [a["name"] for a in dv._adjs()] == ["Sky 1"], "the mask was thrown away"
+            # the same for blemishes (the AI's photo is kept, so it is ready at once)
+            pick("High quality")
+            until(lambda: dv.src_info.get("nr") == "hq" and not dv.loading and not dv.provisional, "not High quality")
+            slow.clear()
+            said = []
+            dv.status.connect(said.append)
+            dv.find_blemishes()
+            pick("AI (NIND)")
+            until(lambda: dv._noise_waits, "it doesn't wait for the blemishes")
+            slow.set()
+            until(lambda: dv.src_info.get("nr") == "nind" and not dv.loading, "never shown")
+            assert any("No face found" in s for s in said), said
+            # printing: Stop reaches the AI
+            for x in m.NR.folder().glob("*"):
+                x.unlink()
+            m.NR._kept.clear()
+            pr = QPrinter(QPrinter.HighResolution)
+            pr.setPageSize(QtGui.QPageSize(QtGui.QPageSize.A4))
+            m.go.clear()
+            n = m.runs
+            clean, begun = m.NR.D.reduce_noise, []
+            m.NR.D.reduce_noise = lambda *a, **k: (begun.append(k["stop"]), clean(*a, **k))[1]
+            try:
+                item = P.Item(str(f), (), {"params": dict(C.default_params(), nr_method="nind"), "steps": []})
+                w.printing.start(pr, [item], P.load(), (210, 297), str(TMP / "tog_stop.pdf"))
+                until(lambda: begun, "the AI didn't start for printing")
+                w.printing._stop()
+                m.go.set()
+                until(lambda: not w.printing.left, "printing went on")
+            finally:
+                m.NR.D.reduce_noise = clean
+            assert begun == [w.printing.stop] and m.runs <= n + 1
+            assert "stopped" in w.status_text() and "Left out" not in w.status_text() and not (TMP / "tog_stop.pdf").exists()
+        finally:
+            slow.set()
+            m.go.set()
+            C.load_photo, SM.Finder, FA.find = load, finder, find
+            w.server.close()
+            w.close()
+            DS.forget(f)
 
 
 def main():

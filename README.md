@@ -6,10 +6,10 @@ Unveil is a desktop program for cleaning, reviewing, developing and colouring **
 
 | Tab | What's there |
 |---|---|
-| **Library** | Folder tree and thumbnails, ratings, colour labels, keywords, text search, filter tags (720nm, 590nm, full spectrum, UV, ...), import from a memory card, similar-photo finder, Clean / Develop selected photos. |
+| **Library** | Folder tree and thumbnails, ratings, colour labels, keywords, text search, albums, batch rename, filter tags (720nm, 590nm, full spectrum, UV, ...), import from a memory card, similar-photo finder, a map of where photos were taken, slideshow, printing, Clean / Develop selected photos. |
 | **Clean** | Hot-pixel removal with a per-camera map (always-hot and sometimes-hot photosites), per-photo detection at high ISO, cleaning queue, output as TIFF and DNG. |
 | **Review** | Blur check with per-camera models you can train, bursts, face focus check, spot check. |
-| **Develop** | One panel per tool, looks shown as previews of your own photo, draggable before / after, undo and redo. RAW development (its own engine or Darktable in the background), infrared looks (Aerochrome, Kolari IR Chrome / Candy Chrome, NDVI, night sky and nebula, film looks, UV), white balance, tone, masks and brushes, spots and dust removal, lens correction, crop, noise reduction. Send to GIMP and back. |
+| **Develop** | One panel per tool, looks shown as previews of your own photo, draggable before / after, undo and redo. RAW development (its own engine or Darktable in the background), infrared looks (Aerochrome, Kolari IR Chrome / Candy Chrome, NDVI, night sky and nebula, film looks, UV), white balance, tone, masks and brushes, spots, dust and red-eye removal, lens correction, crop, noise reduction, HDR JPEGs, printing. Send to GIMP and back. |
 | **Combine** | Night burst merge (align and average hand-held shots, optional 1.5x/2x drizzle, no AI), HDR, panorama, night-sky stacking with darks and flats, UV + visible / bee view / tricolour blends. |
 | **Settings** | Outside programs (Darktable, GIMP, ffmpeg), graphics card, data folder, self-test, desktop notifications, hot-pixel map training from your own photos. |
 
@@ -26,7 +26,7 @@ Unveil is a desktop program for cleaning, reviewing, developing and colouring **
 - `Unveil.pyw`: starts the program. `unveil/` holds the windows and tabs.
 - `ir_*.py`: the engines (hot-pixel cleaning, colour, blur check, burst merge, lens, noise, tone, astro, NDVI, film, map training, ...). `ir_hotpixel_fix.py` also works from the command line.
 - `hotpixels_D90.npz`: the D90's hot-pixel map.
-- `Models/`: the face model used by the blur check, and starting blur models.
+- `Models/`: the face model used by the blur check, Find blemishes and People, and starting blur models.
 - `tests/run_tests.py`: the self-test (`Run_tests.bat`). It doesn't touch your photos or settings.
 
 Your settings, looks, queue, blur models and remembered edits live in `%APPDATA%\IR Hotpixel Cleaner` (Linux: `~/.config/ir-hotpixel-cleaner`), not in this folder. No photos are stored in this repository.
@@ -42,8 +42,15 @@ Unveil is free software under the GNU General Public License v3.0; see [LICENSE]
 ## Third-party parts
 
 - `Models/face_detection_yunet_2023mar.onnx`: YuNet face detector from [OpenCV Zoo](https://github.com/opencv/opencv_zoo), copyright (c) 2020 Shiqi Yu, MIT licence. The licence text is in [Models/face_detection_yunet_LICENSE.txt](Models/face_detection_yunet_LICENSE.txt).
+- `Models/sky_yolo26s_ade20k_fp16.onnx`: YOLO26 small, trained on ADE20K, by [Ultralytics](https://github.com/ultralytics/ultralytics), AGPL-3.0. Converted to ONNX and half precision for Unveil. Notice and source: [Models/sky_yolo26s_LICENSE.txt](Models/sky_yolo26s_LICENSE.txt).
+- `Models/sam2.1_tiny_no_memory.npy`: 256 numbers from the checkpoint of [Segment Anything 2.1](https://github.com/facebookresearch/sam2) (tiny), copyright Meta Platforms, Inc. and affiliates, Apache 2.0. See [Models/sam2.1_LICENSE.txt](Models/sam2.1_LICENSE.txt).
+- Downloaded only when you ask for smart masks: Segment Anything 2.1 tiny (Apache 2.0, converted by [axinc-ai](https://github.com/axinc-ai/ailia-models)), Silueta, a smaller [U-2-Net](https://github.com/xuebinqin/U-2-Net) (Apache 2.0, from [rembg](https://github.com/danielgatis/rembg)'s releases), and [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT).
+- AI noise reduction, downloaded only when asked for: the NIND denoise model by [Benoit Brummer](https://github.com/trougnouf/nind-denoise) (UCLouvain), GPL-3.0, packaged by [darktable-ai](https://github.com/darktable-org/darktable-ai). It runs in [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT), downloaded with it.
+- Recognising people, off until turned on, downloads `face_recognition_sface_2021dec.onnx`: SFace by Yaoyao Zhong and others, from [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface), Apache 2.0 licence. It isn't included in this repository.
 - The Photoshop action packs Unveil can read (Kolari Vision, Rob Shea) aren't included; see [Actions/README.md](Actions/README.md).
 - Lens and noise profiles come from a local Darktable install (lensfun, noiseprofiles.json), when present.
+- `unveil/world.npz`: coasts, lakes, borders and towns from [Natural Earth](https://www.naturalearthdata.com), public domain.
+- The detailed map, off until turned on, is loaded from [OpenStreetMap](https://www.openstreetmap.org/copyright), © OpenStreetMap contributors, available under the Open Database License.
 - The Python libraries in [requirements.txt](requirements.txt) are installed separately, each under its own licence.
 
 ## Credits

@@ -2333,6 +2333,17 @@ class History:
         except OSError:
             pass
 
+    def renamed(self, moved):
+        """Cleaned copies in this folder have other names now, {old: new} below the folder."""
+        new = [dict(e, output=moved[e["output"]]) for (fp, _), e in self.entries.items()
+               if e["output"] in moved and self.owner.get(e["output"]) == fp]
+        if new:
+            with open(self.path, "a", encoding="utf-8") as fh:
+                fh.write("".join(json.dumps(e) + "\n" for e in new))
+            for e in new:
+                self.entries[(e["fp"], Path(e["output"]).suffix.lower())] = e
+                self.owner[e["output"]] = e["fp"]
+
     def outputs_of(self, f):
         """The cleaned copies of this photo that are still in the output folder
         (only files this photo wrote - never a same-named photo's copy)."""
@@ -2378,6 +2389,21 @@ class History:
                 fh.write(json.dumps(e) + "\n")
         except OSError:
             pass
+
+
+def outputs_renamed(moved):
+    """Files have other names now, {old path: new path}: the output folders they are in keep
+    knowing which photo each cleaned copy belongs to."""
+    by, known = {}, {}
+    for old, new in moved.items():
+        for d in Path(os.path.abspath(old)).parents:
+            if d not in known:
+                known[d] = (d / HISTORY_NAME).is_file()
+            if known[d]:
+                by.setdefault(d, {})[Path(os.path.abspath(old)).relative_to(d).as_posix()] = \
+                    Path(os.path.abspath(new)).relative_to(d).as_posix()
+    for d, names in by.items():
+        History(d).renamed(names)
 
 
 def split_done(files, args, out_dir, history=None):

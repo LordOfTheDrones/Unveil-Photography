@@ -20,10 +20,13 @@ PLACES = {
     "paint": "Develop, while painting or removing spots",
     "photo": "Zoom (Develop, Review and Combine)",
     "viewer": "Compare and full screen",
+    "slideshow": "Slideshow",
+    "hdr": "HDR view",
 }
 # places whose keys work at the same moment, so one key can't mean two things there
 TOGETHER = {
-    "library": {"library"}, "viewer": {"viewer"}, "review": {"review", "photo"},
+    "library": {"library"}, "viewer": {"viewer"}, "slideshow": {"slideshow"}, "hdr": {"hdr"},
+    "review": {"review", "photo"},
     "develop": {"develop", "paint", "photo"}, "paint": {"develop", "paint", "photo"},
     "photo": {"photo", "review", "develop", "paint"},
 }
@@ -37,10 +40,17 @@ def _stars(place):
 ACTIONS = [
     Action("library.compare", "library", "Compare the selected photos", ("C",)),
     Action("library.full_screen", "library", "Full screen", ("F11",)),
+    Action("library.slideshow", "library", "Slideshow", ("Ctrl+L",)),
     Action("library.copy", "library", "Copy edit", ("Ctrl+Shift+C",)),
     Action("library.paste", "library", "Paste edit", ("Ctrl+Shift+V",)),
     Action("library.search", "library", "Search", ("Ctrl+F",)),
     Action("library.keywords", "library", "Add keywords", ("Ctrl+K",)),
+    Action("library.album", "library", "Add to album", ("Ctrl+B",)),
+    Action("library.unalbum", "library", "Remove from the open album", ("Del",)),
+    Action("library.rename", "library", "Rename photos", ("Ctrl+Shift+R",)),
+    Action("library.map", "library", "Map or thumbnails", ("M",)),
+    Action("library.people", "library", "People", ("P",)),
+    Action("library.print", "library", "Print", ("Ctrl+P",)),
     Action("library.refresh", "library", "Refresh", ("Ctrl+R",)),
     *_stars("library"),
     *(Action(f"library.{c}", "library", f"{c.capitalize()} label", (f"F{i}",))
@@ -57,6 +67,7 @@ ACTIONS = [
     Action("develop.masks", "develop", "Masks", ("M",)),
     Action("develop.history", "develop", "History", ("H",)),
     Action("develop.export", "develop", "Export", ("Ctrl+E",)),
+    Action("develop.print", "develop", "Print", ("Ctrl+P",)),
     Action("develop.undo", "develop", "Undo", ("Ctrl+Z",)),
     Action("develop.redo", "develop", "Redo", ("Ctrl+Shift+Z", "Ctrl+Y")),
     Action("develop.copy", "develop", "Copy settings", ("Ctrl+Shift+C",)),
@@ -92,6 +103,15 @@ ACTIONS = [
     Action("viewer.drop", "viewer", "Take the photo out of the comparison", ("Del",)),
     Action("viewer.full_screen", "viewer", "Full screen on or off", ("F11",)),
     *_stars("viewer"),
+
+    Action("slideshow.play", "slideshow", "Pause or go on", ("Space",)),
+    Action("slideshow.previous", "slideshow", "Previous photo", ("Left",)),
+    Action("slideshow.next", "slideshow", "Next photo", ("Right",)),
+    Action("slideshow.names", "slideshow", "Show file names", ("N",)),
+    Action("slideshow.full_screen", "slideshow", "Full screen on or off", ("F11",)),
+
+    Action("hdr.on_off", "hdr", "With or without HDR", ("Space",)),
+    Action("hdr.close", "hdr", "Close the HDR view", ("F11",)),
 ]
 BY_ID = {a.id: a for a in ACTIONS}
 
@@ -160,7 +180,7 @@ def refused(id_, key):
     if key in _NEVER:
         return _NEVER[key]
     place, last = BY_ID[id_].place, key.split("+")[-1]
-    if last in ("Return", "Space") and place != "viewer":
+    if last in ("Return", "Space") and place not in ("viewer", "slideshow", "hdr"):
         return "it presses the button in use"
     if place in ("library", "review") and last in _GRID and (last != "A" or key == "Ctrl+A"):
         return "it selects photos in the grid"

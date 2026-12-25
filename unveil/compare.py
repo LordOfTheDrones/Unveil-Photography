@@ -182,6 +182,7 @@ class Viewer(QtWidgets.QWidget):
 
     openInDevelop = QtCore.Signal(str)
     _loaded = QtCore.Signal(object, int, str, object, object)
+    keys_place = "viewer"                            # its shortcuts, in shortcuts.py
 
     def __init__(self, entries, more=(), rate=None, parent=None):
         super().__init__(parent, Qt.Window)
@@ -474,11 +475,16 @@ class Viewer(QtWidgets.QWidget):
 
     def keyPressEvent(self, e):
         k = key_text(e)
-        do = (SC.find(k, "viewer") or "").rpartition(".")[2]
-        p = self.active.pane
         if k == "Esc":
             self.close()
-        elif do == "full_screen":
+        elif not self.run_action(SC.find(k, "viewer")):
+            super().keyPressEvent(e)
+
+    def run_action(self, action):
+        """Do one of this window's shortcuts; False if it isn't one, or can't be done now."""
+        do = (action or "").rpartition(".")[2]
+        p = self.active.pane
+        if do == "full_screen":
             self.toggle_screen()
         elif do == "fit":
             self.fit()
@@ -499,7 +505,8 @@ class Viewer(QtWidgets.QWidget):
         elif self._rate and (do == "reject" or do.startswith("rate")):
             self._rate_card(self.active, -1 if do == "reject" else int(do[-1]))
         else:
-            super().keyPressEvent(e)
+            return False
+        return True
 
     def closeEvent(self, e):
         self.closed = True

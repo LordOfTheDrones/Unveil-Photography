@@ -209,6 +209,8 @@ class LayoutPart:
             if key == "crop" and not self.crop_mode:
                 self.toggle_crop(True)
             elif key == "retouch":
+                if self._eye_kind() and self.canvas.tool is not self.spot_tool:
+                    self._new_kind("Heal")            # red eyes only when asked for: here a click removes a spot
                 self.toggle_spot_tool(True)
             self.canvas.setFocus()
         if key == "look":
@@ -240,13 +242,18 @@ class LayoutPart:
 
     def _stop_tools(self, keep=""):
         self._look_hovered("")
+        if keep != "adjust":
+            self.hdr_show_chk.setChecked(False)
         if self.canvas.picking:
             self._end_pick()
         if self.crop_mode and keep != "crop":
             self.toggle_crop(False)
         if keep != "retouch":
             self.toggle_spot_tool(False)
-        if keep != "masks" and self.canvas.tool in (self.mask_tool, self.brush_tool):
+        if keep != "adjust":
+            self.toggle_skin_paint(False)
+            self.skin_show_chk.setChecked(False)
+        if keep != "masks" and self.canvas.tool in (self.mask_tool, self.brush_tool, self.object_tool):
             self._brush_btn_off()
             self.mask_tool.adding = None
             self.canvas.set_tool(None)
@@ -406,17 +413,29 @@ class LayoutPart:
     def _build_retouch(self):
         s = self._section("Spots", "retouch", collapsible=False)
         self.sec_spots = s
-        self.spot_btn = button("Remove spots (click on the photo)", self.toggle_spot_tool)
+        self.spot_btn = button("Remove spots (click on the photo)", lambda: self.toggle_spot_tool())
         self.spot_btn.setCheckable(True)
         set_tip(self.spot_btn, "Click a spot to remove it. Drag a circle to move it; drag its dashed source "
                                  "circle to copy from somewhere else. Right-click or {paint.remove} removes one, "
                                  "{paint.smaller} and {paint.larger} change the size, {develop.undo} undoes. Shift+drag pans.")
         s.row(self.spot_btn)
+        self.eye_btn = button("Fix red eyes (click each pupil)", self.toggle_eye_tool)
+        self.eye_btn.setCheckable(True)
+        set_tip(self.eye_btn, "Click a pupil that is red, or that glows from the flash: Unveil finds its edge, darkens "
+                                "it and keeps the small reflection of the light. If the circle doesn't fit, drag it or "
+                                "press {paint.smaller} and {paint.larger}. Right-click or {paint.remove} takes one back.")
+        s.row(self.eye_btn)
+        self.blem_btn = button("Find blemishes on faces", self.find_blemishes,
+                               "Finds faces and heals small dark spots on their skin. Eyes, nose and mouth are left out. "
+                               "Moles and freckles can be found too: right-click a circle to keep that spot. A dog's face is "
+                               "sometimes taken for a person's.")
+        s.row(self.blem_btn)
         self.kind_box = QtWidgets.QComboBox()
         self.kind_box.addItems(list(SPOT_KINDS))
         self.kind_box.setToolTip("Heal: copies texture from nearby and matches it to the surroundings "
                                  "(most spots). Clone: copies exactly. Dust shadow: only lifts the "
-                                 "darkening, keeping the detail underneath (sensor dust in sky or water).")
+                                 "darkening, keeping the detail underneath (sensor dust in sky or water). Red eye: "
+                                 "darkens a red or glowing pupil.")
         self.kind_box.activated.connect(self._spot_kind_changed)
         s.row(self.kind_box, label="Type")
         self.size_row = _tip(SliderRow(s, "Size", 2, 300, core.load_state().get("spot_size", 20), "{:.0f} px"),
@@ -508,6 +527,12 @@ class LayoutPart:
             ("Brush", "brush", "New adjustment: paint where it applies"),
             ("Range", None, "New adjustment chosen only by colour or brightness (e.g. the sky's blue channel)"))]))
         s.form.itemAtPosition(s.form.rowCount() - 1, 0).widget().setStyleSheet("QPushButton { padding: 6px 2px; }")
+        s.row(even(4, *[button(t, lambda _=False, k=k: self.add_smart(k), tip) for t, k, tip in (
+            ("Sky", "sky", "New adjustment on the sky, found for you"),
+            ("Subject", "subject", "New adjustment on what the photo is of, found for you"),
+            ("Background", "background", "New adjustment on everything but the subject"),
+            ("Object", "object", "New adjustment on one thing: drag a box around it, or click it"))]))
+        s.form.itemAtPosition(s.form.rowCount() - 1, 0).widget().setStyleSheet("QPushButton { padding: 6px 2px; }")
         self.adj_list = QtWidgets.QListWidget()
         self.adj_list.setFixedHeight(96)
         self.adj_list.setAccessibleName("Adjustments")
@@ -517,8 +542,9 @@ class LayoutPart:
         self.adj_lbl = hint("")
         s.row(self.adj_lbl)
         s.row(even(3, button("Add shape", self.add_shape_menu,
-                             "Add a gradient, ellipse or brush strokes to this adjustment"),
-                   button("Edit shapes", self.toggle_mask_tool, "Drag the shapes' handles on the photo"),
+                             "Add a shape, brush strokes or something found for you to this adjustment. "
+                             "The brush also erases from what was found"),
+                   button("Edit shapes", self.toggle_mask_tool, "Drag the shapes' handles on the photo, or go on picking an object"),
                    button("Delete", self.delete_adjustment, "Remove this adjustment")))
         s.form.itemAtPosition(s.form.rowCount() - 1, 0).widget().setStyleSheet("QPushButton { padding: 6px 2px; }")
         self.show_mask_chk = QtWidgets.QCheckBox("Show mask (red)")
@@ -642,7 +668,9 @@ class LayoutPart:
         s.row(even(1, button("Apply to more photos and save...", self.batch_more,
                              "Give photos selected in the Library tab these settings and save them (Develop "
                              "selected); with none selected, the Library opens on this photo's folder so you "
-                             "can pick them"), self.gimp_btn))
+                             "can pick them"), self.gimp_btn,
+                      button("Print...", self.print_photo, "Print this photo with its edit, or save the page as a PDF "
+                                                           "({develop.print})")))
         self.layers_chk = QtWidgets.QCheckBox("Send to GIMP with layers")
         self.layers_chk.setChecked(bool(core.load_state().get("gimp_layers", False)))
         self.layers_chk.toggled.connect(lambda on: core.save_state({"gimp_layers": bool(on)}))

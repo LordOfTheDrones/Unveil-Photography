@@ -69,6 +69,10 @@ class ExportChoices(QtCore.QObject):
         s = self.meta_section = make("Metadata")
         self.meta = _list(EO.META, "What the saved photo tells about how, when and where it was taken")
         s.row(self.meta, label="Include")
+        self.words = QtWidgets.QCheckBox("Keywords")
+        self.words.setToolTip("Put the photo's keywords from the Library in the saved photo, so other programs find "
+                              "them. They can name people and places")
+        s.row(self.words)
         self.author, self.rights = QtWidgets.QLineEdit(), QtWidgets.QLineEdit()
         self.rights.setPlaceholderText("2026 Your name")
         for w, name in ((self.author, "Author"), (self.rights, "Copyright")):
@@ -84,6 +88,7 @@ class ExportChoices(QtCore.QObject):
         self.timer.timeout.connect(self._draw)
         for b in (self.space, self.sharpen, self.strength, self.mark, self.pos, self.colour, self.meta):
             b.currentIndexChanged.connect(self._edited)
+        self.words.toggled.connect(self._edited)
         for e in (self.text, self.file, self.author, self.rights):
             e.textChanged.connect(self._edited)
         for r in (self.size, self.opacity):
@@ -107,7 +112,8 @@ class ExportChoices(QtCore.QObject):
             "strength": self.strength.currentData(), "mark": self.mark.currentData(), "mark_text": self.text.text(),
             "mark_file": self.file.text(), "mark_pos": self.pos.currentData(), "mark_size": self.size.value(),
             "mark_opacity": self.opacity.value(), "mark_colour": self.colour.currentData(),
-            "meta": self.meta.currentData(), "author": self.author.text(), "copyright": self.rights.text()})
+            "meta": self.meta.currentData(), "keywords": self.words.isChecked(),
+            "author": self.author.text(), "copyright": self.rights.text()})
 
     def set_options(self, o):
         o = EO.clean(o)
@@ -119,6 +125,7 @@ class ExportChoices(QtCore.QObject):
                      (self.rights, "copyright")):
             if e.text().strip() != o[k]:
                 e.setText(o[k])
+        self.words.setChecked(o["keywords"])
         self.size.set_value(o["mark_size"])
         self.opacity.set_value(o["mark_opacity"])
         self._quiet = False
@@ -141,6 +148,7 @@ class ExportChoices(QtCore.QObject):
                     w.setVisible(on)
         for r in (self.size, self.opacity):
             r.set_visible(o["mark"] != "none")
+        self.words.setVisible(o["meta"] != "none")
         self.strength.setVisible(o["sharpen"] != "off")
         self.preview.setVisible(self._photo is not None and EO.marked(o))
         self.mark_section.set_changed(o["mark"] != "none")

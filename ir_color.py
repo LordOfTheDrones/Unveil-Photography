@@ -93,6 +93,7 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
     tone curve (info["headroom"]; build_steps brings the brightness back).
     denoise=False: RAW files without noise reduction (for stacking: averaging the
     frames does it better, and noise reduction first would blur what they add).
+    denoise="hq": with the slower "High quality" noise reduction instead.
     soft_gamut=True: colours too saturated for sRGB keep their gradients (RAW files).
     mono=True: RAW files as black and white straight from the photosites (info["mono"])."""
     path = Path(path)
@@ -122,7 +123,7 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
         if min(out.shape[:2]) > 4 * b:
             out = np.ascontiguousarray(out[b:-b, b:-b])
         if denoise:
-            out = H.denoise(out, 1.0, 1.0)
+            out = H.denoise_hq(out, 1.0, 1.0) if denoise == "hq" else H.denoise(out, 1.0, 1.0)
         info["kind"] = "raw"
         return out, info
     img = read_picture(path, cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH | cv2.IMREAD_ANYCOLOR)
@@ -773,6 +774,8 @@ def default_params():
         # photo before white balance
         "foliage_hue": 0, "foliage_sat": 0, "foliage_light": 0, "foliage_size": 50,
         "skin": None, "skin_amount": 100, "skin_size": 50,
+        # where picked skin is protected: brush strokes as in a mask (ir_tone.area_mask); [] = everywhere
+        "skin_area": [],
         # detail (ir_retouch): amounts 0..100 (clarity, texture, dehaze -100..100)
         "nr_lum": 0, "nr_color": 0, "sharpen": 0, "sharpen_radius": 1.0, "sharpen_mask": 0,
         "clarity": 0, "texture": 0, "dehaze": 0,
@@ -794,8 +797,13 @@ def default_params():
         # colours too saturated for sRGB: "soft" keeps their gradients, "clip" cuts them off (edits
         # from before 1.7.5 have no value and stay "clip"; Develop starts new photos with "soft")
         "gamut": "clip",
+        # HDR (ir_hdr): brighter than white on screens that can, at most hdr_peak stops
+        "hdr": False, "hdr_peak": 2.0, "hdr_boost": 50,
         # RAW files: black and white from the photosites, without guessing colours (ir_hotpixel_fix.mono_camera)
         "mono_raw": False,
+        # RAW files: noise reduction while they are developed: "standard" (as always), "hq" (High quality) or
+        # "nind" (the optional AI model, unveil/ai_noise.py)
+        "nr_method": "standard",
     }
 
 
@@ -944,6 +952,8 @@ def build_steps(params, action_steps=(), headroom=1.0):
         steps[look_from:] = [{"op": "foliage", "steps": _faded(steps[look_from:], share), "hue": p["foliage_hue"],
                               "sat": p["foliage_sat"], "light": p["foliage_light"], "size": p["foliage_size"],
                               "skin": skin, "skin_amount": p["skin_amount"], "skin_size": p["skin_size"]}]
+        if skin and p["skin_area"]:
+            steps[look_from]["skin_area"] = p["skin_area"]
         look_from = len(steps)
     if p["defringe"]:
         steps.append({"op": "defringe", "amount": p["defringe"], "radius": p["defringe_radius"]})
@@ -1326,6 +1336,21 @@ def step_margin(steps, full_width, scale):
     return m
 
 
+def _skin_area(img, s, ctx):
+    if not s.get("skin_area"):
+        return None
+    import ir_tone as T
+    return T.area_mask(s["skin_area"], ctx, *img.shape[:2])
+
+
+def skin_shown(img, s, ctx):
+    """Where a foliage step protects skin (0..1). img: the photo as it reaches that step."""
+    import ir_grade as G
+    if not s.get("skin"):
+        return np.zeros(img.shape[:2], np.float32)
+    return G.skin_protected(G._ratios(img, ctx.get("scale", 1.0)), s["skin"], s["skin_size"], _skin_area(img, s, ctx))
+
+
 def run_step(img, s, ctx, i):
     op = s.get("op")
     if op == "white_balance":
@@ -1417,7 +1442,7 @@ def run_step(img, s, ctx, i):
         if "foliage" not in own:
             own["foliage"] = G.foliage_stats(img, ctx.get("scale", 1.0))
         after = run_steps(img, s.get("steps") or [], dict(ctx, stats=own))
-        return G.op_foliage(img, after, own["foliage"], ctx.get("scale", 1.0),
+        return G.op_foliage(img, after, own["foliage"], ctx.get("scale", 1.0), skin_area=_skin_area(img, s, ctx),
                             **{k: s[k] for k in ("hue", "sat", "light", "size", "skin", "skin_amount", "skin_size")})
     elif op in ("curve", "grade", "points", "vignette", "defringe"):
         import ir_grade as G
@@ -1704,10 +1729,11 @@ def _run_banded(cur, steps, c, lo_all, hi_all, rows, progress, workers):
     return cur
 
 
-def save_result(path, img, src_path=None, quality=95, icc=b"", tags=None, keep_tags=()):
+def save_result(path, img, src_path=None, quality=95, icc=b"", tags=None, keep_tags=(), xmp=b""):
     """Save as 16-bit TIFF/PNG or 8-bit JPEG; copy EXIF from the source if exiftool exists.
     icc: colour profile to put in the file; tags: (main, exposure) tags to write
-    (ir_export.exif_tags); keep_tags: names of tags the copied EXIF must not replace."""
+    (ir_export.exif_tags); keep_tags: names of tags the copied EXIF must not replace;
+    xmp: an XMP block to put in the file (ir_xmp.packet)."""
     path = Path(path)
     ext = path.suffix.lower()
     # written under a temporary name and renamed when complete, so an interrupted
@@ -1720,6 +1746,8 @@ def save_result(path, img, src_path=None, quality=95, icc=b"", tags=None, keep_t
             main, sub = tags or ((), ())
             if icc:
                 main = [*main, (34675, 7, len(icc), icc)]
+            if xmp:
+                main = [*main, (700, 1, len(xmp), xmp)]
             ir_tiff.write_rgb16(tmp, data, main_tags=main, exif_tags=sub)
             ok = True
         except OSError:
@@ -1733,9 +1761,9 @@ def save_result(path, img, src_path=None, quality=95, icc=b"", tags=None, keep_t
         else:
             data = (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)
         ok = write_picture(tmp, cv2.cvtColor(data, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
-    if ok and (icc or tags) and ext not in (".tif", ".tiff"):
+    if ok and (icc or tags or xmp) and ext not in (".tif", ".tiff"):
         import ir_export
-        ir_export.embed(tmp, icc, ir_export.exif_block(*tags) if tags else b"")
+        ir_export.embed(tmp, icc, ir_export.exif_block(*tags) if tags else b"", xmp)
     if not ok:
         try:
             tmp.unlink()

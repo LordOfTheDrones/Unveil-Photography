@@ -15,11 +15,12 @@ from PySide6 import QtCore, QtWidgets
 from . import core
 from . import develop_store as DS
 from . import library as LB
+from . import shortcuts as SC
 from .core import C, H
 from .grade_widgets import Swatch
 from .widgets import choose_wb, np_to_qimage, photo_hub
 from .develop_common import (SWAPS, RETOUCH, PER_PHOTO, LOOK_DETAIL, CAMERA, ASPECTS, TONE_CURVES, LOOK_THUMB,
-                             PREPARED, CURVE_NAMES, MOST_POINTS, _get, _set)
+                             PREPARED, CURVE_NAMES, MOST_POINTS, SKIN_BRUSH_SOFT, _get, _set)
 
 Qt = QtCore.Qt
 
@@ -233,7 +234,7 @@ class LookPart:
 
     def remove_skin(self, *_):
         if self.params.get("skin"):
-            self.params["skin"] = None
+            self.params["skin"], self.params["skin_area"] = None, []
             self._show_skin()
             self._mark_sections()
             self.request(True)
@@ -245,6 +246,51 @@ class LookPart:
         self.skin_del.setEnabled(on)
         for r in self.skin_rows:
             r.box.setEnabled(on)
+        paint = on and not self.is_video()
+        self.skin_paint_btn.setEnabled(paint)
+        self.skin_erase_chk.setEnabled(paint)
+        self.skin_brush_row.box.setEnabled(paint)
+        self.skin_clear_btn.setEnabled(bool(self.params.get("skin_area")))
+        self.skin_show_chk.setEnabled(on)
+        if not paint:
+            self.toggle_skin_paint(False)
+
+    # ---- where the skin is protected
+    def toggle_skin_paint(self, on=None):
+        on = self.skin_paint_btn.isChecked() if on is None else bool(on)
+        on = on and self.base is not None and not self.is_video() and bool(self.params.get("skin"))
+        if on:
+            if self.canvas.picking:
+                self._end_pick()
+            self.canvas.set_tool(self.skin_tool)
+            self.canvas.setFocus()
+            self._tool_hint(SC.fill("Paint over skin to protect only that, or right-drag over clothes to leave them out. "
+                                    "{paint.smaller} {paint.larger} size, {develop.undo} undo, Shift+drag pans, Esc ends."))
+        elif self.canvas.tool is self.skin_tool:
+            self.canvas.set_tool(None)
+        self.skin_paint_btn.blockSignals(True)
+        self.skin_paint_btn.setChecked(on)
+        self.skin_paint_btn.blockSignals(False)
+
+    def add_skin_stroke(self, view_pts, erase):
+        """Protect skin where this stroke goes, or (erase) leave that out."""
+        if self.base is None or not view_pts or not self.params.get("skin"):
+            return
+        st = self._stroke(view_pts, erase, self.skin_brush_row.value(), SKIN_BRUSH_SOFT)
+        W, H_ = self.params["spots_ref"]
+        if all(abs(x) > W / 2 + st["r"] or abs(y) > H_ / 2 + st["r"] for x, y in st["pts"]):
+            return                                       # beside the photo
+        self.params["skin_area"] = [*(self.params.get("skin_area") or []), st]
+        self._show_skin()
+        self._mark_sections()
+        self.request(True)
+
+    def clear_skin_area(self, *_):
+        if self.params.get("skin_area"):
+            self.params["skin_area"] = []
+            self._show_skin()
+            self._mark_sections()
+            self.request(True)
 
     def _range_changed(self, name):
         for n, rows in self.range_rows.items():
@@ -302,6 +348,8 @@ class LookPart:
         self.gamut_chk.setChecked(self._soft_gamut())
         self.gamut_chk.blockSignals(False)
         self.sensor_chk.setChecked(bool(self.params.get("mono_raw")))
+        self._show_noise_method()
+        self._show_hdr()
         self._update_range_hint()
         self._update_mix_label()
         self.curve.set_curves(self.params.get("curves"))
@@ -545,7 +593,8 @@ class LookPart:
     def _reset_look_params(self):
         name = C.BUILTIN_PRESETS[0]["name"]
         self.preset_box.setCurrentText(name)
-        self.params = dict(C.default_params(), gamut=self.params["gamut"], mono_raw=self.params["mono_raw"])
+        self.params = dict(C.default_params(), gamut=self.params["gamut"], mono_raw=self.params["mono_raw"],
+                           nr_method=self.params["nr_method"])
         self.action_steps, self.action_label = [], ""
         self.about_lbl.setText("")
         self.sync_controls()

@@ -185,6 +185,8 @@ class VideoPart:
         if self.src is None:
             QtWidgets.QMessageBox.information(self, "GIMP", "Open a photo first.")
             return
+        if not self._noise_settled("Send to GIMP"):
+            return
         src = Path(self.src_info["path"])
         look = self._look_slug()
         stem = src.stem[:-6] if src.stem.endswith("_clean") else src.stem

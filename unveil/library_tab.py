@@ -1,13 +1,14 @@
 """Library tab: browse folders of photos, see each photo's status (cleaned,
 flagged, developed, sent to GIMP), tag the filter it was shot with, rate and
 colour-label photos and give them keywords (in XMP sidecars Darktable reads too),
-search them, import from a memory card, and hand photos on to Clean, Develop or GIMP.
+search and rename them, collect them in albums, see them on a map, import from a memory card, and hand photos on to Clean, Develop or GIMP.
 
-Original photos are only read. Ratings/labels/keywords are written to sidecar files
+Original photos are only read, or renamed when asked to. Ratings/labels/keywords/places are written to sidecar files
 next to them ("DSC_0001.NEF.xmp"); filter tags live in Unveil's data folder.
 """
 from __future__ import annotations
 
+import html
 import os
 import queue
 import threading
@@ -16,7 +17,9 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from . import albums as AL
 from . import batch as BT
+from .album_list import AlbumList, drag_photos
 from .batch_dialog import BatchDialog
 from . import compare as CP
 from . import core
@@ -25,14 +28,21 @@ from . import export_opts as EO
 from . import ir_thumbs as IT
 from . import keywords as KW
 from . import library as LB
+from . import rename as RN
+from . import people as PP
+from . import places as PL
 from . import review_util as RU
 from . import shortcuts as SC
+from . import slideshow as SS
 from .core import F, H
 from ir_files import plain_reason
 from .keyword_panel import KeywordPanel
+from .rename_dialog import RenameDialog, Working
+from .map_view import MapPage
+from .people_window import PeopleDialog, PeopleWork
 from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, bind_key,
                       button, even, flat, hbox, hint, np_to_qimage, photo_grid, photo_hub, scroll_panel,
-                      set_tip)
+                      set_tip, splitter)
 
 Qt = QtCore.Qt
 TW, TH = RU.TW, RU.TH
@@ -56,7 +66,8 @@ class LibraryTab(QtWidgets.QWidget):
         self.items = {}
         self.view = []
         self._viewport = None
-        self.folder = None
+        self.folder = None              # the open folder, or
+        self.album = None               # the open album's id: only one of the two is set
         self.import_stop = threading.Event()
         self.sim = {}                   # path -> (group number, sharpest?) from the last similar-photo search
         self.sim_groups = []
@@ -72,6 +83,14 @@ class LibraryTab(QtWidgets.QWidget):
         self._kw_jobs = queue.Queue()   # changes to keywords, saved one after the other
         self._kw_thread = None
         self._kw_now = {}               # keywords saved while the folder is being read
+        self._missing = 0               # photos of the open album that can't be found
+        self.renaming = 0               # photos being renamed
+        self._renames = []              # how to take the last renames back, for Undo rename
+        self.placing = 0                # photos whose place is being saved
+        self._reading_places = 0        # which reading of the folder the places are being read for
+        self._place_undo = []           # the places photos had before the last changes, for Undo on the map
+        self.people = PeopleWork(self)  # looking for faces
+        self.people.done.connect(self._people_done)
         self._pastes = []               # what the last pastes changed, for Undo paste
         self._build()
         self.loader = ThumbLoader(self.thumbs, 2, name="library-thumbs")
@@ -105,7 +124,7 @@ class LibraryTab(QtWidgets.QWidget):
         self.search.setObjectName("search")
         self.search.setPlaceholderText("Search names and keywords")
         self.search.setAccessibleName("Search photos")
-        set_tip(self.search, "Finds photos in this folder by file name, keyword, filter or subfolder ({library.search}). Several "
+        set_tip(self.search, "Finds photos in the open folder or album by file name, keyword, person, filter or subfolder ({library.search}). Several "
                                "words must all be there; \"quotes\" keep words together. Esc clears it.")
         self.search.setClearButtonEnabled(True)
         self.search.setFixedWidth(230)
@@ -116,8 +135,13 @@ class LibraryTab(QtWidgets.QWidget):
         self.search.textChanged.connect(lambda _: self._search_timer.start())
         self.search.returnPressed.connect(self._search_enter)
         self.search.installEventFilter(self)
-        self.pair_chk.toggled.connect(lambda on: (core.save_state({"library_pairs": on}), self.load_folder()))
+        self.pair_chk.toggled.connect(lambda on: (core.save_state({"library_pairs": on}), self._show_albums(),
+                                                  self.load_folder()))
         self.sub_chk.toggled.connect(lambda _: self.load_folder())
+        self.map_btn = button("Map", self.show_map, "The photos where they were taken, in place of the thumbnails ({library.map})")
+        self.map_btn.setCheckable(True)
+        self.people_btn = button("People...", self.show_people, "Find the faces in these photos, and give people a name you can "
+                                 "search for ({library.people})")
         self.count_lbl = ElideLabel()
         self.count_lbl.setProperty("hint", True)
         lay.addWidget(bar(
@@ -129,7 +153,7 @@ class LibraryTab(QtWidgets.QWidget):
              button("Refresh", self._refresh_now, "Read the folders and photos again from disk ({library.refresh})"),
              accent(button("Import from card...", self.import_dialog,
                            "Copy new photos from a memory card into your photo folder"))],
-            [hint("Show", wrap=False), self.show_box, 6, self.search, 6, self.pair_chk, 6, self.sub_chk, 6, self.ir_chk, 10, self.count_lbl]))
+            [hint("Show", wrap=False), self.show_box, 6, self.search, 6, self.map_btn, self.people_btn, 6, self.pair_chk, 6, self.sub_chk, 6, self.ir_chk, 10, self.count_lbl]))
 
         split = QtWidgets.QSplitter(Qt.Horizontal)
         from .foldertree import FolderTree
@@ -137,7 +161,14 @@ class LibraryTab(QtWidgets.QWidget):
         self.tree.setObjectName("folders")
         self.tree.folderClicked.connect(self.open_folder)
         self.tree.removeRoot.connect(self.remove_root)
-        split.addWidget(self.tree)
+        self.albums = AlbumList()
+        self.albums.opened.connect(self.open_album)
+        self.albums.dropped.connect(self.add_to_album)
+        self.albums.create.connect(self.new_album)
+        self.albums.rename.connect(self.rename_album)
+        self.albums.delete.connect(self.delete_album)
+        self.albums.removeMissing.connect(self.remove_missing)
+        split.addWidget(splitter(Qt.Vertical, "library_left", [520, 260], self.tree, self.albums))
 
         self.grid = photo_grid(QtCore.QSize(TW, TH))
         self.grid.itemSelectionChanged.connect(self._show_selected)
@@ -147,6 +178,8 @@ class LibraryTab(QtWidgets.QWidget):
         self._pf_timer.timeout.connect(self._prefetch_selected)
         self.grid.itemSelectionChanged.connect(self._pf_timer.start)
         self.grid.itemDoubleClicked.connect(lambda it: self.openInDevelop.emit(str(self._entry(it)["path"])))
+        self.grid.setDragEnabled(True)              # onto an album
+        self.grid.startDrag = lambda _actions: self._drag_selected()
         self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self._grid_menu)
         self.want_timer = QtCore.QTimer(self)
@@ -156,7 +189,17 @@ class LibraryTab(QtWidgets.QWidget):
         self.grid.verticalScrollBar().valueChanged.connect(lambda _: self.want_timer.start())
         self._viewport = self.grid.viewport()
         self._viewport.installEventFilter(self)
-        split.addWidget(self.grid)
+        self.map_page = MapPage(lambda i: self.thumbs.get(str(self.view[i]["path"])) if i < len(self.view) else None)
+        self.map_page.pick.connect(self._map_pick)
+        self.map_page.openPhoto.connect(lambda i: self.openInDevelop.emit(str(self.view[i]["path"])))
+        self.map_page.wantPictures.connect(self._map_wants)
+        self.map_page.place.connect(self.set_place)
+        self.map_page.undo.connect(self.undo_place)
+        self.map_page.selectWithout.connect(self._select_without_place)
+        self.middle = QtWidgets.QStackedWidget()
+        self.middle.addWidget(self.grid)
+        self.middle.addWidget(self.map_page)
+        split.addWidget(self.middle)
 
         area, rl = scroll_panel(340)
         self.panel, self.panel_area = rl, area
@@ -182,7 +225,10 @@ class LibraryTab(QtWidgets.QWidget):
         s.row(accent(button("Open in Develop", self.open_develop)))
         s.row(even(2, button("Compare", self.compare, "Look at the selected photos side by side with linked zoom ({library.compare})"),
                    button("Full screen", lambda: self.view_large(True),
-                          "The selected photo on the whole screen; Left / Right for the others ({library.full_screen})")))
+                          "The selected photo on the whole screen; Left / Right for the others ({library.full_screen})"),
+                   (button("Slideshow", self.slideshow,
+                           "Show the selected photos one after the other on the whole screen. With one or none "
+                           "selected: every photo shown here, except rejected ones ({library.slideshow})"), 2)))
         self.paste_btn = button("Paste edit...", self.paste_edit,
                                 "Give the selected photos the copied edit, or parts of it. Nothing is exported "
                                 "({library.paste})")
@@ -191,9 +237,21 @@ class LibraryTab(QtWidgets.QWidget):
         s.row(even(2, button("Copy edit", self.copy_edit,
                              "Copy the Develop settings of the photo you clicked last ({library.copy})"), self.paste_btn,
                    (self.unpaste_btn, 2)))
+        self.album_btn = button("Add to album...", self.album_menu,
+                                "Put the selected photos in an album. They stay in their folders ({library.album})")
+        self.unalbum_btn = button("Remove from album", self.remove_from_album,
+                                  "Take the selected photos out of the open album. Nothing is deleted ({library.unalbum})")
+        self.unalbum_btn.setEnabled(False)
+        s.row(even(2, self.album_btn, self.unalbum_btn))
+        self.unrename_btn = button("Undo rename", self.undo_rename, "Give the photos of the last rename their old names back")
+        self.unrename_btn.hide()
         s.row(even(2, button("Clean selected...", self.clean_selected), self.batch_btn,
                    button("Send to GIMP", self.send_gimp), button("Show in folder", self.show_in_folder),
-                   (self.batch_stop_btn, 2)))
+                   button("Print...", self.print_photos, "Print the selected photos with their edits, or save the "
+                                                         "pages as a PDF ({library.print})"),
+                   button("Rename...", self.rename_photos,
+                          "Give the selected photos new names, for example the date and a number ({library.rename})"),
+                   (self.unrename_btn, 2), (self.batch_stop_btn, 2)))
         self.batch_lbl = hint("")
         s.row(self.batch_lbl)
         rl.addWidget(s)
@@ -301,8 +359,12 @@ class LibraryTab(QtWidgets.QWidget):
         keys = [(f"rate{n}", lambda n=n: self.rate(n)) for n in range(6)] + [("reject", lambda: self.rate(-1))]
         keys += [(lab, lambda lab=lab: self.toggle_label(lab)) for lab in LB.LABELS]
         keys += [("compare", self.compare), ("full_screen", lambda: self.view_large(True)),
+                 ("slideshow", self.slideshow),
                  ("copy", self.copy_edit), ("paste", self.paste_edit), ("refresh", self._refresh_now),
-                 ("search", self.focus_search), ("keywords", self.focus_keywords)]
+                 ("rename", self.rename_photos), ("print", self.print_photos),
+                 ("search", self.focus_search), ("keywords", self.focus_keywords),
+                 ("album", self.album_menu), ("unalbum", self.remove_from_album),
+                 ("people", self.show_people), ("map", lambda: self.show_map(not self.mapped()))]
         for key, fn in keys:
             bind_key(self, f"library.{key}", fn)
 
@@ -312,8 +374,14 @@ class LibraryTab(QtWidgets.QWidget):
             out.append((f"Copying {self.importing} photos from the memory card (Library tab)", True))
         if self.pasting:
             out.append((f"Pasting an edit onto {self.pasting} photos (Library tab)", True))
+        if self.renaming:
+            out.append((f"Renaming {self.renaming} photos (Library tab)", True))
         if self.keywording:
             out.append((f"Saving keywords for {self.keywording} photos (Library tab)", True))
+        if self.placing:
+            out.append((f"Saving the place of {self.placing} photos (Library tab)", True))
+        if self.people.left:
+            out.append((f"Looking for faces in {self.people.left} photos (Library tab, People)", True))
         if self.batch_left:
             out.append((f"Developing {self.batch_left} more photos (Library tab, Develop selected)", True))
         return out
@@ -333,8 +401,11 @@ class LibraryTab(QtWidgets.QWidget):
         if not roots:                                       # older versions kept one folder
             roots = [st.get("library_root") or self._default_root()]
         self.set_roots(roots)
-        last = st.get("library_folder")
-        if last and Path(last).is_dir():
+        last, album = st.get("library_folder"), st.get("library_album")
+        self._show_albums()
+        if album and AL.store().name(album):
+            self.open_album(album)
+        elif last and Path(last).is_dir():
             self.open_folder(last)
 
     def roots(self):
@@ -406,8 +477,7 @@ class LibraryTab(QtWidgets.QWidget):
     def _refresh_now(self):
         """Folders and the open folder's photos read again from disk."""
         self.refresh_folders()
-        if self.folder:
-            self.load_folder()
+        self.load_folder()
         self.status.emit("Library read again from disk.")
 
     def refresh_folders(self, select=None):
@@ -423,75 +493,112 @@ class LibraryTab(QtWidgets.QWidget):
         return self.tree.root_of(folder) is not None
 
     def open_folder(self, folder):
-        if self.folder is not None and Path(folder) != self.folder and self.sim:
+        self._leave(Path(folder))
+        self.folder, self.album = Path(folder), None
+        core.save_state({"library_folder": str(folder), "library_album": ""})
+        self._reveal(folder)
+        self._album_opened()
+        self.load_folder()
+
+    def _place(self):
+        """What is open: a folder, an album's id, or None."""
+        return self.album or self.folder
+
+    def _place_name(self, place):
+        return AL.store().name(place) if isinstance(place, str) else Path(place).name
+
+    def _leave(self, new):
+        """Another folder or album is opened: a similar-photo search was for this one."""
+        if self._place() not in (None, new) and self.sim:
             self.sim, self.sim_groups = {}, []
             self.sim_keep_btn.setEnabled(False)
             self.sim_lbl.setText("Finds bursts and near-duplicates and picks the sharpest of each set. Nothing "
                                  "is deleted or moved.")
             if self.show_box.currentText().startswith("Similar photos"):
                 self.show_box.setCurrentIndex(0)
-        self.folder = Path(folder)
-        core.save_state({"library_folder": str(folder)})
-        self._reveal(folder)
-        self.load_folder()
 
     def load_folder(self):
-        """Read the folder's photos and everything known about them - in the
+        """Read the open folder's or album's photos and everything known about them - in the
         background (fingerprints, sidecars and blur status take a moment for
         big folders); the grid fills in when it's done."""
-        if not self.folder:
+        place = self._place()
+        if not place:
             return
         self.load_token = getattr(self, "load_token", 0) + 1
-        token, folder = self.load_token, self.folder
+        token, name = self.load_token, self._place_name(place)
+        album = AL.store().photos(self.album) if self.album else None
         subs, pairs = self.sub_chk.isChecked(), self.pair_chk.isChecked()
         out_root = core.load_settings().get("output") or ""
-        self.count_lbl.setText(f"Reading {folder.name}...")
+        self.count_lbl.setText(f"Reading {name}...")
         self._kw_now = {}
 
         def work():
             try:
-                entries = self._read_entries(folder, subs, pairs, out_root, token)
+                if album is None:
+                    groups, missing = self._folder_groups(place, subs, pairs), 0
+                else:
+                    groups, missing = self._album_groups(album, pairs)
+                entries = self._read_entries(groups, out_root, token)
                 if entries is not None:
-                    self.bridge.message.emit("entries", (token, entries))
+                    if album is not None:                   # in the album's order, not folder by folder
+                        order = {f: i for i, f in enumerate(map(Path, album))}
+                        entries.sort(key=lambda e: min(order[f] for f in (e["path"], e["twin"]) if f))
+                    self.bridge.message.emit("entries", (token, entries, missing))
             except Exception as e:
-                core.alog(f"Library: couldn't read {folder}: {e}", "error", exc=True)
-                self.bridge.message.emit("unreadable", (token, f"Couldn't read {folder}: {e}"))
+                core.alog(f"Library: couldn't read {name}: {e}", "error", exc=True)
+                self.bridge.message.emit("unreadable", (token, f"Couldn't read {name}: {e}"))
         threading.Thread(target=work, daemon=True, name="library-load").start()
 
-    def _read_entries(self, folder, subs, pairs, out_root, token):
+    @staticmethod
+    def _folder_groups(folder, subs, pairs):
+        """(folder, [(photo, its JPEG)]) for a folder and, if wanted, the ones inside it."""
         folders = [folder]
         if subs:
             try:
                 folders += sorted(p for p in folder.rglob("*") if p.is_dir())
             except OSError:
                 pass
+        for fo in folders:
+            files = LB.list_media(fo)
+            if files:
+                yield fo, LB.pair_up(files) if pairs else [(f, None) for f in files]
+
+    @staticmethod
+    def _album_groups(files, pairs):
+        """The same for an album's photos, and how many of them can't be found."""
+        here = [f for f in map(Path, files) if f.is_file()]
+        out = {}
+        for main, twin in AL.pairs(here, pairs):
+            out.setdefault(main.parent, []).append((main, twin))
+        return out.items(), len(AL.pairs(files, pairs)) - sum(map(len, out.values()))
+
+    def _read_entries(self, places, out_root, token):
         svc = core.focus_service()
         with svc.lock:
             recs = {os.path.normcase(r["src"]): dict(r) for r in svc.store.records()}
         edited = self._edited_stems(out_root)
         remembered = DS.all_paths()
+        people = PP.store().names_in if PP.is_on() else lambda _files: []
         entries = []
-        for fo in folders:
+        for fo, groups in places:
             if token != self.load_token:
                 return None                               # another folder was picked meanwhile
-            files = LB.list_media(fo)
-            if not files:
-                continue
             cleaned = LB.cleaned_index(fo, out_root)
-            groups = LB.pair_up(files) if pairs else [(f, None) for f in files]
             for main, twin in groups:
                 rec = recs.get(os.path.normcase(str(main)))
                 status = None
                 if rec:
                     status, _ = svc.status(rec)
                 outs = LB.cleaned_outputs_of(main, cleaned) + (LB.cleaned_outputs_of(twin, cleaned) if twin else [])
+                both = [main, twin] if twin else [main]
+                KW.note_cleaned(outs, both)
                 text = LB.sidecar_text(main)
                 rating, labels = LB.parse_sidecar(text)
                 entries.append({"path": main, "twin": twin, "rec": rec, "status": status, "outputs": outs,
                                 "edited": sorted(edited.get(main.stem.lower(), [])), "rating": rating,
                                 "labels": labels,
-                                "keywords": KW.of_photo((), [text] + ([LB.sidecar_text(twin)] if twin else [])),
-                                "tag": LB.tags().get(main),
+                                "keywords": KW.of_photo(both, [text] + ([LB.sidecar_text(twin)] if twin else [])),
+                                "people": people(both), "tag": LB.tags().get(main),
                                 # Develop settings may be on the photo, its JPEG twin or a cleaned copy
                                 "dev": any(os.path.normcase(os.path.abspath(str(f))) in remembered
                                            for f in [main, twin, *outs] if f)})
@@ -560,13 +667,20 @@ class LibraryTab(QtWidgets.QWidget):
         text = f"{len(self.view)} shown  |  {n} photo{'s' if n != 1 else ''}: {cleaned} cleaned, {tagged} tagged"
         if wanted and n and not self.view:
             text = f"Nothing found among {n} photos." + (
-                "" if self.sub_chk.isChecked() else " Tick 'Include subfolders' to search further.")
+                "" if self.album or self.sub_chk.isChecked() else " Tick 'Include subfolders' to search further.")
+        elif self.album and not n and not self._missing:
+            text = "This album is empty. Select photos in a folder and click 'Add to album...'."
+        if self.album and self._missing:
+            text += f"  |  {self._missing} can't be found"
         self.count_lbl.setText(text)
         self.want_timer.start()
         self._show_selected()
+        self._refresh_map()
 
     def _look(self, it, e):
         name = e["path"].name + (" +JPG" if e["twin"] else "")
+        # (a long name on two lines would push the rating and filter out of sight)
+        name = self.grid.fontMetrics().elidedText(name, Qt.ElideMiddle, TW)
         bits = []
         if e["tag"]:
             bits.append(e["tag"].upper() if e["tag"] in ("uv", "vis") else e["tag"])
@@ -601,8 +715,13 @@ class LibraryTab(QtWidgets.QWidget):
         if e["twin"]:
             tip.append(f"with {e['twin'].name}")
         tip += [f"cleaned: {o.name}" for o in e["outputs"][:4]] + [f"edited: {o.name}" for o in e["edited"][:4]]
+        albums = AL.store().names_of(self._all_files([e]))
+        if albums:
+            tip.append(f"albums: {', '.join(albums)}")
         if e["keywords"]:
             tip.append(f"keywords: {', '.join(e['keywords'])}")
+        if e.get("people"):
+            tip.append(f"people: {', '.join(e['people'])}")
         it.setToolTip("\n".join(tip))
 
     def _entry(self, it):
@@ -634,6 +753,8 @@ class LibraryTab(QtWidgets.QWidget):
     def _show_selected(self):
         sel = self._selected()
         self.keywords.show_for(sel)
+        if self.mapped():
+            self.map_page.set_selected(self._rows(sel))
         if not sel:
             self.info.setText(SC.fill("Select photos to rate, label and tag them; double-click opens one in Develop. "
                                       "Reject: {library.reject}. Keywords: {library.keywords}. "
@@ -667,6 +788,11 @@ class LibraryTab(QtWidgets.QWidget):
             lines.append("Develop settings: " + DS.describe(DS.get(e["path"])))
         if e["edited"]:
             lines.append("Developed/edited: " + ", ".join(o.name for o in e["edited"][:5]))
+        albums = AL.store().names_of(self._all_files([e]))
+        if albums:
+            lines.append("Albums: " + html.escape(", ".join(albums)))
+        if e.get("people"):
+            lines.append("People: " + html.escape(", ".join(e["people"])))
         self.info.setText("<br>".join(lines))
         i = self.tag_box.findData(e["tag"])
         self.tag_box.setCurrentIndex(max(0, i))
@@ -715,7 +841,7 @@ class LibraryTab(QtWidgets.QWidget):
 
     def _want_visible(self):
         g = self.grid
-        if not g.count():
+        if not g.count() or self.mapped():
             return
         gs = g.gridSize()
         gw, gh = max(1, gs.width()), max(1, gs.height())
@@ -739,12 +865,16 @@ class LibraryTab(QtWidgets.QWidget):
         it = self.items.get(src)
         if it is not None:
             it.setIcon(icon)
+        if self.mapped():
+            self.map_page.map.update()
 
     def _thumbs_again(self):
         """Some photos look different now (edited, tagged): their pictures are made again."""
         if not self.isVisible():
             return                                    # showEvent asks for them
         self.want_timer.start()
+        if self.mapped():
+            self.map_page.map.changed()
         e = self._big_entry
         if e is not None and str(e["path"]) in self.thumbs.stale:
             threading.Thread(target=self._load_big, args=(e,), daemon=True).start()
@@ -767,11 +897,15 @@ class LibraryTab(QtWidgets.QWidget):
                 self.count_lbl.setText(text)
                 self.status.emit(text)
         elif kind == "entries":
-            token, entries = payload
+            token, entries, missing = payload
             if token == getattr(self, "load_token", 0):
                 for e in entries if self._kw_now else ():      # saved after its sidecar was read
                     e["keywords"] = self._kw_now.get(str(e["path"]), e["keywords"])
                 self._kw_now = {}
+                if self.album:                                 # removed from it while it was being read
+                    entries = [e for e in entries if any(AL.store().has(self.album, f) for f in self._all_files([e]))]
+                    self.albums.missing[self.album] = missing
+                self._missing = missing
                 self.entries = entries
                 self.keywords.learn(w for w, _n in KW.count(entries))
                 self.refresh()
@@ -795,10 +929,24 @@ class LibraryTab(QtWidgets.QWidget):
             self.status.emit("Pasting the edit: {} of {}".format(*payload))
         elif kind == "paste_done":
             self._paste_done(*payload)
+        elif kind == "rename_progress":
+            self._working.bar.setValue(payload[0])
+        elif kind == "rename_done":
+            self._rename_done(*payload)
         elif kind == "keywords_progress":
             self.status.emit("Saving keywords: {} of {}".format(*payload))
         elif kind == "keywords_done":
             self._keywords_done(*payload)
+        elif kind == "places":
+            token, places, last = payload
+            if token == self.load_token:
+                for e in self.entries:
+                    if str(e["path"]) in places:
+                        e.setdefault("place", places[str(e["path"])])      # (not over one given meanwhile)
+                self._reading_places = 0 if last else token
+                self._refresh_map()
+        elif kind == "place_done":
+            self._place_done(*payload)
         elif kind == "batch_done":
             self._batch_done(*payload)
         elif kind == "sim_progress":
@@ -856,6 +1004,11 @@ class LibraryTab(QtWidgets.QWidget):
             note.setEnabled(False)
         menu.addSeparator()
         menu.addAction("Add keywords...", self.focus_keywords)
+        menu.addMenu(self._fill_album_menu(QtWidgets.QMenu("Add to album", menu)))
+        if self.album:
+            menu.addAction("Remove from this album", self.remove_from_album)
+        menu.addAction(f"Rename {n} photos..." if n > 1 else "Rename...", self.rename_photos)
+        menu.addAction("Print...", self.print_photos)
         menu.addSeparator()
         menu.addAction("Copy edit", self.copy_edit)
         a = menu.addAction(f"Paste edit onto {n} photos..." if n > 1 else "Paste edit...", self.paste_edit)
@@ -1003,6 +1156,428 @@ class LibraryTab(QtWidgets.QWidget):
         self.keywords.say(text if failed else "")
         self.status.emit(text)
 
+    # ================================================================ albums
+    def _pairs(self):
+        return self.pair_chk.isChecked()
+
+    def _show_albums(self):
+        self.albums.fill(self.album, self._pairs())
+
+    def _album_opened(self):
+        """The controls for what is open now: a folder or an album."""
+        self.albums.select(self.album)
+        self.unalbum_btn.setEnabled(bool(self.album))
+        self.sub_chk.setEnabled(not self.album)
+
+    def open_album(self, id_):
+        if not AL.store().name(id_):
+            return
+        self._leave(id_)
+        self.folder, self.album = None, id_
+        core.save_state({"library_album": id_})
+        self.tree.setCurrentItem(None)
+        self._album_opened()
+        self.load_folder()
+
+    def shows_in_album(self, path):
+        """Whether the open album holds this photo."""
+        return bool(self.album) and AL.store().has(self.album, path)
+
+    def _album_change(self, fn, *args):
+        """Change the albums and show it. Returns (done, what fn returned); a problem is reported."""
+        try:
+            out = fn(*args)
+        except (OSError, ValueError) as e:
+            text = str(e) if isinstance(e, ValueError) else f"Couldn't save the albums: {plain_reason(e)}."
+            core.alog(f"Library: albums: {text}", "error")
+            self.status.emit(text)
+            return False, None
+        self._show_albums()
+        self._update_items(getattr(self, "entries", []))
+        return True, out
+
+    def _ask_album_name(self, heading, name="", own=None):
+        """A name no other album has, or "" if the user thinks better of it."""
+        problem = ""
+        while True:
+            name, ok = QtWidgets.QInputDialog.getText(self, heading, (problem + "\n\n" if problem else "") + "Name:",
+                                                      text=name)
+            if not ok:
+                return ""
+            try:
+                return AL.store().free_name(name, own)
+            except ValueError as e:
+                problem = str(e)
+
+    def new_album(self, files=()):
+        """Ask for a name and make an album, with these files in it."""
+        name = self._ask_album_name("New album")
+        if not name:
+            return
+        ok, id_ = self._album_change(AL.store().create, name, files)
+        if ok:
+            n = AL.store().count(id_, self._pairs())
+            self.status.emit(f"Made the album {name}" + (f" with {n} photo{'s' if n != 1 else ''}." if n else "."))
+
+    def rename_album(self, id_):
+        name = self._ask_album_name("Rename album", AL.store().name(id_), id_)
+        if name:
+            self._album_change(AL.store().rename, id_, name)
+
+    def delete_album(self, id_):
+        name = AL.store().name(id_)
+        if QtWidgets.QMessageBox.question(self, "Delete album", f"Delete the album '{name}'?\n\nOnly the album goes: "
+                                          "its photos stay where they are.") != QtWidgets.QMessageBox.Yes:
+            return
+        if not self._album_change(AL.store().delete, id_)[0]:
+            return
+        if self.album == id_:
+            self.load_token = getattr(self, "load_token", 0) + 1       # (it may still be being read)
+            self.album, self.entries = None, []
+            core.save_state({"library_album": ""})
+            self._album_opened()
+            self.refresh()
+        self.status.emit(f"Deleted the album {name}. Its photos weren't touched.")
+
+    def _in_view_order(self, entries):
+        """(the photo clicked last comes last in a selection)"""
+        order = {id(e): i for i, e in enumerate(self.view)}
+        return sorted(entries, key=lambda e: order.get(id(e), 0))
+
+    def _selected_files(self):
+        return self._all_files(self._in_view_order(self._selected()))
+
+    def _drag_selected(self):
+        sel = self._selected()
+        if sel:
+            drag_photos(self.grid, self._selected_files(), len(sel))
+
+    def _fill_album_menu(self, menu):
+        """The albums the selected photos can go into; ones that hold them all are ticked."""
+        store, files = AL.store(), self._selected_files()
+        for id_, name in store.all():
+            a = menu.addAction(name.replace("&", "&&"), lambda id_=id_: self.add_to_album(id_, files))
+            if all(store.has(id_, f) for f in files):
+                a.setCheckable(True)
+                a.setChecked(True)
+                a.setEnabled(False)
+        if menu.actions():
+            menu.addSeparator()
+        menu.addAction("New album...", lambda: self.new_album(files))
+        return menu
+
+    def album_menu(self):
+        """Choose an album for the selected photos."""
+        if not self._selected():
+            self.status.emit("Select the photos to put in an album first.")
+            return
+        self._menu = menu = self._fill_album_menu(QtWidgets.QMenu(self))
+        b = self.album_btn
+        shown = not b.visibleRegion().isEmpty()                  # (the panel may be scrolled past it)
+        menu.popup(b.mapToGlobal(QtCore.QPoint(0, b.height())) if shown else QtGui.QCursor.pos())
+
+    def add_to_album(self, id_, files):
+        ok, new = self._album_change(AL.store().add, id_, files)
+        if not ok:
+            return
+        n, name = len(AL.pairs(new, self._pairs())), AL.store().name(id_)
+        self.status.emit(f"Added {n} photo{'s' if n != 1 else ''} to {name}." if n else
+                         f"Already in {name}.")
+        if new and id_ == self.album:
+            self.load_folder()
+
+    def remove_from_album(self):
+        """Take the selected photos out of the open album."""
+        sel, name = self._selected(), AL.store().name(self.album)
+        if not self.album or not sel:
+            self.status.emit("Select photos in an album first. This only removes them from the album.")
+            return
+        n = len(sel)
+        if n > 1 and QtWidgets.QMessageBox.question(
+                self, "Remove from album", f"Remove {n} photos from '{name}'?\n\nThe photos stay in their folders.") \
+                != QtWidgets.QMessageBox.Yes:
+            return
+        files = self._all_files(sel)
+        if not self._album_change(AL.store().remove, self.album, files)[0]:
+            return
+        gone = {str(e["path"]) for e in sel}
+        self.entries = [e for e in self.entries if str(e["path"]) not in gone]
+        bar_ = self.grid.verticalScrollBar()
+        y = bar_.value()
+        self.refresh()
+        self.grid.doItemsLayout()
+        bar_.setValue(y)                                      # stay where the photos were
+        self.status.emit(f"Removed {n} photo{'s' if n != 1 else ''} from {name}. "
+                         f"{'They are' if n != 1 else 'It is'} still in {'their folders' if n != 1 else 'its folder'}.")
+
+    def remove_missing(self, id_):
+        """Forget an album's photos that can't be found, after asking."""
+        gone = [f for f in AL.store().photos(id_) if not Path(f).is_file()]
+        n = len(AL.pairs(gone, self._pairs()))
+        if gone and QtWidgets.QMessageBox.question(
+                self, "Photos that can't be found", f"Remove {n} photo{'s' if n != 1 else ''} from "
+                f"'{AL.store().name(id_)}'?\n\nIf they are on a drive or card that isn't connected, connect it "
+                "instead: they come back by themselves.\n\n" + "\n".join(gone[:5]) + ("\n..." if len(gone) > 5 else "")) \
+                != QtWidgets.QMessageBox.Yes:
+            return
+        if self._album_change(AL.store().remove, id_, gone)[0]:
+            self.albums.missing.pop(id_, None)
+            if id_ == self.album:
+                self.load_folder()
+
+    # ================================================================ renaming
+    def _can_rename(self):
+        """Renaming waits for work that may be using the photos."""
+        busy = self.main.busy_tasks()                   # (this also saves the edit open in Develop)
+        if busy:
+            self.status.emit(f"Photos can't be renamed while Unveil is busy: {busy[0][0]}.")
+        return not busy
+
+    def rename_photos(self):
+        sel = self._selected()
+        if not sel:
+            self.status.emit("Select the photos to rename first.")
+            return
+        if not self._can_rename():
+            return
+        order = {id(e): i for i, e in enumerate(self.view)}
+        sel.sort(key=lambda e: order.get(id(e), 0))
+        d = RenameDialog(self, sel)
+        if d.exec() == QtWidgets.QDialog.Accepted and self._can_rename():
+            self._run_rename(d.plan["rows"], False)
+
+    def undo_rename(self):
+        if self._renames and self._can_rename():
+            self._run_rename(self._renames.pop(), True)
+
+    def _run_rename(self, rows, undoing):
+        """Rename in the background, behind a small window that keeps the photos from being used."""
+        self.renaming = len(rows)
+        for name in ("viewer", "show_window"):          # Compare and the slideshow know the photos by their old names
+            try:
+                if getattr(self, name, None) is not None:
+                    getattr(self, name).close()
+            except RuntimeError:                        # closed already
+                pass
+        self._working = Working(self, "Giving the old names back..." if undoing else "Renaming...", len(rows))
+        self._working.show()
+        step = max(1, len(rows) // 100)
+
+        def work():
+            try:
+                res = RN.run(rows, lambda i, n: self.bridge.message.emit("rename_progress", (i, n))
+                             if i % step == 0 else None)
+            except Exception as e:
+                core.alog(f"Library: renaming failed: {e}", "error", exc=True)
+                res = {"moved": {}, "photos": 0, "failed": [("the photos", plain_reason(e))], "problems": [], "undo": []}
+            self.bridge.message.emit("rename_done", (res, undoing))
+        threading.Thread(target=work, daemon=False, name="rename").start()
+
+    def _rename_done(self, res, undoing):
+        self.renaming = 0
+        self._working.end()
+        n, failed = res["photos"], res["failed"]
+        photos = f"{n} photo{'s' if n != 1 else ''}"
+        text = f"{photos} {'have their' if n != 1 else 'has its'} old name{'s' if n != 1 else ''} back." if undoing \
+            else f"Renamed {photos}."
+        if failed:
+            text += f" {len(failed)} couldn't be renamed: {failed[0][0]}, {failed[0][1]}" + \
+                (" (the others are in the log)." if len(failed) > 1 else ".")
+        if res["problems"]:
+            text += f" Couldn't update {', '.join(res['problems'])}."
+        for a, b in res["moved"].items():
+            core.alog(f"Library: renamed {a} -> {Path(b).name}")
+        for name, why in failed:
+            core.alog(f"Library: couldn't rename {name}: {why}", "error")
+        if res["undo"] and not undoing:
+            self._renames.append(res["undo"])
+            del self._renames[:-10]
+        self.unrename_btn.setVisible(bool(self._renames))
+        if res["moved"]:
+            self._renamed(res["moved"])
+        self.batch_lbl.setText(text)
+        self.status.emit(text)
+
+    def _renamed(self, moved):
+        """Photos have other names now, {old path: new path}: every list in the window follows."""
+        new = lambda p: type(p)(moved.get(str(p), p)) if p else p
+        self.thumbs.renamed(moved)
+        for e in getattr(self, "entries", []):
+            e.update(path=new(e["path"]), twin=new(e["twin"]), outputs=[new(o) for o in e["outputs"]],
+                     edited=[new(o) for o in e["edited"]])
+            e.pop("_find", None)
+        self.sim = {moved.get(p, p): v for p, v in self.sim.items()}
+        for g in self.sim_groups:
+            for d in g:
+                d["path"] = new(d["path"])
+        self._exif = {moved.get(p, p): v for p, v in self._exif.items()}
+        self._sigs.clear()
+        self._pastes = [{moved.get(p, p): v for p, v in done.items()} for done in self._pastes]
+        self._place_undo = [([[new(f) for f in files] for files in photos], {moved.get(f, f): p for f, p in before.items()})
+                            for photos, before in self._place_undo]
+        for tab in (self.main.clean, self.main.review, self.main.develop, self.main.combine):
+            tab.photos_renamed(moved)
+        photo_hub().looksChanged.emit([*moved, *moved.values()])
+        self.refresh()                                  # at once, with the same photos selected
+        self.load_folder()
+
+    # ================================================================ the map
+    def mapped(self):
+        """Whether the map is shown in place of the thumbnails."""
+        return self.middle.currentWidget() is self.map_page
+
+    def show_map(self, on):
+        self.map_btn.setChecked(on)
+        self.middle.setCurrentWidget(self.map_page if on else self.grid)
+        if on:
+            self._refresh_map()
+            self.map_page.map.setFocus(Qt.OtherFocusReason)
+        else:
+            sel = self.grid.selectedItems()
+            if sel:
+                self.grid.scrollToItem(sel[0])
+            self.want_timer.start()
+            self.grid.setFocus(Qt.OtherFocusReason)
+
+    def _rows(self, entries):
+        at = {id(e): i for i, e in enumerate(self.view)}
+        return [at[id(e)] for e in entries if id(e) in at]
+
+    def _refresh_map(self):
+        """Show the places of the photos in view; those not known yet are read first, in the background."""
+        if not self.mapped():
+            return
+        entries = getattr(self, "entries", [])
+        todo = [(str(e["path"]), self._all_files([e])) for e in entries if "place" not in e]
+        token = getattr(self, "load_token", 0)
+        if todo and self._reading_places != token:
+            self._reading_places = token
+            threading.Thread(target=self._read_places, args=(token, todo), daemon=True, name="library-places").start()
+        self.map_page.show_photos([e.get("place") for e in self.view], [Path(e["path"]).name for e in self.view],
+                                  self._rows(self._selected()), str(self._place()), bool(todo))
+
+    def _read_places(self, token, todo):
+        found, t0 = {}, time.time()
+        for path, files in todo:
+            if token != self.load_token:
+                return                                    # another folder was opened
+            try:
+                found[path] = PL.of_photo(files)
+            except Exception as e:                        # one odd file must not hide the others
+                core.alog(f"Library: couldn't read the place of {path}: {e}", "warning")
+                found[path] = None
+            if time.time() - t0 > 1:
+                self.bridge.message.emit("places", (token, found, False))
+                found, t0 = {}, time.time()
+        self.bridge.message.emit("places", (token, found, True))
+
+    def _map_wants(self, rows):
+        for i in reversed(rows):
+            if i < len(self.view):
+                e = self.view[i]
+                self.loader.want(str(e["path"]), (e["twin"], *e["outputs"]))
+
+    def _select_rows(self, rows, add=False):
+        g = self.grid
+        g.blockSignals(True)
+        if not add:
+            g.clearSelection()
+        for i in rows:
+            g.item(i).setSelected(True)
+        if rows:
+            g.setCurrentItem(g.item(rows[0]), QtCore.QItemSelectionModel.NoUpdate)
+        g.blockSignals(False)
+        self._show_selected()
+        self._pf_timer.start()
+
+    def _map_pick(self, rows, add):
+        """A pin was clicked; with Ctrl or Shift its photos join the selection, or leave it."""
+        if add and rows and all(self.grid.item(i).isSelected() for i in rows):
+            gone = set(rows)
+            rows, add = [i for i in range(self.grid.count()) if self.grid.item(i).isSelected() and i not in gone], False
+        self._select_rows(rows, add)
+
+    def _select_without_place(self):
+        rows = [i for i, e in enumerate(self.view) if not e.get("place")]
+        self._select_rows(rows)
+        self.status.emit(f"Selected {len(rows)} photo{'s' if len(rows) != 1 else ''} without a place.")
+
+    def set_place(self, place):
+        """Give the selected photos this (latitude, longitude), or take away the one given by hand."""
+        sel = [e for e in self._selected() if place or (e.get("place") or (0, 0, False))[2]]
+        self._save_places([self._all_files([e]) for e in sel], lambda _f: place, "put" if place else "removed")
+
+    def undo_place(self):
+        if self._place_undo and not self.placing:
+            photos, before = self._place_undo.pop()
+            self._save_places(photos, before.get, "undone")
+
+    def _save_places(self, photos, place_of, what):
+        if not photos:
+            return
+        if self.placing:
+            self.status.emit("The last change of place is still being saved.")
+            return
+        self.placing = len(photos)
+
+        def work():
+            try:
+                res = PL.put_many(photos, place_of)
+            except Exception as e:
+                core.alog(f"Library: saving places failed: {e}", "error", exc=True)
+                res = {}, {}, [(str(photos[0][0]), str(e))]
+            self.bridge.message.emit("place_done", (*res, photos, what))
+        threading.Thread(target=work, daemon=True, name="library-place").start()
+
+    def _place_done(self, now, before, failed, photos, what):
+        self.placing = 0
+        for e in getattr(self, "entries", []):
+            if str(e["path"]) in now:
+                e["place"] = now[str(e["path"])]
+        bad = {f for f, _e in failed}
+        done = [[f for f in files if str(f) not in bad] for files in photos]
+        done = [files for files in done if files]
+        if what != "undone" and done:
+            self._place_undo.append((done, before))
+            del self._place_undo[:-10]
+        self.map_page.undo_btn.setVisible(bool(self._place_undo))
+        n = len(done)
+        text = {"put": f"Put {n} photo{'s' if n != 1 else ''} on the map.",
+                "removed": f"Took away the place of {n} photo{'s' if n != 1 else ''}.",
+                "undone": f"{n} photo{'s have their' if n != 1 else ' has its'} old place back."}[what]
+        if failed:
+            text = f"Couldn't save the place in {len(failed)} file{'s' if len(failed) != 1 else ''}: " \
+                   f"{Path(failed[0][0]).name}, {failed[0][1]}" + (" (the others are in the log)." if len(failed) > 1 else ".")
+            for f, err in failed:
+                core.alog(f"Library: couldn't save the place of {f}: {err}", "error")
+        core.alog(f"Library: place {what} for {n} photos")
+        self.status.emit(text)
+        self._refresh_map()
+
+    # ================================================================ people
+    def show_people(self):
+        """The People window, for the photos that are open here."""
+        place = self._place()
+        files = [e["path"] for e in getattr(self, "entries", []) if Path(e["path"]).suffix.lower() not in H.VIDEO_EXTS]
+        self.people_window = w = PeopleDialog(self, self.people, files, self._place_name(place) if place else "")
+        w.showPhotos.connect(self.find_keyword)
+        w.changed.connect(self._people_changed)
+        w.exec()
+        w.deleteLater()
+
+    def _people_done(self, text, warn):
+        self._people_changed()
+        self.status.emit(text)
+        self.notice.emit("People", text, time.time() - self.people.t0, warn)
+
+    def _people_changed(self):
+        """Names were given or taken away: the search and the details follow."""
+        names_in = PP.store().names_in if PP.is_on() else lambda _files: []
+        for e in getattr(self, "entries", []):
+            e["people"] = names_in(self._all_files([e]))
+        self._show_albums()
+        self._update_items(getattr(self, "entries", []))
+
     # ================================================================ similar photos
     def find_similar(self):
         entries = [e for e in getattr(self, "entries", []) if Path(e["path"]).suffix.lower() not in H.VIDEO_EXTS]
@@ -1014,7 +1589,7 @@ class LibraryTab(QtWidgets.QWidget):
         self.sim_btn.setEnabled(False)
         strict = self.sim_box.currentText()
         byname = {str(e["path"]): e for e in entries}
-        sigs, folder = self._sigs, self.folder
+        sigs, folder = self._sigs, self._place()
 
         def key(p):
             try:
@@ -1042,8 +1617,8 @@ class LibraryTab(QtWidgets.QWidget):
     def _similar_done(self, folder, groups, n, secs, err):
         self.sim_busy = False
         self.sim_btn.setEnabled(True)
-        if folder != self.folder:
-            self.sim_lbl.setText(f"The search was for {Path(folder).name}. Click Find to search this folder.")
+        if folder != self._place():
+            self.sim_lbl.setText(f"The search was for {self._place_name(folder)}. Click Find to search here.")
             return
         if err:
             self.sim_lbl.setText(f"Couldn't finish: {err}")
@@ -1106,9 +1681,33 @@ class LibraryTab(QtWidgets.QWidget):
         if not sel:
             self.status.emit("Select a photo first.")
             return
-        order = {id(e): i for i, e in enumerate(self.view)}
-        sel.sort(key=lambda e: order.get(id(e), 0))
-        self.viewer = CP.open_viewer(self, sel, self.view, self.rate_entries, self.openInDevelop.emit, full_screen)
+        self.viewer = CP.open_viewer(self, self._in_view_order(sel), self.view, self.rate_entries, self.openInDevelop.emit, full_screen)
+
+    def slideshow(self):
+        """The selected photos one after the other; with one or none selected, all that are shown,
+        from the selected one on."""
+        sel = self._selected()
+        ids = {id(e) for e in sel}
+        if len(sel) > 1:
+            photos = [e for e in self.view if id(e) in ids]
+        elif all(e["rating"] < 0 for e in self.view):       # looking through the rejected ones
+            photos = list(self.view)
+        else:
+            photos = [e for e in self.view if e["rating"] >= 0 or id(e) in ids]
+        start = next((i for i, e in enumerate(photos) if id(e) in ids), 0)
+        if not photos:
+            self.status.emit("There are no photos to show here.")
+            return
+        self.show_window = SS.open_slideshow(self, photos, start)
+        if len(sel) < 2:
+            self.show_window.ended.connect(self._after_slideshow)
+
+    def _after_slideshow(self, entry):
+        """Select the photo the slideshow stopped at."""
+        it = self.items.get(str(entry["path"]))
+        if it is not None:
+            self.grid.setCurrentItem(it)
+            self.grid.scrollToItem(it)
 
     def open_develop(self):
         sel = self._selected()
@@ -1135,6 +1734,12 @@ class LibraryTab(QtWidgets.QWidget):
             files.append(str(tifs[0] if tifs else e["path"]))
         if files:
             self.sendToGimp.emit(files)
+
+    def print_photos(self):
+        from . import printing as PR
+        self.main.develop.flush_settings()                     # the open photo's edit counts as it is now
+        order = {str(e["path"]): i for i, e in enumerate(self.view)}
+        self.main.printing.open(*PR.items(sorted(self._selected(), key=lambda e: order[str(e["path"])])))
 
     def clean_selected(self):
         """Queue the selected photos for cleaning, one set per filter tag so each
@@ -1272,7 +1877,7 @@ class LibraryTab(QtWidgets.QWidget):
             text += f" {res['same']} already had it."
         labels = {p[0]: p[1].lower() for p in EC.PARTS}
         for part, k in res["left"].items():
-            text += f" {k} kept without the {labels[part]}, which are placed for a photo of another size."
+            text += f" {k} kept without the {labels[part]}: placed for a photo of another size."
         if res["failed"]:
             text += f" {len(res['failed'])} failed - see the log."
             for p, err in res["failed"]:
@@ -1554,5 +2159,5 @@ class LibraryTab(QtWidgets.QWidget):
         self.refresh_folders(select=folders[0] if folders else None)
         if folders:
             self.open_folder(folders[0])
-        elif self.folder:
+        else:
             self.load_folder()

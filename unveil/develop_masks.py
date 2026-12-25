@@ -8,7 +8,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
-from . import shortcuts as SC
+from . import shortcuts as SC, smart_masks as SM
 from .core import R
 from .develop_common import RANGE_CHANNELS, ADJ_SLIDERS
 
@@ -68,14 +68,19 @@ class MasksPart:
         self.inv_chk.blockSignals(True)
         self.inv_chk.setChecked(bool(a.get("invert")))
         self.inv_chk.blockSignals(False)
-        n = len([sh for sh in a.get("shapes") or [] if sh.get("type") != "brush"])
+        n = len([sh for sh in a.get("shapes") or [] if sh.get("type") not in ("brush", "smart")])
+        smart, note = self.smart_text(a)
         bs = sum(len(sh.get("strokes") or []) for sh in a.get("shapes") or [] if sh.get("type") == "brush")
-        self.adj_lbl.setText(f"{n} shape{'s' if n != 1 else ''}" + (f", {bs} brush stroke{'s' if bs != 1 else ''}" if bs else "") + (", colour range" if rng.get("channel", "none") != "none" else "")
-                             + (" - whole photo" if not n and not bs and rng.get("channel", "none") == "none" else "")
+        first = ", ".join(smart).capitalize() + (f", {n} shape{'s' if n != 1 else ''}" if n else "") if smart else \
+            f"{n} shape{'s' if n != 1 else ''}"
+        self.adj_lbl.setText((note + " " if note else "") + first + (f", {bs} brush stroke{'s' if bs != 1 else ''}" if bs else "") + (", colour range" if rng.get("channel", "none") != "none" else "")
+                             + (" - whole photo" if not n and not bs and not smart and rng.get("channel", "none") == "none" else "")
                              + ". Double-click the name to rename. Shift+drag pans while editing.")
 
     def _adj_selected(self, row):
         self.selected_adj = row if row >= 0 else None
+        if self.canvas.tool is self.object_tool:       # it was picking for the adjustment left
+            self.canvas.set_tool(None)
         self._show_adj()
         self.canvas.update()
         if self.show_mask_chk.isChecked():
@@ -89,18 +94,22 @@ class MasksPart:
             a[i]["name"] = item.text().strip() or a[i].get("name", "Adjustment")
             self.request(True)
 
+    def _new_adjustment(self, name):
+        """An adjustment that changes nothing yet, added to the list and selected."""
+        a = {"name": f"{name} {len(self._adjs()) + 1}", "on": True, "shapes": [],
+             "range": {"channel": "none", "lo": 0.0, "hi": 1.0, "feather": 0.1},
+             "invert": False, "opacity": 100, "mask_blur": 0}
+        self._adjs().append(a)
+        self.selected_adj = len(self._adjs()) - 1
+        return a
+
     def add_adjustment(self, shape=None):
         if self.base is None or self.is_video():
             return
         self._ref_scale()
-        n = len(self._adjs()) + 1
-        name = {"gradient": "Gradient", "ellipse": "Ellipse", "brush": "Brush"}.get(shape, "Range") + f" {n}"
-        a = {"name": name, "on": True, "shapes": [], "range": {"channel": "none", "lo": 0.0, "hi": 1.0, "feather": 0.1},
-             "invert": False, "opacity": 100, "mask_blur": 0}
+        a = self._new_adjustment({"gradient": "Gradient", "ellipse": "Ellipse", "brush": "Brush"}.get(shape, "Range"))
         if shape is None:
             a["range"] = {"channel": "lum", "lo": 0.6, "hi": 1.0, "feather": 0.1}
-        self._adjs().append(a)
-        self.selected_adj = len(self._adjs()) - 1
         self._fill_adj_list()
         if shape == "brush":
             self.toggle_brush_tool(True)
@@ -115,6 +124,10 @@ class MasksPart:
         m.addAction("Gradient", lambda: self._start_shape("gradient"))
         m.addAction("Ellipse", lambda: self._start_shape("ellipse"))
         m.addAction("Brush strokes", lambda: self.toggle_brush_tool(True))
+        m.addSeparator()
+        a = self._cur_adj()
+        for kind, name in SM.NAMES.items():
+            m.addAction(name, lambda k=kind: self.add_smart(k, a))
         m.exec(QtGui.QCursor.pos())
 
     # ---- brush masks
@@ -180,9 +193,20 @@ class MasksPart:
     def brush_stroke_done(self, view_pts, erase):
         if self.base is None or not view_pts:
             return
+        stroke = self._stroke(view_pts, erase, self.brush_size_row.value(), self.brush_softness(),
+                              float(self.brush_flow_row.value()) / 100.0)
+        sh = self._brush_shape(create=True)
+        if sh is None:
+            return
+        sh["strokes"].append(stroke)
+        self._show_adj()
+        self.request(True)
+
+    def _stroke(self, view_pts, erase, size, softness, strength=1.0):
+        """A brush stroke on the preview as it is stored. size: radius in % of the photo's width."""
         _, k = self._ref_scale()
         W, _H = self._base_wh()
-        r_store = float(self.brush_size_row.value()) / 100.0 * W / max(k, 1e-9)
+        r_store = float(size) / 100.0 * W / max(k, 1e-9)
         pts = []
         for x, y in view_pts:
             q = self._store_pt(x, y)
@@ -191,13 +215,8 @@ class MasksPart:
         last = self._store_pt(*view_pts[-1])
         if len(view_pts) > 1 and (pts[-1][0], pts[-1][1]) != (round(last[0], 1), round(last[1], 1)):
             pts.append([round(last[0], 1), round(last[1], 1)])
-        sh = self._brush_shape(create=True)
-        if sh is None:
-            return
-        sh["strokes"].append({"pts": pts, "r": round(r_store, 2), "feather": round(self.brush_softness(), 3),
-                              "strength": round(float(self.brush_flow_row.value()) / 100.0, 3), "erase": bool(erase)})
-        self._show_adj()
-        self.request(True)
+        return {"pts": pts, "r": round(r_store, 2), "feather": round(softness, 3), "strength": round(strength, 3),
+                "erase": bool(erase)}
 
     def brush_undo(self, *_):
         sh = self._brush_shape()
@@ -230,8 +249,13 @@ class MasksPart:
         if self.canvas.tool is self.mask_tool:
             self.canvas.set_tool(None)
             return
+        if self.canvas.tool is self.object_tool:
+            self.canvas.set_tool(None)
+            return
         if self._cur_adj() is None:
             self.status.emit("Pick or add an adjustment first.")
+            return
+        if not any(sh.get("type") in ("gradient", "ellipse") for sh in self.mask_shapes()) and self.edit_object():
             return
         if self.crop_mode:
             self._leave_crop_mode()
@@ -252,7 +276,7 @@ class MasksPart:
             return
         a.pop(self.selected_adj)
         self.selected_adj = None
-        if self.canvas.tool is self.mask_tool:
+        if self.canvas.tool in (self.mask_tool, self.object_tool):
             self.canvas.set_tool(None)
         self._fill_adj_list()
         self.request(True)
@@ -289,6 +313,8 @@ class MasksPart:
             rng[key[6:]] = float(v) * k
         else:
             a[key] = float(v)
+            if key not in ("opacity", "mask_blur"):
+                self._mask_seen()
         self.request(not quick)
 
     # mask tool callbacks (shapes stored in photo pixels from the centre, like spots)

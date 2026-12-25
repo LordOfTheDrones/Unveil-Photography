@@ -24,7 +24,7 @@ TAB_TIPS = {
     "Develop": "Colour one photo: infrared looks, white balance, channel swap, tone and Photoshop actions; "
                "save it at full size or send it to GIMP. Settings are remembered per photo.",
     "Combine": "Blend two shots of the same scene, such as UV + visible or IR + visible, lined up automatically.",
-    "Settings": "Outside programs (Darktable, GIMP), keyboard shortcuts, the GIMP plugin, the face model, and where Unveil keeps "
+    "Settings": "Outside programs (Darktable, GIMP), keyboard shortcuts, MIDI controllers, the GIMP plugin, the face model, and where Unveil keeps "
                 "its data and logs.",
 }
 
@@ -113,9 +113,13 @@ class MainWindow(QtWidgets.QMainWindow):
         from .widgets import guard_all
         guard_all(self)
         self.clean.cleaned.connect(self._after_clean)
+        from .print_window import Printing
+        self.printing = Printing(self)                   # shared by the Library and Develop
+        self.printing.status.connect(self.show_status)
         from .notify import Notifier                     # desktop notifications when long work finishes
         self.notifier = Notifier(self)
-        for src in (self.clean, self.review, self.settings_tab.maplearn, self.library, self.develop):
+        for src in (self.clean, self.review, self.settings_tab.maplearn, self.library, self.develop,
+                    self.printing):
             src.notice.connect(lambda title, text, secs, warn: self.notifier.finished(title, text, secs, warn=warn))
         self.review.openInDevelop.connect(self.open_in_develop)
         self.library.openInDevelop.connect(self.open_in_develop)
@@ -127,6 +131,9 @@ class MainWindow(QtWidgets.QMainWindow):
         # older blur-check results: mark them / measure portrait photos' faces upright, quietly
         self._upgrade_stop = threading.Event()
         QtCore.QTimer.singleShot(8000, self._upgrade_focus)
+
+        from .midi_control import MidiControl            # knobs and buttons of a MIDI controller
+        self.midi = MidiControl(self)
 
         step("gimp")
         # GIMP round trip: heartbeat so the plugin knows we're running; inbox for returned photos
@@ -155,6 +162,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.statusBar().addWidget(self.status_lbl, 1)
         self.busy_lbl = QtWidgets.QLabel("")
         self.statusBar().addPermanentWidget(self.busy_lbl)
+        self.statusBar().addPermanentWidget(self.printing.stop_btn)
         self.pending_close_btn = QtWidgets.QPushButton("Closing when finished \u2013 keep open")
         self.pending_close_btn.setToolTip(f"{core.APP_NAME} will close by itself when the work in progress "
                                           "has finished. Click to keep it open.")
@@ -302,7 +310,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def busy_tasks(self):
         """[(what, finishes_by_itself)] from every tab."""
         out = []
-        for tab in (self.clean, self.library, self.review, self.develop, self.combine, self.settings_tab):
+        for tab in (self.clean, self.library, self.review, self.develop, self.combine, self.settings_tab,
+                    self.printing):
             try:
                 out += tab.busy_tasks()
             except Exception as e:                       # never block closing on a check
@@ -392,9 +401,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.review.stop.set()                    # "now": stop what can be stopped
                 self.library.import_stop.set()
                 self.library.batch_stop.set()
+                self.printing.stop.set()
                 self.settings_tab.maplearn.stop.set()
                 if self.develop._video_stop is not None:
                     self.develop._video_stop.set()
+        self.midi.stop()
         self._upgrade_stop.set()                  # the quiet blur-check update picks up next time
         core.save_state({"geometry": bytes(self.saveGeometry().toBase64()).decode()})
         self.develop.close()

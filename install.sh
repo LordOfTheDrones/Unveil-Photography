@@ -25,7 +25,7 @@ warn() { printf '\033[1;31m!! %s\033[0m\n' "$*"; }
 command -v "$PY" >/dev/null || { warn "$PY not found. Install Python 3 first (sudo dnf install python3)."; exit 1; }
 "$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' \
     || { warn "Unveil needs Python 3.9 or newer."; exit 1; }
-for f in Unveil.pyw ir_hotpixel_fix.py ir_color.py ir_focus.py ir_retouch.py ir_tone.py ir_grade.py ir_tiff.py ir_files.py \
+for f in Unveil.pyw ir_hotpixel_fix.py ir_color.py ir_focus.py ir_retouch.py ir_redeye.py ir_tone.py ir_grade.py ir_tiff.py ir_files.py \
          hotpixels_D90.npz icon.png unveil/app.py unveil/core.py unveil/cleaner_logic.py; do
     [[ -f "$SRC/$f" ]] || { warn "Missing $f next to install.sh - copy the whole folder."; exit 1; }
 done
@@ -75,7 +75,7 @@ cp -f "$SRC/Unveil.pyw" "$SRC"/ir_*.py "$SRC/hotpixels_D90.npz" "$SRC/icon.png" 
 mkdir -p "$APP/Models"                # optional face model files go here (kept on reinstall)
 [[ -f "$SRC/Models/README.txt" ]] && cp -f "$SRC/Models/README.txt" "$APP/Models/"
 cp -f "$SRC"/Models/*LICENSE.txt "$APP/Models/" 2>/dev/null || true
-cp -f "$SRC"/Models/*.onnx "$SRC"/Models/*.xml "$APP/Models/" 2>/dev/null || true
+cp -f "$SRC"/Models/*.onnx "$SRC"/Models/*.npy "$SRC"/Models/*.xml "$APP/Models/" 2>/dev/null || true
 if [[ -d "$SRC/Models/blur" ]]; then       # starting blur models (copied into your settings only if missing)
     mkdir -p "$APP/Models/blur" && cp -f "$SRC"/Models/blur/*.json "$APP/Models/blur/" 2>/dev/null || true
 fi

@@ -102,9 +102,9 @@ def fit(rgb, w, h):
     return rgb
 
 
-def thumb_path(src, thumb_dir):
+def thumb_path(src, thumb_dir, name=None):
     """Where a photo's thumbnail is kept (None: nowhere). The Library, Review and Develop
-    tabs use the same files, so each thumbnail is made once."""
+    tabs use the same files, so each thumbnail is made once. name: the path the photo had before."""
     if thumb_dir is None:
         return None
     try:
@@ -112,7 +112,7 @@ def thumb_path(src, thumb_dir):
     except OSError:
         return None
     # CR3 thumbnails were grey before 1.7.2
-    key = (f"{os.path.normcase(os.path.abspath(src))}|{st.st_size}|{int(st.st_mtime)}|{TW}x{TH}|upright"
+    key = (f"{os.path.normcase(os.path.abspath(name or src))}|{st.st_size}|{int(st.st_mtime)}|{TW}x{TH}|upright"
            + ("|colour" if str(src).lower().endswith(".cr3") else ""))
     return Path(thumb_dir) / (hashlib.md5(key.encode("utf-8")).hexdigest() + ".jpg")
 
@@ -136,6 +136,27 @@ def write_thumb(f, rgb):
             tmp.replace(f)
         except OSError:
             tmp.unlink(missing_ok=True)
+
+
+def take_thumb(f):
+    """A cached thumbnail's file, taken out of the cache, or None."""
+    try:
+        data = f.read_bytes()
+        f.unlink()
+        return data
+    except OSError:
+        return None
+
+
+def put_thumb(f, data):
+    """Put a file from take_thumb() back under another name; None: there is no thumbnail."""
+    try:
+        if data is None:
+            f.unlink(missing_ok=True)
+        else:
+            f.write_bytes(data)
+    except OSError:                                    # half a file would be shown
+        f.unlink(missing_ok=True)
 
 
 def thumbnail(src, thumb_dir):

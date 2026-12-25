@@ -15,15 +15,17 @@ MAX_BYTES = 3_000_000              # long brush strokes add up: the oldest steps
 EMPTY = {"versions": [], "steps": [], "at": 0}
 _GROUPS = {"wb": "White balance picked", "wb_axes": "", "mixer": "Channel mixer", "const": "Channel mixer",
            "gray": "Channel mixer", "mono": "Channel mixer", "ranges": "Colour ranges", "curves": "Curves",
-           "grade": "Colour grading", "points": "Single colours", "skin": "Picked skin", "spots_ref": "",
+           "grade": "Colour grading", "points": "Single colours", "skin": "Picked skin", "skin_area": "Protected skin area", "spots_ref": "",
            "crop": "Crop", "aspect": "Crop shape", "teq": "Tone equalizer", "local": "Masks",
            "auto_levels": "Auto levels", "auto_color": "Neutral midtones", "auto_dust": "Sensor dust",
-           "tone_curve": "Highlight curve", "lens_on": "Lens correction", "lens_name": "Lens correction",
+           "tone_curve": "Highlight curve", "hdr": "HDR", "lens_on": "Lens correction", "lens_name": "Lens correction",
            "lens_dist": "Lens correction", "lens_tca": "Lens correction", "lens_vig": "Lens correction",
-           "flat": "Flat field", "gamut": "Strong colours", "mono_raw": "Black and white from the sensor"}
+           "flat": "Flat field", "gamut": "Strong colours", "mono_raw": "Black and white from the sensor",
+           "nr_method": "RAW noise reduction"}
 _TOP = {"look": "Look", "raw_wb": "RAW white balance", "engine": "RAW engine", "highlights": "RAW highlights",
         "steps": "Photoshop action", "action_label": "Photoshop action", "trim": "Video start / end"}
-_NAMES = {"hot_size": "Hotspot size", "hot_bright": "Hotspot brightness", "hot_blue": "Hotspot colour",
+_NAMES = {"hdr_peak": "HDR brightest", "hdr_boost": "HDR highlight boost",
+          "hot_size": "Hotspot size", "hot_bright": "Hotspot brightness", "hot_blue": "Hotspot colour",
           "hot_green": "Hotspot green", "flat_strength": "Flat field strength", "grade_blend": "Grading overlap",
           "grade_balance": "Grading balance"}      # sliders whose label needs its section's title
 
@@ -58,14 +60,15 @@ def equal(a, b):
 
 def _spots(a, b):
     n = len(b) - len(a)
+    if n > 1 and equal(b[:len(a)], a):
+        return f"{n} spots removed"
     if abs(n) != 1:
         return "Spots"
     longer, shorter = (b, a) if n > 0 else (a, b)
     odd = next((s for i, s in enumerate(longer) if i >= len(shorter) or s != shorter[i]), {})
-    what = "Filled area" if odd.get("kind") == "fill" else "Spot"
-    if n > 0:
-        return "Area filled" if odd.get("kind") == "fill" else "Spot removed"
-    return f"{what} taken back"
+    what, done = {"fill": ("Filled area", "Area filled"), "eye": ("Red eye", "Red eye fixed")}.get(
+        odd.get("kind"), ("Spot", "Spot removed"))
+    return done if n > 0 else f"{what} taken back"
 
 
 def describe(before, after, sliders=None):
@@ -180,6 +183,26 @@ def write(path, versions, steps, at):
     tmp = f.with_suffix(".tmp")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(f)
+
+
+def renamed(old, new):
+    """The photo has another name now: its steps and versions go with it."""
+    a, b = _file(old), _file(new)
+    if a != b and b.exists():                          # left by an earlier photo of that name
+        os.replace(b, b.with_suffix(".bad"))
+    try:
+        text = a.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return
+    try:
+        text = json.dumps(dict(json.loads(text), path=str(new)))
+    except (ValueError, TypeError):                    # damaged: read() says so when it is opened
+        pass
+    tmp = b.with_suffix(".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(b)
+    if a != b:
+        a.unlink(missing_ok=True)
 
 
 def free_name(versions, name=""):

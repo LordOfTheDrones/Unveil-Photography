@@ -40,6 +40,7 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [x] Vignette, defringe, and grain and halation as sliders (S-M)
 - [x] Amount slider for looks (S)
 - [x] Aerochrome: skin protection and separate foliage control (M)
+- [x] Paint where skin protection applies, so clothes and doors near skin colour keep the look (S-M, beyond)
 - [x] Black and white straight from the sensor data, for more detail in monochrome infrared (L)
 - [x] Paint over an area to fill it from its surroundings, without AI (M-L)
 
@@ -48,9 +49,10 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [x] Saved versions of an edit, and a history list that survives closing the photo (M)
 - [x] Apply an edit to many photos without exporting them, choosing which settings to copy (M)
 - [x] Keywords on one or many photos, and text search in the Library (M)
-- [ ] Albums (M)
-- [ ] Batch rename (M)
-- [ ] Keywords that other programs saved inside a JPEG or in `DSC_0001.xmp`, and keywords in exported files (S-M)
+- [x] Albums (M)
+- [x] Batch rename (M)
+- [x] Keywords that other programs saved inside a JPEG or in `DSC_0001.xmp`, and keywords in exported files (S-M)
+- [ ] Keywords inside CR3 and HEIC files, and star ratings that other programs saved inside a photo or in `DSC_0001.xmp` (S)
 - [x] Export: colour space, sharpening, watermark and metadata choices (M)
 - [x] Customisable shortcuts (S-M)
 
@@ -58,20 +60,33 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 
 Not part of the parity goal. Kept here so they aren't lost; no order or date.
 
-- [ ] MIDI controller support
-- [ ] Slideshow
-- [ ] Maps
-- [ ] Print
-- [ ] HDR display and export
-- [ ] Red-eye correction
+- [ ] Albums: step through the open album in Develop's filmstrip, which shows the photo's folder now, and put an album's photos in your own order
+- [x] MIDI controller support
+- [x] Slideshow
+- [x] Maps: photos where they were taken, and placing photos by hand (M)
+- [ ] Maps, later: places from a GPS track (GPX) by the time a photo was taken, a "No place" choice under Show, and hand-given places in exported files
+- [x] Print: photos per page, sizes, captions, sharpening for paper, paper profiles, or a PDF
+- [x] HDR display and export
+- [x] Red-eye correction, also for pupils that glow in infrared (S)
+
+## Next: start-up check and self-test
+
+One pull request for all three, after 1.20.0 has been tested and merged.
+
+- [ ] Python version check when Unveil starts: warn when Python 3.13 isn't installed, or Unveil isn't running on it. If it is installed, a screen offers two choices: restart in Python 3.13 for the AI features, or go on with the current Python with the AI features and their menu switched off. (Python 3.11 to 3.14 can also run the AI models today, so decide whether those get the warning.) (M)
+- [ ] Self-test in the background, or hidden, the first time Unveil has fully opened, instead of in a window of its own (M)
+- [ ] Self-test on your own photos: choose a folder with about 10 photos (RAW and JPEG pairs, one at high ISO, one with sky, portraits of two or more people), and it also runs what it can of the Windows checklist on copies of them: RAW noise reduction, masks, blemishes, People, copying edits, HDR export, renaming, albums, map places, printing to PDF, and finding Darktable and GIMP. The photos stay on the computer. How results look, paper, HDR screens, MIDI controllers and dragging with the mouse stay manual. (M)
 
 ## Look at later: AI features
 
 Lightcraft IR does these with AI models. To be decided separately: model size, licences and speed.
 
-- [ ] Object, text-prompt, subject, sky and background masks (Lightcraft also has basic non-AI versions of subject and sky)
-- [ ] Update those masks when an edit is copied to another photo
-- [ ] Model-based noise reduction (its default denoiser isn't AI, so it can be compared with Unveil's separately)
+- [x] Object, subject, sky and background masks (Develop > Masks)
+- [ ] Masks from typed words, such as "fence" (needs another 349 MB model)
+- [x] Update those masks when an edit is copied to another photo
+- [x] Model-based noise reduction: NIND as an optional download, and High quality without AI, for RAW files in Develop (1.20.0)
+- [ ] AI noise reduction: use the graphics card when there is one, and offer it for JPEG and TIFF photos
 - [ ] AI defringe
-- [ ] Face detection and recognition, including the blemish finder
+- [x] Face detection and recognition, including the blemish finder: Find blemishes in Retouch, People in the Library (P)
+- [ ] People, later: names in the .xmp file and in exported files, and faces marked on the photo
 - [ ] "Find Subject" in lens blur

@@ -6,7 +6,7 @@ import copy
 import os
 from pathlib import Path
 
-from . import batch as BT, core, develop_store as DS, library as LB
+from . import batch as BT, core, develop_store as DS, library as LB, smart_masks as SM
 from .core import C, R
 
 NO_LOOK = "Original (no changes)"
@@ -22,10 +22,11 @@ PARTS = [
      "filter. Unticked, a photo without an edit gets the one of its filter tag", (), ("raw_wb",), True),
     ("raw", "RAW development", "The RAW engine and its highlights, strong colours, and black and white from the "
      "sensor", ("gamut", "mono_raw"), ("engine", "highlights"), True),
-    ("tone", "Highlights and tone equalizer", "The highlight curve and the tone equalizer",
-     ("tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail"), (), True),
+    ("tone", "Highlights, tone equalizer and HDR", "The highlight curve, the tone equalizer and the HDR settings",
+     ("tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail", "hdr", "hdr_peak",
+      "hdr_boost"), (), True),
     ("detail", "Detail and noise", "Noise reduction, sharpening, clarity, texture, dehaze and defringe",
-     ("nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze", "defringe",
+     ("nr_method", "nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze", "defringe",
       "defringe_radius"), (), True),
     ("lens", "Lens, hotspot and sensor dust", "Lens correction, flat field, infrared hotspot and automatic dust "
      "removal. Right for photos taken with the same lens",
@@ -33,17 +34,20 @@ PARTS = [
       "hot_bright", "hot_blue", "hot_green"), (), True),
     ("crop", "Crop, straighten and tilt", "The crop and its shape, the angle and the vertical / horizontal tilt",
      ("angle", "crop", "aspect", "persp_v", "persp_h"), (), False),
-    ("spots", "Removed spots and filled areas", "At the same places, so for photos of the same view, or dust that "
+    ("spots", "Removed spots, filled areas and red eyes", "At the same places, so for photos of the same view, or dust that "
      "sits in the same place on all of them", ("spots",), (), False),
-    ("masks", "Masks", "At the same places and with the same settings, for photos of the same shape", ("local",), (),
+    ("masks", "Masks", "With the same settings. A sky, subject or background is found again on each photo; drawn "
+     "shapes and picked objects stay at the same places, so for photos of the same shape", ("local",), (),
      False),
     ("skin", "Picked skin", "The skin that keeps out of the look, for photos in the same light",
      ("skin", "skin_amount", "skin_size"), (), False),
+    ("skin_area", "Painted skin area", "Where picked skin is protected, at the same places, so for photos of the "
+     "same view", ("skin_area",), (), False),
 ]
 NAMES = [p[0] for p in PARTS]
 FIRST = [p[0] for p in PARTS if p[5]]
-# spots and masks are placed relative to this photo size, which they share
-PLACED = {"spots": ("spots", "local"), "masks": ("local", "spots")}
+# the setting of each part that is placed on the photo, relative to one photo size they share (spots_ref)
+PLACED = {"spots": "spots", "masks": "local", "skin_area": "skin_area"}
 
 
 def _elsewhere():
@@ -81,20 +85,21 @@ def used(settings, part):
 
 def merge(own, source, parts):
     """(settings, left out): the edit `own` with these parts of `source` in place of its own.
-    Spots or masks are left out when the photo has the other kind for a different photo size."""
+    Spots, masks or a painted skin area are left out when what the photo keeps of the others is
+    placed for a different photo size."""
     out = copy.deepcopy(own)
     a, b = C.merge_params(out.get("params")), C.merge_params(copy.deepcopy(source.get("params")))
     left = []
+    kept = any(_placed(k, a[k]) for part, k in PLACED.items() if part not in parts)
+    same = _same_size(a["spots_ref"], b["spots_ref"])
     for name, _label, _tip, _keys, extra, _on in PARTS:
         if name not in parts:
             continue
-        if name in PLACED:
-            mine, other = PLACED[name]
-            if b[mine] and a[other] and other not in [PLACED[p][0] for p in parts if p in PLACED] and \
-                    not _same_size(a["spots_ref"], b["spots_ref"]):
+        if _placed(PLACED.get(name), b.get(PLACED.get(name))):
+            if kept and not same:
                 left.append(name)
                 continue
-            if b[mine] and not (a[other] and _same_size(a["spots_ref"], b["spots_ref"])):
+            if not (kept and same):
                 a["spots_ref"] = b["spots_ref"]
         for k in keys_of(name):
             a[k] = b[k]
@@ -103,6 +108,11 @@ def merge(own, source, parts):
                 out[k] = copy.deepcopy(source[k])
     out["params"] = a
     return out, left
+
+
+def _placed(key, value):
+    """Whether this setting has anything at a place of its own (a sky mask is found, not placed)."""
+    return SM.placed(value) if key == "local" else bool(value)
 
 
 def _same_size(a, b):
@@ -139,9 +149,10 @@ def paste(todo, source, parts, progress=None):
     """Give each photo of targets() these parts of the edit. Returns {"done": {path: (before, after)},
     "same": n, "left": {part: n}, "failed": [(path, error)]}."""
     done, same, left, failed = {}, 0, {}, []
+    found_again = dict(source, params=SM.for_another_photo(source.get("params")))
     for i, (path, tag, own) in enumerate(todo):
         try:
-            new, out = merge(own or fresh(path, tag), source, parts)
+            new, out = merge(own or fresh(path, tag), found_again, parts)
             for p in out:
                 left[p] = left.get(p, 0) + 1
             if own is not None and DS.same(_core(own), _core(new)):

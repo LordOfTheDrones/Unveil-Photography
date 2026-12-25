@@ -248,11 +248,19 @@ def skin_weight(ratios, skin, size=50):
     return out
 
 
-def op_foliage(before, after, st, scale=1.0, hue=0, sat=0, light=0, size=50, skin=None, skin_amount=100, skin_size=50):
+def skin_protected(ratios, skin, size=50, area=None):
+    """skin_weight, only as far as the painted area (0..1, None: everywhere) goes."""
+    w = skin_weight(ratios, skin, size)
+    return w if area is None else w * area
+
+
+def op_foliage(before, after, st, scale=1.0, hue=0, sat=0, light=0, size=50, skin=None, skin_amount=100, skin_size=50,
+               skin_area=None):
     """Change only the plants of a photo coloured by a look, and keep skin from taking the look's
-    foliage colour. before / after: the photo before and after the look."""
+    foliage colour. before / after: the photo before and after the look. skin_area: where skin is
+    protected (0..1 per pixel, None: everywhere)."""
     ratios = _ratios(before, scale)
-    ws = skin_weight(ratios, skin, skin_size) if skin and skin_amount else None
+    ws = skin_protected(ratios, skin, skin_size, skin_area) if skin and skin_amount else None
     out = after
     if hue or sat or light:
         w = foliage_weight(ratios, st, size)

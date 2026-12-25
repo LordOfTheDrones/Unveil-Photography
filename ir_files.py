@@ -44,6 +44,18 @@ def write_picture(path, bgr, options=()):
     return bool(ok)
 
 
+def patiently(read, tries=5, wait=0.05):
+    """read(), tried again for a moment while Windows says no: a virus scanner or another program
+    often holds a file that has just been written."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            return read()
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(wait)
+
+
 def write_failed(path):
     """The error to raise when a picture couldn't be written: OpenCV doesn't say why."""
     path = Path(path)

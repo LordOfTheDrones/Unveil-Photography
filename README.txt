@@ -6,7 +6,8 @@ TIFF and video files).
 Setting up on a computer (Windows 10/11)
   1. Copy this whole Unveil folder anywhere you like (e.g. Documents\Unveil).
   2. Double-click Install.bat. It:
-       - finds Python 3.10+ or offers to install Python 3.13 (with winget),
+       - finds Python 3.10+ or offers to install Python 3.13 (with winget); also when
+         yours is too new for the optional AI models (such as 3.15),
        - installs the libraries Unveil needs (requirements.txt),
        - offers ffmpeg (videos with sound), Darktable and GIMP (all optional),
        - makes Start menu / desktop shortcuts called Unveil,
@@ -17,6 +18,136 @@ Setting up on a computer (Windows 10/11)
 
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
+
+New in 1.20
+  Smart masks (Develop > Masks)
+  - Sky, Subject, Background: one click makes an adjustment on that part of the photo. The mask
+    shows in red until you move a slider.
+  - Object: drag a box around one thing, or click it. Click again to add a part, right-click to
+    leave one out, Esc when done. "Edit shapes" goes on with it later.
+  - Brush strokes in the same adjustment add to the mask or erase from it, and "Add shape" puts
+    several masks together.
+  - Copy an edit to other photos and the sky, subject or background is found again on each one,
+    also in the Library and when exporting. A picked object stays at the same place.
+  - The first time, Unveil asks to download the models (about 190 MB). They run on your own
+    computer: your photos aren't sent anywhere. Settings > AI models removes them again.
+    Finished masks stay without them. Everything else works without the download.
+  - They work on photos, not on videos.
+  Develop
+  - Noise reduction of RAW files has a choice (Adjust > Detail > RAW noise):
+    Standard, as before; High quality, which keeps more texture and takes a few seconds
+    longer; and AI (NIND), the cleanest at high ISO. Every photo has its own choice, and
+    photos edited before keep Standard, so they look the same.
+  - AI (NIND) is optional. Unveil asks before it downloads the model (55 MB, and once 17 MB for
+    ONNX Runtime, which runs it). It runs on this computer: no photo is sent anywhere.
+    Settings > AI models lists it, and removes it again.
+  - The AI takes about two minutes for a 24 megapixel photo on a 4-core processor. You see High
+    quality meanwhile and can go on editing. The result is kept, so opening, saving and
+    printing the photo later is quick. Another RAW white balance means it runs again.
+  - Develop selected and printing use the choice of each photo too. For many photos with
+    the AI, count on minutes for each one.
+  - It is for RAW files developed by Unveil, not by Darktable. JPEG and TIFF photos have
+    the noise sliders, as before.
+  - Find blemishes on faces (Retouch): looks for faces and heals the small dark spots on their
+    skin, away from the eyes, nose and mouth. Each one is an ordinary spot: right-click its
+    circle to keep it, drag it, or press "Undo last spot" to take all of them back. It works on
+    infrared photos in any look, and needs no download.
+  - It can miss faint spots and mark a freckle or a beard hair, so look at the circles. Faces
+    that are small in the photo are left alone.
+  Library
+  - People (P, or "People..." at the top): finds the faces in the open photos and puts the ones
+    that look like the same person together. Give them a name, and the search finds that
+    person's photos. "Make an album" collects them from every folder.
+  - It is off until you turn it on, which downloads 39 MB once. No photo is sent anywhere. The
+    names and small pictures of the faces are kept in Unveil's data folder, not in your photos
+    or exported files, and "Turn off..." can delete them.
+  - Unveil only suggests, and names always come from you. "Not a person" is for dogs and
+    statues, "Not Anna" for the wrong person, and Undo takes back each change. Small, blurred
+    or turned faces are often left apart or not found.
+  Settings
+  - AI models lists the optional downloads, to get or remove them.
+    "Download all..." gets every one that is missing in one go and puts it in the right place.
+    Finding people stays off until you turn it on in the Library.
+  - Outside programs: Darktable and GIMP are also found when they are installed for one user only
+    (as winget does) or in a folder of your own.
+
+New in 1.19
+  Library
+  - Albums (Library, under the folders): collect photos from any folder under a name of your
+    own. Select photos and click "Add to album..." (Ctrl+B), use the right-click menu, or drag
+    them onto an album. The photos stay in their folders, and one can be in many albums.
+  - In an open album, search, ratings, Develop selected and the rest work as in a folder.
+    "Remove from album" (Delete) takes photos out of the album only; nothing is deleted.
+  - Photos that can't be found, on a drive that isn't connected for example, stay in the
+    album and come back by themselves. Right-click the album to remove them for good.
+  - Rename (Library, Ctrl+Shift+R): give the selected photos new names, put together from your own
+    text, a number, the date and time taken, the camera, the filter and the old name. You see
+    every new name first, and Undo rename gives the old ones back until Unveil is closed.
+  - A RAW and its JPEG keep the same name, and edits, versions, ratings, keywords, filter tags
+    and blur check results stay with the photo. A name that is in use is never overwritten: the
+    photo gets _2 behind its name. Cleaned and exported copies keep the names they have.
+  - The .xmp file next to a photo is renamed with it, so Darktable finds its edits there, but
+    photos already in Darktable's own library must be imported there again.
+  - Keywords from other programs show in the Library and are found by its search: those
+    saved inside a JPEG, PNG, TIFF, DNG or RAW file (not CR3 or HEIC), and those in a
+    DSC_0001.xmp file from Lightroom, Bridge and others. Unveil only reads them there. If
+    you remove one, that is noted in Unveil's own .xmp file, and the photo and the other
+    program's file stay as they are.
+  - Saved photos carry their keywords (Export and Develop selected, under Metadata), so
+    other programs and websites can find them. Untick Keywords to leave them out. If you
+    had chosen to save less than everything, they stay out until you tick it.
+  - Map (Library, M): shows the photos in the open folder or album where they were taken, as
+    small pictures. Click one to select its photos, double-click to open it or go closer.
+  - Photos without a place (most cameras don't save one): select them, click "Place
+    selected..." and click the map. Undo takes it back. The place is saved in the .xmp file
+    next to each photo, where Darktable finds it too; the photo itself isn't changed, and
+    exported files don't get a place given by hand.
+  - The built-in map works without internet and shows coasts, borders and towns. Tick
+    "Detailed map (internet)" for streets from OpenStreetMap. Unveil asks first: the map's
+    server sees your internet address and which part of the map you look at, but not your
+    photos.
+  - Print (Ctrl+P): print the photos selected in the Library, or the one open in Develop,
+    with their edits. A preview shows every page before it is printed.
+  - 1 to 30 photos on a page, as large as fits or at a set size such as 10 x 15 cm, whole or
+    filling the space, with margins, several copies of each photo and file names underneath.
+  - Printed photos are sharpened for glossy or matte paper. The colours are matched by the printer, or
+    with a colour profile (.icc) for your paper.
+  - Choose "PDF file" as the printer to save the pages as a PDF.
+  - Printing goes on in the background; Stop printing is at the bottom of the window.
+  - Slideshow (Library, Ctrl+L): the selected photos one after the other on the whole screen,
+    with your edits. With one photo or none selected it shows every photo in the list from
+    there on, except rejected ones. Move the mouse for the controls: the time for each
+    photo, fade, shuffle, repeat and names. Space pauses, Left / Right go back and
+    on, Esc closes. The screen stays on while it plays.
+  Develop
+  - Paint area (Adjust > Foliage and skin): choose where picked skin is protected, so clothes,
+    doors and walls of nearly the same colour keep the look. Paint over the skin to protect
+    only that, or right-drag over what should be left out. "Show what is protected" marks it
+    in red. Paste part has its own box for it.
+  - Red eyes (Develop, Retouch): press "Fix red eyes" and click each pupil. Unveil finds its
+    edge, darkens it and keeps the small reflection of the light. It also works on pupils
+    that glow white, as they can in infrared, and on animals' eyes. The circle can be
+    dragged, resized and taken back like a removed spot.
+  - HDR (Develop > Adjust > HDR): on phones and screens that can, bright leaves, clouds and
+    snow shine brighter than white, using the light above white that RAW files hold. Set how
+    bright they may get and how much, and tick "Show what gets brighter" to see where, on
+    any screen.
+  - Save HDR photos as JPEG, in Export or Develop selected: the file looks the same as before on
+    ordinary screens and programs, and brighter where HDR is supported. TIFF and PNG are
+    saved without HDR.
+  - View in HDR shows the photo on the whole screen; Space compares it with and without. On
+    Windows, first switch HDR on in Settings > System > Display. If the screen has no HDR,
+    Unveil says so and shows the ordinary photo.
+  - HDR is off unless you tick it, and your edits look the same as before.
+  Settings
+  - MIDI controllers (Settings > MIDI controller): move Develop's sliders with real knobs and
+    faders, and give buttons any keyboard shortcut. Click Assign, then turn the knob or press the
+    button. A button given to a slider resets it. The Behringer X-Touch Mini has a ready-made
+    layout; its knob lights follow the sliders.
+    After opening another photo a knob waits until it reaches its slider, so the photo doesn't
+    jump. A whole turn is one step to undo. Nothing extra needs installing.
+    If only every second press of a button works, set the button to "momentary" in the
+    controller's own program.
 
 New in 1.18.1
   A clean-up version: no new tools, but many problems fixed.
@@ -328,6 +459,9 @@ What's in this folder
   ir_color.py           colour engine: looks, Aerochrome film map, Photoshop actions
   ir_astro.py           night sky: star alignment, stacking, astro Develop steps
   ir_ndvi.py            NDVI plant-health maps
+  ir_redeye.py          red-eye correction
+  ir_hdr.py             HDR: what gets brighter than white, and HDR JPEG files
+  ir_xmp.py             keywords inside photo files
   ir_film.py            film looks: colour shifts, grain, halation
   ir_focus.py           blur check and per-camera blur models
   hotpixels_D90.npz     the D90's hot-pixel map
@@ -347,7 +481,7 @@ Your settings and data
 
 Tabs (hover over a tab for a reminder)
   Library   browse folders; cleaned / blurry / edited status; filter tags, ratings,
-            labels, keywords; search; import from a memory card; Clean selected; Develop selected
+            labels, keywords; search; slideshow; import from a memory card; Clean selected; Develop selected
   Clean     remove hot pixels into the output folder (photos and videos); queue; watch
   Review    blur check, missed focus, soft burst frames; Keep/Delete; train per camera
   Develop   colour a photo or video; highlight roll-off + tone equalizer; lens
@@ -388,6 +522,8 @@ Spots, dust and crop (Develop)
   smaller) lets "Remove sensor dust automatically" clean every photo from that
   camera, including in Develop selected. Works with any camera and photo size;
   each camera/size gets its own map.
+  Red eyes: click "Fix red eyes", then click each pupil. If the circle doesn't fit,
+  drag it or press [ and ].
   Crop and straighten: drag the box; Auto straighten levels horizons; Vertical /
   Horizontal tilt and Auto upright fix converging lines (keystone).
   Saving: TIFF/PNG are 16-bit for GIMP, Photoshop, Krita, Affinity... ;
@@ -405,6 +541,14 @@ copies to the Recycle Bin.
 
 Credits
   Face detection: YuNet, copyright (c) 2020 Shiqi Yu, MIT licence (see
-  Models/face_detection_yunet_LICENSE.txt). README.md lists the other sources.
+  Models/face_detection_yunet_LICENSE.txt). AI noise reduction (a download, not in
+  this folder): NIND denoise by Benoit Brummer (UCLouvain), GPL-3.0, packaged by the
+  darktable project. Recognising people, if turned on:
+  SFace, by Yaoyao Zhong and others, from OpenCV Zoo, Apache 2.0 licence.
+  Maps: Natural Earth (public domain)
+  and, if turned on, (c) OpenStreetMap contributors (openstreetmap.org/copyright).
+  Sky masks: YOLO26 by Ultralytics, AGPL-3.0 (Models/sky_yolo26s_LICENSE.txt). Subject
+  masks: Silueta / U-2-Net. Object masks: Segment Anything 2.1 by Meta. Both Apache 2.0.
+  README.md lists the other sources.
   Unveil is not affiliated with or endorsed by Kolari Vision, LifePixel, Rob Shea,
   Adobe or anyone else it names; the names only describe a filter, method or style.

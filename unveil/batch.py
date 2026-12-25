@@ -10,9 +10,10 @@ from pathlib import Path
 
 import cv2
 
+import ir_hdr as HD
 from ir_files import plain_reason, write_picture
 
-from . import core, darktable as DT, develop_store as DS, export_opts as EO, library as LB, video as V
+from . import ai_noise as NR, core, darktable as DT, develop_store as DS, export_opts as EO, library as LB, smart_masks as SM, video as V
 from .core import C, H
 
 SAVE_FORMATS = {"TIFF (16-bit)": ".tif", "JPEG": ".jpg", "PNG (16-bit)": ".png"}
@@ -22,7 +23,7 @@ SIZES = {"Full size": 0, "Long edge 6000 px": 6000, "Long edge 4000 px": 4000, "
 DT_BASE_EV = 1.0                  # Darktable's plain render is ~1 stop darker than Unveil's (measured on D90 NEFs)
 PER_PHOTO = ("wb", "wb_axes", "temp", "tint", "exposure",      # belong to one photo, not to a look
              "spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local",
-             "skin", "skin_amount", "skin_size")
+             "skin", "skin_amount", "skin_size", "skin_area")
 
 # where each photo's settings come from
 OWN_ELSE_CURRENT = "own_else_current"   # its own saved settings, otherwise the current Develop settings
@@ -79,6 +80,8 @@ def settings_for(src, own, current, mode, tag=None, copy_wb=False, tag_wb=True):
         for k in PER_PHOTO:
             params[k] = copy.deepcopy(d[k])
         s["params"] = params
+    else:
+        s["params"] = SM.for_another_photo(s.get("params"))
     if tag_wb and tag and H.is_raw(Path(src)):
         wb = LB.wb_for(src, tag)
         if wb and wb in core.RAW_WB_CHOICES:
@@ -148,6 +151,17 @@ def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quali
         if note.startswith("stopped"):
             raise RuntimeError("stopped")
         return out
+    result, info = developed(src, settings, hotpixel_map, dt, stop)
+    result = resize_long(result, long_edge)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    EO.save_photo(out, result, src, options, quality, hdr=info.get("hdr"))
+    save_legends(out, info)
+    return out
+
+
+def developed(src, settings, hotpixel_map=None, dt=None, stop=None):
+    """Load and colour one photo: (the finished photo at full size, what render says about it)."""
+    src = Path(src)
     params = C.merge_params(copy.deepcopy(settings.get("params") or {}))
     LB.filter_wb()                                     # your own white balances have names too
     raw_wb = core.RAW_WB_CHOICES.get(settings.get("raw_wb"), "as-shot")
@@ -159,15 +173,10 @@ def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quali
                             - math.log2(headroom), highlights=hl)
         params["exposure"] = 0.0                       # Darktable applied it already
     else:
-        img, _ = C.load_photo(src, hotpixel_map, raw_wb=raw_wb, headroom=headroom,
-                              soft_gamut=params["gamut"] == "soft", mono=params["mono_raw"])
+        img, _ = NR.load(src, hotpixel_map, raw_wb, headroom, params["gamut"] == "soft", params["mono_raw"],
+                         NR.method_of(params), stop=stop)
     info = {}
-    result = render(img, params, settings.get("steps") or [], src, headroom, info=info)
-    result = resize_long(result, long_edge)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    EO.save_photo(out, result, src, options, quality)
-    save_legends(out, info)
-    return out
+    return render(img, params, settings.get("steps") or [], src, headroom, info=info), info
 
 
 def save_legends(out, info):
@@ -188,7 +197,8 @@ def render(base, params, action_steps, src, headroom=1.0, meta=None, dust=None, 
            info=None):
     """A developed photo -> the finished full-size photo (float RGB), exactly as Develop:
     dust, flat field, lens, spots, straighten / tilt / crop, then the recipe with this
-    photo's noise model and the masks placed on it."""
+    photo's noise model and the masks placed on it. info: a dict that gets the recipe
+    ("steps", "ctx") and, with HDR on, the gain map ("hdr", see ir_hdr)."""
     from . import dustmap as DM
     from . import lenses as LN
     meta = meta if meta is not None else LN.meta_for(src)
@@ -197,6 +207,7 @@ def render(base, params, action_steps, src, headroom=1.0, meta=None, dust=None, 
     ex = extras if extras is not None else LN.prepare_extras(params, meta)
     stages = {}
     work = C.prepare(base, params, dust, ex, stages)
+    params = SM.ready_to_render(params, stages.get("lens", base))
     steps = C.build_steps(params, action_steps, headroom)
     h, w = work.shape[:2]
     s = min(1.0, 900 / max(w, h))
@@ -204,9 +215,10 @@ def render(base, params, action_steps, src, headroom=1.0, meta=None, dust=None, 
     ctx = C.measure(steps, analysis, w, C.mask_context(params, base.shape[1], base.shape[0], ex.get("focal35")))
     if params.get("nr_lum") or params.get("nr_color"):
         ctx["nlf"] = LN.noise_model(stages.get("lens", work), meta)   # measured before spots and crop, as Develop
+    out = C.render_full(work, steps, ctx, progress=progress)
     if info is not None:
-        info.update(steps=steps, ctx=ctx)
-    return C.render_full(work, steps, ctx, progress=progress)
+        info.update(params=params, steps=steps, ctx=ctx, hdr=HD.gain_map(work, out, params, headroom) if params.get("hdr") else None)
+    return out
 
 
 def develop_many(todo, hotpixel_map=None, dt=None, stop=None, progress=None, workers=1, quality=95, long_edge=0,

@@ -11,7 +11,7 @@ from . import core
 from . import develop_store as DS
 from . import edit_history as EH
 from . import library as LB
-from . import shortcuts as SC
+from . import shortcuts as SC, smart_masks as SM
 from .core import C, H
 from .develop_panels import PasteDialog
 from .widgets import choose_wb, photo_hub, COLORS
@@ -258,7 +258,7 @@ class EditsPart:
 
     def _raw_settings(self):
         return (self.rawwb_box.currentText(), self.engine_box.currentText(), self.hl_box.currentText(),
-                self._soft_gamut(), bool(self.params.get("mono_raw")))
+                *self._decoding())
 
     def _go_to(self, take, give):
         if not take or self.loading or self.src is None:
@@ -276,7 +276,7 @@ class EditsPart:
         self.autosave_timer.start()
         self.selected_adj = adj
         self._fill_adj_list()
-        if self._cur_adj() is None and self.canvas.tool in (self.mask_tool, self.brush_tool):
+        if self._cur_adj() is None and self.canvas.tool in (self.mask_tool, self.brush_tool, self.object_tool):
             self._brush_btn_off()
             self.canvas.set_tool(None)
         if self.crop_mode:
@@ -347,6 +347,7 @@ class EditsPart:
             out.append((f"Saving {Path(self._saving).name} (Develop tab)", True))
         if self._dust_stop is not None:
             out.append(("Making a dust map (Develop tab)", True))
+        out += self._noise_tasks()
         self.flush_settings()
         if self._remember_error:
             name, err = self._remember_error
@@ -368,11 +369,18 @@ class EditsPart:
         self.paste_btn.setEnabled(True)
         self.part_btn.setEnabled(True)
 
+    def _clip_here(self):
+        """The copied edit for the open photo: a smart mask of another photo is found again."""
+        same = self._clip_path and self._cur_path() and os.path.normcase(os.path.abspath(str(self._clip_path))) == \
+            os.path.normcase(os.path.abspath(str(self._cur_path())))
+        s = self._clip_settings
+        return s if same else dict(s, params=SM.for_another_photo(s.get("params")))
+
     def paste_settings(self):
         if not self._clip_settings or self.src is None:
             self.status.emit("Copy settings from a photo first.")
             return
-        self._take_settings(self._clip_settings, what=f"Pasted from {self._clip_name}")
+        self._take_settings(self._clip_here(), what=f"Pasted from {self._clip_name}")
         core.alog(f"Develop: pasted settings onto {self.src_info.get('path')}")
         self.autosave_timer.start()
 
@@ -384,12 +392,13 @@ class EditsPart:
         d = PasteDialog(self, self._clip_name, self._clip_settings)
         if d.exec() != QtWidgets.QDialog.Accepted or self.src is None:
             return
-        new, left = EC.merge(self._snapshot(), self._clip_settings, d.parts())
+        new, left = EC.merge(self._snapshot(), self._clip_here(), d.parts())
         self._take_settings(new, what=f"Pasted part of {self._clip_name}")
         self.autosave_timer.start()
         core.alog(f"Develop: pasted {', '.join(d.parts())} onto {self.src_info.get('path')}")
-        self.status.emit("Pasted." if not left else "Pasted, except the " + " and ".join(left) +
-                         ": they are placed for a photo of another size.")
+        self.status.emit("Pasted." if not left else "Pasted, except the " + " and ".join(
+                         p[1].lower() for p in EC.PARTS if p[0] in left) +
+                         ": placed for a photo of another size.")
 
     def _take_settings(self, settings, path=None, what=""):
         """Give the open photo another edit, as one step that can be undone."""
@@ -398,7 +407,7 @@ class EditsPart:
         self.selected_adj = None
         self._apply_snapshot(settings, path)
         self._fill_adj_list()
-        if self.canvas.tool in (self.mask_tool, self.brush_tool):
+        if self.canvas.tool in (self.mask_tool, self.brush_tool, self.object_tool):
             self._brush_btn_off()
             self.canvas.set_tool(None)
         if self.crop_mode:
@@ -409,6 +418,35 @@ class EditsPart:
             self.load(p, keep_view=True)           # RAW white balance / engine changed: develop again
         else:
             self.request(True)
+
+    def photos_renamed(self, moved):
+        """The Library gave photos other names, {old path: new path}: the open one keeps its edit."""
+        now = {os.path.normcase(os.path.abspath(a)): b for a, b in moved.items()}
+        new = lambda p: now.get(os.path.normcase(os.path.abspath(str(p)))) if p else None
+        self.film.thumbs.renamed(moved)
+        self._trims = {new(p) or p: t for p, t in self._trims.items()}
+        if new(self._clip_path):
+            self._clip_path = new(self._clip_path)
+            self._clip_name = Path(self._clip_path).name
+        with self._pf_lock:                             # a photo decoded ahead goes by its old name
+            self._pf = self._pf_next = None
+        path, before = new(self.src_info.get("path")), self.src_info.get("original")
+        if new(self._settings_path):
+            self._settings_path = new(self._settings_path)
+        if path:
+            was, name = self.src_info["name"], Path(path).name
+            self.src_info = dict(self.src_info, path=path, name=name)
+            if getattr(self, "_info_base", None):
+                self._info_base = (name, *self._info_base[1:])
+            text = self.info_lbl.text()
+            if text.startswith(was):
+                self.info_lbl.setText(name + text[len(was):])
+            self.remember_lbl.setText("Changes to this photo are remembered.")
+        if new(before):
+            self.src_info = dict(self.src_info, original=new(before))
+        cur = self.src_info.get("original") or self.src_info.get("path")
+        if cur and self.film.folder in {Path(b).parent for b in moved.values()}:
+            self.film.show_photo(cur)
 
     def settings_written(self, done):
         """The Library changed edits ({photo: its edit now, or None}): show them here too."""
