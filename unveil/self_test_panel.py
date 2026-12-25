@@ -20,7 +20,10 @@ def _now():
 
 
 class SelfTestPanel(QtWidgets.QWidget):
-    problem = QtCore.Signal(str)           # one sentence, or "" when there is none any more
+    began = QtCore.Signal(bool)            # of the self-test, not the one on photos. True: by itself
+    progressed = QtCore.Signal(int, int)
+    ended = QtCore.Signal(bool, str, float)     # all right?, one sentence, seconds it took
+    stopped = QtCore.Signal()
     status = QtCore.Signal(str)
 
     def __init__(self, parent=None):
@@ -85,7 +88,7 @@ class SelfTestPanel(QtWidgets.QWidget):
             same = kept.get("for") == ST.this_one(core.VERSION)
             core.save_state({"self_test": {"for": ST.this_one(core.VERSION),
                                            "tries": (int(kept.get("tries") or 0) if same else 0) + 1}})
-            self.start("self")
+            self.start("self", first=True)
 
     def _press(self, kind):
         if self.run is not None:
@@ -99,7 +102,7 @@ class SelfTestPanel(QtWidgets.QWidget):
         if d:
             self.start("photos", d)
 
-    def start(self, kind, folder=""):
+    def start(self, kind, folder="", first=False):
         self.kind, self.folder, say = kind, folder, self.bridge.message.emit
         extra = {} if kind == "self" else {
             "script": ST.PHOTO_SCRIPT, "retry": False, "args": ["--photos", folder, "--pictures", str(self.pictures())]}
@@ -108,13 +111,18 @@ class SelfTestPanel(QtWidgets.QWidget):
         core.alog(f"Self-test ({kind}) started")
         self.lbls[kind].setText("Starting...")
         self.refresh()
+        self._t0 = time.time()
+        if kind == "self":
+            self.began.emit(first)
         run.start()
 
     def stop(self):
         """Also when Unveil closes."""
         if self.run is not None:
-            run, self.run, self.kind = self.run, None, None
+            run, kind, self.run, self.kind = self.run, self.kind, None, None
             run.stop()
+            if kind == "self":
+                self.stopped.emit()
             core.alog("Self-test stopped")
             self.refresh()
 
@@ -127,6 +135,8 @@ class SelfTestPanel(QtWidgets.QWidget):
         if what == "progress":
             _run, k, n = payload
             self.lbls[self.kind].setText(f"Running out of sight: {k} of {n} done.")
+            if self.kind == "self":
+                self.progressed.emit(k, n)
             return
         kind, report = self.kind, payload[1]
         self.run = self.kind = None
@@ -146,7 +156,7 @@ class SelfTestPanel(QtWidgets.QWidget):
         if kind == "photos":
             self.status.emit(f"Test with your photos: {report.line().splitlines()[0]}")
         else:
-            self.problem.emit("" if report.ok else f"Self-test: {report.line().splitlines()[0]}")
+            self.ended.emit(report.ok, report.line().splitlines()[0], time.time() - self._t0)
 
     # ------------------------------------------------------------ looking at it
     def show_report(self, kind="self"):
@@ -169,8 +179,6 @@ class SelfTestPanel(QtWidgets.QWidget):
         lay.addWidget(box)
         d.show()
         self.report = d
-        if kind == "self":
-            self.problem.emit("")          # seen
 
     def _open_pictures(self, *_):
         from .settings_tab import open_folder

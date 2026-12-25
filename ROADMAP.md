@@ -71,10 +71,10 @@ Not part of the parity goal. Kept here so they aren't lost; no order or date.
 
 ## start-up check and self-test
 
-Built in 1.21.0. Only Pythons the AI features can't run on get the warning; 3.11 to 3.14 start as usual.
+Built in 1.21. Only Pythons the AI features can't run on get the warning; 3.11 to 3.14 start as usual.
 
 - [x] Python version check when Unveil starts: warn when Python 3.13 isn't installed, or Unveil isn't running on it. If it is installed, a screen offers two choices: restart in Python 3.13 for the AI features, or go on with the current Python with the AI features and their menu switched off. (M)
-- [x] Self-test in the background, or hidden, the first time Unveil has fully opened, instead of in a window of its own (M)
+- [x] Self-test in the background, or hidden, the first time Unveil has fully opened, instead of in a window of its own, with a pop-up that shows its progress and says when it is done (M)
 - [x] Self-test on your own photos: choose a folder with about 10 photos (RAW and JPEG pairs, one at high ISO, one with sky, portraits of two or more people), and it also runs what it can of the Windows checklist on copies of them: RAW noise reduction, masks, blemishes, People, copying edits, HDR export, renaming, albums, map places, printing to PDF, and finding Darktable and GIMP. The photos stay on the computer. How results look, paper, HDR screens, MIDI controllers and dragging with the mouse stay manual. (M)
 - [ ] Self-test, later: more of the Windows checklist on your own photos, such as skin protection, red eyes and the slideshow (M)
 

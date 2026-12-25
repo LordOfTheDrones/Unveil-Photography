@@ -28,9 +28,11 @@ New in 1.21
     features switched off. It can remember the answer; Settings > AI models opens the screen again.
   Self-test
   - Runs by itself, out of sight, the first time you open a new version. It has the lowest
-    priority, takes a few minutes and stops when you close Unveil. You only hear of it when
-    something failed: a button at the bottom of the window shows the report. A check that failed
-    because the computer was busy is tried once more on its own.
+    priority, takes a few minutes and stops when you close Unveil. A check that failed because
+    the computer was busy is tried once more on its own.
+  - A small pop-up shows how far it is. Hide moves that next to the Settings tab, Close puts it
+    away. When it's done the pop-up says so, or a note next to the Settings tab if you hid or
+    closed it, and there is a desktop notification.
   - Settings > Self-test > Test with my photos: choose a folder with about 10 photos and Unveil
     tries RAW noise reduction, masks, faces, copying edits, HDR, renaming, places, printing to a
     PDF, Darktable and GIMP on copies of them. The masks and photos it makes are kept under

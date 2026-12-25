@@ -10408,7 +10408,7 @@ Path(o("--out")).with_suffix(".json").write_text(json.dumps(res))
     assert not ST.due(None, "9.9"), "a window that is being tested would test itself"
 
 
-@check("self-test in the window: starts by itself once, says only what failed, stops when Unveil closes (needs Qt)")
+@check("self-test in the window: starts by itself once, its pop-up can be hidden or closed, and it says when it's done (needs Qt)")
 def _hidden_run_window():
     try:
         from PySide6 import QtWidgets
@@ -10441,19 +10441,42 @@ def _hidden_run_window():
         assert len(runs) == 1 and p.btn.text() == "Stop" and not p.photos_btn.isEnabled() and not w.busy_tasks()
         runs[0].progress(5, 20)
         app.processEvents()
-        assert "5 of 20" in p.lbls["self"].text()
+        n = w.test_notice
+        assert "5 of 20" in p.lbls["self"].text() and n.bar.value() == 5 and n.bar.maximum() == 20
+        assert n.box.isVisible() and not n.chip.isVisible() and not n.box.isAncestorOf(app.focusWidget() or w)
+        n.hide_btn.click()                                 # hidden: next to the Settings tab, and it goes on there
+        runs[0].progress(10, 20)
+        app.processEvents()
+        tb = w.tabs.tabBar()
+        end = tb.mapTo(w.tabs, tb.tabRect(tb.count() - 1).topRight())
+        assert not n.box.isVisible() and n.chip.isVisible() and "50%" in n.chip.text() and 0 < n.chip.x() - end.x() < 30
+        n.chip.click()
+        assert n.box.isVisible() and not n.chip.isVisible()
+        said, w.notifier.finished = [], lambda title, text, secs, warn=False: said.append((title, warn))
         runs[0].done(ST.Report([("PASS", "a", ""), ("FAIL", "b", "why\nmore")]))
         app.processEvents()
-        assert w.test_btn.isVisible() and "1 of 2 checks failed" in w.test_btn.text() and p.reports["self"].isVisibleTo(p)
-        w.test_btn.click()
-        assert "why" in p.report.findChild(QtWidgets.QPlainTextEdit).toPlainText() and not w.test_btn.isVisible()
+        assert n.box.isVisible() and "1 of 2 checks failed" in n.text.text() and not n.bar.isVisible() and not n.chip.isVisible()
+        assert said == [("The self-test found a problem", True)] and p.reports["self"].isVisibleTo(p)
+        n.report_btn.click()
+        assert "why" in p.report.findChild(QtWidgets.QPlainTextEdit).toPlainText() and not n.box.isVisible() and not n.chip.isVisible()
         p.report.close()
         p.first_time()
         assert len(runs) == 1, "it ran twice for the same version"
         p.btn.click()
+        assert not n.box.isVisible(), "started in Settings, which shows how far it is"
+        n.open()
+        n.close_btn.click()                                # closed: quiet until it's done, then next to the Settings tab
+        runs[1].progress(1, 2)
+        app.processEvents()
+        assert not n.box.isVisible() and not n.chip.isVisible()
         runs[1].done(ST.Report([("PASS", "a", "")]))
         app.processEvents()
-        assert not w.test_btn.isVisible() and p.lbls["self"].text().startswith("All 1 checks passed.")
+        assert n.chip.isVisible() and "finished" in n.chip.text() and not n.box.isVisible() and said[-1] == ("Self-test finished", False)
+        n.chip.click()
+        assert n.box.isVisible() and "All 1 checks passed." in n.text.text()
+        n.close_btn.click()
+        assert not n.box.isVisible() and not n.chip.isVisible()
+        assert p.lbls["self"].text().startswith("All 1 checks passed.")
         p.start("photos", str(TMP))
         assert str(TMP) in runs[2].extra["args"] and w.busy_tasks(), "closing asks first while your photos are being tested"
         p.stop()

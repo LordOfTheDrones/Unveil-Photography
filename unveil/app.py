@@ -79,6 +79,7 @@ class MainWindow(QtWidgets.QMainWindow):
         from .clean_tab import CleanTab
         from .review_tab import ReviewTab
         from .develop_tab import DevelopTab
+        from .self_test_notice import SelfTestNotice
         from .self_test_panel import FIRST_AFTER
         from .settings_tab import SettingsTab
 
@@ -165,12 +166,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.busy_lbl = QtWidgets.QLabel("")
         self.statusBar().addPermanentWidget(self.busy_lbl)
         self.statusBar().addPermanentWidget(self.printing.stop_btn)
-        self.test_btn = QtWidgets.QPushButton()                # only there when the self-test found something
-        self.test_btn.setToolTip("Click to see what went wrong")
-        self.test_btn.clicked.connect(lambda: self.settings_tab.self_test.show_report())
-        self.test_btn.hide()
-        self.statusBar().addPermanentWidget(self.test_btn)
-        self.settings_tab.self_test.problem.connect(self._self_test_problem)
+        test = self.settings_tab.self_test
+        self.test_notice = SelfTestNotice(self.tabs)
+        self.test_notice.reportWanted.connect(test.show_report)
+        test.began.connect(self.test_notice.begin)
+        test.progressed.connect(self.test_notice.progress)
+        test.stopped.connect(self.test_notice.stop)
+        test.ended.connect(self._self_test_ended)
         QtCore.QTimer.singleShot(FIRST_AFTER * 1000, self._self_test_first)
         self.pending_close_btn = QtWidgets.QPushButton("Closing when finished \u2013 keep open")
         self.pending_close_btn.setToolTip(f"{core.APP_NAME} will close by itself when the work in progress "
@@ -209,9 +211,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.isVisible():
             self.settings_tab.self_test.first_time()
 
-    def _self_test_problem(self, text):
-        self.test_btn.setText(text)
-        self.test_btn.setVisible(bool(text))
+    def _self_test_ended(self, ok, line, secs):
+        self.test_notice.end(ok, line)
+        self.notifier.finished("Self-test finished" if ok else "The self-test found a problem", line, secs, warn=not ok)
 
     def set_busy(self, on):
         self.busy_lbl.setText("Cleaning..." if on else "")
