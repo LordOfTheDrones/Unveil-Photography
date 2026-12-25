@@ -8806,6 +8806,15 @@ def _models_download():
         finally:
             MD._runtime = rt
         assert not pack.ready()
+        MD.runtime_ready = lambda: False                      # OpenCV runs this one
+        cv = MD.Pack("test", "Test", (f,), licence="MIT", runtime=False)
+        assert cv.missing_bytes() == len(data)
+        cv.download()
+        assert cv.ready() and MD.checked("a.onnx") == MD.folder() / "a.onnx"
+        assert "ONNX" not in (MD.folder() / "test-licence.txt").read_text(encoding="utf-8")
+        assert not pack.ready() and pack.missing_bytes() == MD.RUNTIME_BYTES
+        cv.remove()
+        MD.runtime_ready = lambda: True
         bad = MD.Pack("test", "Test", (MD.File("b.onnx", url, "0" * 64, len(data)),))
         try:
             bad.download()
