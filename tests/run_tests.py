@@ -8765,133 +8765,6 @@ def _():
         w.close()
 
 
-@check("Optional models: download, checksum, cancel, damaged file")
-def _models_download():
-    import hashlib
-    import threading
-    from unveil import models as MD
-    d = TMP / "model_source"
-    d.mkdir()
-    data = np.random.default_rng(1).bytes(700_000)
-    (d / "a.onnx").write_bytes(data)
-    good = hashlib.sha256(data).hexdigest()
-    url = (d / "a.onnx").as_uri()
-    old = MD.runtime_ready
-    MD.runtime_ready = lambda: True                       # (nothing is installed by a test)
-    try:
-        f = MD.File("a.onnx", url, good, len(data))
-        pack = MD.Pack("test", "Test", (f,), licence="MIT", credit="Somebody")
-        assert not pack.ready() and pack.missing_bytes() == len(data)
-        stop = threading.Event()
-        stop.set()
-        try:
-            pack.download(stop=stop)
-            raise AssertionError("not cancelled")
-        except MD.Stopped:
-            pass
-        seen = []
-        pack.download(lambda n, total: seen.append((n, total)))
-        assert pack.ready() and pack.missing_bytes() == 0 and seen[-1] == (len(data), len(data))
-        assert "MIT" in (MD.folder() / "test-licence.txt").read_text(encoding="utf-8")
-        assert not list(MD.folder().glob("*.part"))
-        (MD.folder() / "a.onnx").write_bytes(b"x" * len(data))      # damaged later: found out when it is loaded
-        rt, MD._runtime = MD._runtime, lambda: None
-        try:
-            MD.session("a.onnx")
-            raise AssertionError("a damaged model was used")
-        except AttributeError:
-            raise AssertionError("the runtime was reached before the checksum")
-        except RuntimeError as e:
-            assert "damaged" in str(e)
-        finally:
-            MD._runtime = rt
-        assert not pack.ready()
-        MD.runtime_ready = lambda: False                      # OpenCV runs this one
-        cv = MD.Pack("test", "Test", (f,), licence="MIT", runtime=False)
-        assert cv.missing_bytes() == len(data)
-        cv.download()
-        assert cv.ready() and MD.checked("a.onnx") == MD.folder() / "a.onnx"
-        assert "ONNX" not in (MD.folder() / "test-licence.txt").read_text(encoding="utf-8")
-        assert not pack.ready() and pack.missing_bytes() == MD.RUNTIME_BYTES
-        cv.remove()
-        MD.runtime_ready = lambda: True
-        import zipfile
-        with zipfile.ZipFile(d / "a.zip", "w", zipfile.ZIP_DEFLATED) as z:      # a model inside a zip
-            z.writestr("m/a.onnx", data)
-            z.writestr("../evil.txt", "x")
-        zb = (d / "a.zip").read_bytes()
-        zf = dict(url=(d / "a.zip").as_uri(), size=len(data), download_size=len(zb),
-                  download_sha256=hashlib.sha256(zb).hexdigest())
-        zp = MD.Pack("test", "Test", (MD.File("z.onnx", sha256=good, inside="m/a.onnx", **zf),))
-        assert zp.missing_bytes() == len(zb)
-        zp.download(lambda n, total: seen.append((n, total)))
-        assert zp.ready() and seen[-1] == (len(zb), len(zb)) and (MD.folder() / "z.onnx").read_bytes() == data
-        zp.remove()
-        for inside, sha in (("m/none.onnx", good), ("m/a.onnx", "0" * 64)):
-            try:
-                MD.Pack("test", "Test", (MD.File("z.onnx", sha256=sha, inside=inside, **zf),)).download()
-                raise AssertionError("a wrong file was taken out of the zip")
-            except RuntimeError:
-                pass
-        assert not list(MD.folder().glob("z.onnx*")) and not list(TMP.rglob("evil.txt"))
-        bad = MD.Pack("test", "Test", (MD.File("b.onnx", url, "0" * 64, len(data)),))
-        try:
-            bad.download()
-            raise AssertionError("a wrong checksum was accepted")
-        except RuntimeError as e:
-            assert "one piece" in str(e)
-        assert not (MD.folder() / "b.onnx").exists()
-        pack.download()
-        pack.remove()
-        assert not (MD.folder() / "a.onnx").exists()
-    finally:
-        MD.runtime_ready = old
-        MD.PACKS.pop("test", None)
-
-
-@check("Optional models: the download window and the list in Settings")
-def _models_window():
-    import hashlib
-    from PySide6 import QtTest, QtWidgets
-    from unveil import model_download as MW, models as MD
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    data = b"model" * 1000
-    src = TMP / "window_model.onnx"
-    src.write_bytes(data)
-    f = MD.File("w.onnx", src.as_uri(), hashlib.sha256(data).hexdigest(), len(data))
-    pack = MD.Pack("test_window", "Test model", (f,), licence="MIT", credit="Somebody", runtime=False)
-    d = lst = None
-    try:
-        d = MW.ModelDialog(None, pack)
-        d.start()
-        for _ in range(100):
-            QtTest.QTest.qWait(20)
-            if d.result() == QtWidgets.QDialog.Accepted:
-                break
-        assert d.result() == QtWidgets.QDialog.Accepted and pack.ready() and MW.ensure(None, pack)
-        lst = MW.ModelList()
-        lbl, btn = lst.rows["test_window"]
-        assert lbl.text().startswith("Downloaded") and btn.text() == "Remove"
-        pack.remove()
-        lst.refresh()
-        assert lbl.text().startswith("Not downloaded") and btn.text() == "Download..."
-        src.unlink()                                      # the source is gone: said in the window, and can be tried again
-        d2 = MW.ModelDialog(None, pack)
-        d2.start()
-        for _ in range(100):
-            QtTest.QTest.qWait(20)
-            if d2.go.isEnabled():
-                break
-        assert d2.go.text() == "Try again" and "couldn't be downloaded" in d2.lbl.text(), d2.lbl.text()
-        d2.reject()
-    finally:
-        MD.PACKS.pop("test_window", None)
-        for w in (d, lst):
-            if w is not None:
-                w.deleteLater()
-        app.processEvents()
-
-
 @check("Smart masks: finding, keeping, copying, placing, and brush strokes on top")
 def _():
     import copy
@@ -9124,133 +8997,6 @@ def _():
         w.server.close()
         w.close()
         w.deleteLater()
-        app.processEvents()
-
-
-@check("Optional models: download, checksum, cancel, damaged file")
-def _models_download():
-    import hashlib
-    import threading
-    from unveil import models as MD
-    d = TMP / "model_source"
-    d.mkdir()
-    data = np.random.default_rng(1).bytes(700_000)
-    (d / "a.onnx").write_bytes(data)
-    good = hashlib.sha256(data).hexdigest()
-    url = (d / "a.onnx").as_uri()
-    old = MD.runtime_ready
-    MD.runtime_ready = lambda: True                       # (nothing is installed by a test)
-    try:
-        f = MD.File("a.onnx", url, good, len(data))
-        pack = MD.Pack("test", "Test", (f,), licence="MIT", credit="Somebody")
-        assert not pack.ready() and pack.missing_bytes() == len(data)
-        stop = threading.Event()
-        stop.set()
-        try:
-            pack.download(stop=stop)
-            raise AssertionError("not cancelled")
-        except MD.Stopped:
-            pass
-        seen = []
-        pack.download(lambda n, total: seen.append((n, total)))
-        assert pack.ready() and pack.missing_bytes() == 0 and seen[-1] == (len(data), len(data))
-        assert "MIT" in (MD.folder() / "test-licence.txt").read_text(encoding="utf-8")
-        assert not list(MD.folder().glob("*.part"))
-        (MD.folder() / "a.onnx").write_bytes(b"x" * len(data))      # damaged later: found out when it is loaded
-        rt, MD._runtime = MD._runtime, lambda: None
-        try:
-            MD.session("a.onnx")
-            raise AssertionError("a damaged model was used")
-        except AttributeError:
-            raise AssertionError("the runtime was reached before the checksum")
-        except RuntimeError as e:
-            assert "damaged" in str(e)
-        finally:
-            MD._runtime = rt
-        assert not pack.ready()
-        MD.runtime_ready = lambda: False                      # OpenCV runs this one
-        cv = MD.Pack("test", "Test", (f,), licence="MIT", runtime=False)
-        assert cv.missing_bytes() == len(data)
-        cv.download()
-        assert cv.ready() and MD.checked("a.onnx") == MD.folder() / "a.onnx"
-        assert "ONNX" not in (MD.folder() / "test-licence.txt").read_text(encoding="utf-8")
-        assert not pack.ready() and pack.missing_bytes() == MD.RUNTIME_BYTES
-        cv.remove()
-        MD.runtime_ready = lambda: True
-        import zipfile
-        with zipfile.ZipFile(d / "a.zip", "w", zipfile.ZIP_DEFLATED) as z:      # a model inside a zip
-            z.writestr("m/a.onnx", data)
-            z.writestr("../evil.txt", "x")
-        zb = (d / "a.zip").read_bytes()
-        zf = dict(url=(d / "a.zip").as_uri(), size=len(data), download_size=len(zb),
-                  download_sha256=hashlib.sha256(zb).hexdigest())
-        zp = MD.Pack("test", "Test", (MD.File("z.onnx", sha256=good, inside="m/a.onnx", **zf),))
-        assert zp.missing_bytes() == len(zb)
-        zp.download(lambda n, total: seen.append((n, total)))
-        assert zp.ready() and seen[-1] == (len(zb), len(zb)) and (MD.folder() / "z.onnx").read_bytes() == data
-        zp.remove()
-        for inside, sha in (("m/none.onnx", good), ("m/a.onnx", "0" * 64)):
-            try:
-                MD.Pack("test", "Test", (MD.File("z.onnx", sha256=sha, inside=inside, **zf),)).download()
-                raise AssertionError("a wrong file was taken out of the zip")
-            except RuntimeError:
-                pass
-        assert not list(MD.folder().glob("z.onnx*")) and not list(TMP.rglob("evil.txt"))
-        bad = MD.Pack("test", "Test", (MD.File("b.onnx", url, "0" * 64, len(data)),))
-        try:
-            bad.download()
-            raise AssertionError("a wrong checksum was accepted")
-        except RuntimeError as e:
-            assert "one piece" in str(e)
-        assert not (MD.folder() / "b.onnx").exists()
-        pack.download()
-        pack.remove()
-        assert not (MD.folder() / "a.onnx").exists()
-    finally:
-        MD.runtime_ready = old
-        MD.PACKS.pop("test", None)
-
-
-@check("Optional models: the download window and the list in Settings")
-def _models_window():
-    import hashlib
-    from PySide6 import QtTest, QtWidgets
-    from unveil import model_download as MW, models as MD
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    data = b"model" * 1000
-    src = TMP / "window_model.onnx"
-    src.write_bytes(data)
-    f = MD.File("w.onnx", src.as_uri(), hashlib.sha256(data).hexdigest(), len(data))
-    pack = MD.Pack("test_window", "Test model", (f,), licence="MIT", credit="Somebody", runtime=False)
-    d = lst = None
-    try:
-        d = MW.ModelDialog(None, pack)
-        d.start()
-        for _ in range(100):
-            QtTest.QTest.qWait(20)
-            if d.result() == QtWidgets.QDialog.Accepted:
-                break
-        assert d.result() == QtWidgets.QDialog.Accepted and pack.ready() and MW.ensure(None, pack)
-        lst = MW.ModelList()
-        lbl, btn = lst.rows["test_window"]
-        assert lbl.text().startswith("Downloaded") and btn.text() == "Remove"
-        pack.remove()
-        lst.refresh()
-        assert lbl.text().startswith("Not downloaded") and btn.text() == "Download..."
-        src.unlink()                                      # the source is gone: said in the window, and can be tried again
-        d2 = MW.ModelDialog(None, pack)
-        d2.start()
-        for _ in range(100):
-            QtTest.QTest.qWait(20)
-            if d2.go.isEnabled():
-                break
-        assert d2.go.text() == "Try again" and "couldn't be downloaded" in d2.lbl.text(), d2.lbl.text()
-        d2.reject()
-    finally:
-        MD.PACKS.pop("test_window", None)
-        for w in (d, lst):
-            if w is not None:
-                w.deleteLater()
         app.processEvents()
 
 
@@ -10015,6 +9761,156 @@ def _models_window():
             if w is not None:
                 w.deleteLater()
         app.processEvents()
+
+
+# ================================================================ 1.20: the three new parts with each other and the rest
+@check("together: one downloader for every AI model; a smart mask, RAW noise, healed spots and HDR in one saved photo")
+def _together_ai():
+    import ir_smart as S
+    from unveil import ai_noise as NR, batch as BT, models as MD, people as PP, smart_masks as SM
+    packs = [MD.PACKS[k] for k in ("noise", "masks", "faces")]
+    assert packs == [NR.PACK, SM.PACK, PP.PACK]
+    names = [f.name for p in packs for f in p.files]
+    assert len(names) == len(set(names)) and [p.runtime for p in packs] == [True, True, False], "ONNX Runtime once, not for faces"
+    f, g = TMP / "tog_ai.NEF", TMP / "tog_ai2.NEF"
+    f.write_bytes(b"together" * 5000)
+    g.write_bytes(b"another" * 5000)
+    calls = []
+
+    def fake(path, mp=None, raw_wb="as-shot", headroom=1.0, denoise=True, soft_gamut=False, mono=False, **k):
+        calls.append(denoise)
+        return (scene(300, 200).astype(np.uint16) * 60), {"path": str(path), "name": Path(path).name, "kind": "raw",
+                                                          "headroom": headroom, "soft_gamut": soft_gamut, "mono": mono}
+
+    def upper_half(x, *_a):
+        m = np.zeros(x.shape[:2], np.float32)
+        m[:x.shape[0] // 2] = 1
+        return m
+    load, C.load_photo = C.load_photo, fake
+    sky, S.find_sky = S.find_sky, upper_half
+    ready, MD.Pack.ready = MD.Pack.ready, lambda self: True
+    with _FakeNoiseModel() as m:
+        try:
+            p = C.default_params()
+            p.update(nr_method="nind", hdr=True, hdr_boost=60.0,
+                     spots=[{"x": 0.0, "y": 60.0, "r": 6.0, "kind": "heal", "sx": 40.0, "sy": 60.0}],
+                     local=[{"on": True, "name": "Sky 1", "shapes": [SM.new_shape("sky")], "exposure": -1.5}])
+            edit = {"params": p, "steps": []}
+            plain, _ = BT.developed(f, {"params": dict(p, local=[], spots=[]), "steps": []})
+            got, _ = BT.developed(f, edit)
+            assert m.runs == calls.count(False) and calls.count(False) == 1, "the AI's result is kept: once for both"
+            assert got[:60].mean() < plain[:60].mean() * 0.8 and np.abs(got[-20:] - plain[-20:]).max() < 0.02
+            assert SM.waiting(p), "saving doesn't change the edit that was given"
+            out = BT.develop_one(f, edit, TMP / "tog_ai.jpg")
+            assert b"hdr-gain-map" in out.read_bytes()
+            # on another photo: the same choices, and a mask of its own
+            p["local"][0]["shapes"][0].update(mask="gone.png", size=[300, 200])
+            other = SM.for_another_photo(p)
+            assert other["nr_method"] == "nind" and other["hdr"] and SM.waiting(other)
+            BT.developed(g, dict(edit, params=other))
+            assert calls.count(False) == 2
+        finally:
+            C.load_photo, S.find_sky, MD.Pack.ready = load, sky, ready
+
+
+@check("together: the AI's photo waits for a mask or blemishes being found; Stop printing stops the AI (needs Qt)")
+def _together_waits():
+    import threading
+    try:
+        from PySide6 import QtGui, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    import ir_faces as FA
+    from PySide6.QtPrintSupport import QPrinter
+    from unveil import develop_store as DS, printing as P, smart_masks as SM
+    from unveil.app import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    f = TMP / "tog_wait.NEF"
+    f.write_bytes(b"waits" * 5000)
+    slow = threading.Event()
+
+    def fake(path, mp=None, raw_wb="as-shot", headroom=1.0, denoise=True, soft_gamut=False, mono=False, **k):
+        return (scene(300, 200).astype(np.uint16) * 60), {"path": str(path), "name": Path(path).name, "kind": "raw",
+                                                          "headroom": headroom, "soft_gamut": soft_gamut, "mono": mono}
+
+    class Finder:
+        def __init__(self, img):
+            self.size = img.shape[1], img.shape[0]
+
+        def find(self, *_a):
+            slow.wait(20)
+            return SM.keep(np.eye(self.size[1], self.size[0], dtype=np.float32)), 0.5
+
+    def until(what, why):
+        t0 = time.time()
+        while not what():
+            assert time.time() - t0 < 25, why
+            app.processEvents()
+            time.sleep(0.01)
+    load, C.load_photo = C.load_photo, fake
+    finder, SM.Finder = SM.Finder, Finder
+    find, FA.find = FA.find, lambda _img: (slow.wait(20), [])[1]
+    w = MainWindow()
+    with _FakeNoiseModel() as m:
+        try:
+            dv = w.develop
+            dv.show_tool("adjust")
+            dv.load(f)
+            until(lambda: not dv.loading and dv.base is not None and dv.src_info.get("nr") == "standard", "not opened")
+
+            def pick(name):
+                dv.noise_box.setCurrentText(name)
+                dv.noise_box.activated.emit(dv.noise_box.currentIndex())
+            m.go.clear()
+            pick("AI (NIND)")
+            until(lambda: dv._noise_job and not dv.loading, "the AI didn't start")
+            dv._smart_submit({"for": "adjust", "kind": "sky"})
+            m.go.set()
+            until(lambda: dv._noise_waits, "it doesn't wait for the mask")
+            assert "in a moment" in dv.noise_state.text() and not dv.loading
+            slow.set()
+            until(lambda: dv.src_info.get("nr") == "nind" and not dv.loading, "never shown")
+            assert [a["name"] for a in dv._adjs()] == ["Sky 1"], "the mask was thrown away"
+            # the same for blemishes (the AI's photo is kept, so it is ready at once)
+            pick("High quality")
+            until(lambda: dv.src_info.get("nr") == "hq" and not dv.loading and not dv.provisional, "not High quality")
+            slow.clear()
+            said = []
+            dv.status.connect(said.append)
+            dv.find_blemishes()
+            pick("AI (NIND)")
+            until(lambda: dv._noise_waits, "it doesn't wait for the blemishes")
+            slow.set()
+            until(lambda: dv.src_info.get("nr") == "nind" and not dv.loading, "never shown")
+            assert any("No face found" in s for s in said), said
+            # printing: Stop reaches the AI
+            for x in m.NR.folder().glob("*"):
+                x.unlink()
+            m.NR._kept.clear()
+            pr = QPrinter(QPrinter.HighResolution)
+            pr.setPageSize(QtGui.QPageSize(QtGui.QPageSize.A4))
+            m.go.clear()
+            n = m.runs
+            clean, begun = m.NR.D.reduce_noise, []
+            m.NR.D.reduce_noise = lambda *a, **k: (begun.append(k["stop"]), clean(*a, **k))[1]
+            try:
+                item = P.Item(str(f), (), {"params": dict(C.default_params(), nr_method="nind"), "steps": []})
+                w.printing.start(pr, [item], P.load(), (210, 297), str(TMP / "tog_stop.pdf"))
+                until(lambda: begun, "the AI didn't start for printing")
+                w.printing._stop()
+                m.go.set()
+                until(lambda: not w.printing.left, "printing went on")
+            finally:
+                m.NR.D.reduce_noise = clean
+            assert begun == [w.printing.stop] and m.runs <= n + 1
+            assert "stopped" in w.status_text() and "Left out" not in w.status_text() and not (TMP / "tog_stop.pdf").exists()
+        finally:
+            slow.set()
+            m.go.set()
+            C.load_photo, SM.Finder, FA.find = load, finder, find
+            w.server.close()
+            w.close()
+            DS.forget(f)
 
 
 def main():

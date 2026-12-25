@@ -47,7 +47,6 @@ New in 1.20
     the AI, count on minutes for each one.
   - It is for RAW files developed by Unveil, not by Darktable. JPEG and TIFF photos have
     the noise sliders, as before.
-  Develop
   - Find blemishes on faces (Retouch): looks for faces and heals the small dark spots on their
     skin, away from the eyes, nose and mouth. Each one is an ordinary spot: right-click its
     circle to keep it, drag it, or press "Undo last spot" to take all of them back. It works on

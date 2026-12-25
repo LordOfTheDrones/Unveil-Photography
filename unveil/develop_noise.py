@@ -90,8 +90,8 @@ class NoisePart:
             self._noise_stop()
         if args is not None and self._noise_job is None:
             if NR.is_done(NR.key_of(*args)):
-                if self.crop_mode or QtWidgets.QApplication.mouseButtons() != QtCore.Qt.NoButton:
-                    if not self._noise_waits:              # not in the middle of something
+                if self._in_the_middle():
+                    if not self._noise_waits:
                         self._noise_waits = True
                         QtCore.QTimer.singleShot(1000, self._noise_again)
                 else:
@@ -99,6 +99,11 @@ class NoisePart:
             elif NR.PACK.ready() and args != self._noise_failed:
                 self._noise_start(args)
         self._show_noise_state()
+
+    def _in_the_middle(self):
+        """Whether opening the photo again now would throw away what is being done to it."""
+        return (self.crop_mode or self._smart_busy or not self.blem_btn.isEnabled()
+                or QtWidgets.QApplication.mouseButtons() != QtCore.Qt.NoButton)
 
     def _noise_again(self):
         self._noise_waits = False
@@ -153,7 +158,8 @@ class NoisePart:
                     text += f": {job['done'] * 100:.0f}%, {_left((time.time() - job['t0']) * (1 / job['done'] - 1))}"
                 text += ". Until then you see High quality. Choose another to stop."
             elif self._noise_waits:
-                text = "The AI has finished with this photo. You see it when you leave Crop."
+                text = "The AI has finished with this photo. You see it " + (
+                    "when you leave Crop." if self.crop_mode else "in a moment.")
             elif self._noise_wanted() is not None and not self.loading:
                 text = "High quality is used: " + (
                     "the AI model isn't on this computer. Choose AI (NIND) again to download it." if not NR.PACK.ready()

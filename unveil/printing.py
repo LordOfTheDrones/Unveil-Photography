@@ -203,13 +203,14 @@ def preview(item, long_side):
     return IT.sized_as(recipe(item), item.path, long_side)
 
 
-def full(item, dt=None):
-    """The finished photo at full size, float RGB, as Export would save it."""
+def full(item, dt=None, stop=None):
+    """The finished photo at full size, float RGB, as Export would save it.
+    stop: a threading.Event that ends the AI noise reduction early (then it raises ai_noise.Stopped)."""
     got = recipe(item)
     if got is None:
         return C.to_float(RU.load_rgb(item.path, 10 ** 6))
     m = core.load_settings().get("map")
-    return BT.developed(got[0], copy.deepcopy(got[1]), m if m and Path(m).is_file() else None, dt)[0]
+    return BT.developed(got[0], copy.deepcopy(got[1]), m if m and Path(m).is_file() else None, dt, stop)[0]
 
 
 def uses_darktable(its):

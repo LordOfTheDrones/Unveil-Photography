@@ -14,6 +14,7 @@ from PySide6.QtPrintSupport import QPrintDialog, QPrinter, QPrinterInfo
 from ir_files import plain_reason
 
 from . import core, export_opts as EO, printing as P
+from .ai_noise import Stopped
 from .widgets import (COLORS, Bridge, Section, SliderRow, accent, button, guard_all, hbox, hint, np_to_qimage,
                       scroll_panel, tool_button)
 
@@ -198,7 +199,9 @@ class Printing(QtCore.QObject):
                         break
                     if last[0] != i:                    # (the same photo several times is made once)
                         try:
-                            last = i, P.full(jobs[i][1], dt)
+                            last = i, P.full(jobs[i][1], dt, self.stop)
+                        except Stopped:
+                            break
                         except Exception as e:          # the others are still printed
                             why = plain_reason(e, jobs[i][1].path)
                             core.alog(f"Print: {jobs[i][1].path} failed: {why} [{e}]", "warning", exc=True)
