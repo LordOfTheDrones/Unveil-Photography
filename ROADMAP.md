@@ -88,6 +88,7 @@ On a branch of its own, once the open pull requests are merged, because it moves
   - The name `Install.bat` is also used in the program's own texts, the start-up check, the read-me files and the tests.
 - [ ] An installer with a window of its own instead of a command prompt: what it will do, choices to tick (Python 3.13, ffmpeg, Darktable, GIMP, shortcuts), progress, and a Start Unveil button at the end (L)
   - Its window has to show before Python or PySide6 is there, so it can't rely on either. To be decided: a window made with what Windows has (PowerShell and Windows Forms), or a built setup program (such as Inno Setup), which Windows may warn about unless it is signed.
+  - Signing: Windows already warns about the unsigned `Install.bat`. Batch files can't be signed, a built setup program can. SignPath Foundation signs open-source projects for free if they accept them (needs a release, a signing policy on the project page, an uninstaller, and only open-source parts); Azure Artifact Signing is about $10 a month, for individuals only in the USA and Canada. Either way the warnings can go on until enough people have installed it. Only the Microsoft Store has none from the start. (Checked December 2026.)
   - It keeps saying that the AI features are optional, shows plainly what went wrong if a step fails, and can be run again safely. `Install.bat /yes` (no questions) keeps working.
 
 ## Look at later: AI features
