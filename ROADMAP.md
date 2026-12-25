@@ -77,5 +77,6 @@ Lightcraft IR does these with AI models. To be decided separately: model size, l
 - [ ] Update those masks when an edit is copied to another photo
 - [ ] Model-based noise reduction (its default denoiser isn't AI, so it can be compared with Unveil's separately)
 - [ ] AI defringe
-- [ ] Face detection and recognition, including the blemish finder
+- [x] Face detection and recognition, including the blemish finder: Find blemishes in Retouch, People in the Library (P)
+- [ ] People, later: names in the .xmp file and in exported files, and faces marked on the photo
 - [ ] "Find Subject" in lens blur

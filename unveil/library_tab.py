@@ -29,6 +29,7 @@ from . import ir_thumbs as IT
 from . import keywords as KW
 from . import library as LB
 from . import rename as RN
+from . import people as PP
 from . import places as PL
 from . import review_util as RU
 from . import shortcuts as SC
@@ -38,6 +39,7 @@ from ir_files import plain_reason
 from .keyword_panel import KeywordPanel
 from .rename_dialog import RenameDialog, Working
 from .map_view import MapPage
+from .people_window import PeopleDialog, PeopleWork
 from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, bind_key,
                       button, even, flat, hbox, hint, np_to_qimage, photo_grid, photo_hub, scroll_panel,
                       set_tip, splitter)
@@ -87,6 +89,8 @@ class LibraryTab(QtWidgets.QWidget):
         self.placing = 0                # photos whose place is being saved
         self._reading_places = 0        # which reading of the folder the places are being read for
         self._place_undo = []           # the places photos had before the last changes, for Undo on the map
+        self.people = PeopleWork(self)  # looking for faces
+        self.people.done.connect(self._people_done)
         self._pastes = []               # what the last pastes changed, for Undo paste
         self._build()
         self.loader = ThumbLoader(self.thumbs, 2, name="library-thumbs")
@@ -120,7 +124,7 @@ class LibraryTab(QtWidgets.QWidget):
         self.search.setObjectName("search")
         self.search.setPlaceholderText("Search names and keywords")
         self.search.setAccessibleName("Search photos")
-        set_tip(self.search, "Finds photos in the open folder or album by file name, keyword, filter or subfolder ({library.search}). Several "
+        set_tip(self.search, "Finds photos in the open folder or album by file name, keyword, person, filter or subfolder ({library.search}). Several "
                                "words must all be there; \"quotes\" keep words together. Esc clears it.")
         self.search.setClearButtonEnabled(True)
         self.search.setFixedWidth(230)
@@ -136,6 +140,8 @@ class LibraryTab(QtWidgets.QWidget):
         self.sub_chk.toggled.connect(lambda _: self.load_folder())
         self.map_btn = button("Map", self.show_map, "The photos where they were taken, in place of the thumbnails ({library.map})")
         self.map_btn.setCheckable(True)
+        self.people_btn = button("People...", self.show_people, "Find the faces in these photos, and give people a name you can "
+                                 "search for ({library.people})")
         self.count_lbl = ElideLabel()
         self.count_lbl.setProperty("hint", True)
         lay.addWidget(bar(
@@ -147,7 +153,7 @@ class LibraryTab(QtWidgets.QWidget):
              button("Refresh", self._refresh_now, "Read the folders and photos again from disk ({library.refresh})"),
              accent(button("Import from card...", self.import_dialog,
                            "Copy new photos from a memory card into your photo folder"))],
-            [hint("Show", wrap=False), self.show_box, 6, self.search, 6, self.map_btn, 6, self.pair_chk, 6, self.sub_chk, 6, self.ir_chk, 10, self.count_lbl]))
+            [hint("Show", wrap=False), self.show_box, 6, self.search, 6, self.map_btn, self.people_btn, 6, self.pair_chk, 6, self.sub_chk, 6, self.ir_chk, 10, self.count_lbl]))
 
         split = QtWidgets.QSplitter(Qt.Horizontal)
         from .foldertree import FolderTree
@@ -358,7 +364,7 @@ class LibraryTab(QtWidgets.QWidget):
                  ("rename", self.rename_photos), ("print", self.print_photos),
                  ("search", self.focus_search), ("keywords", self.focus_keywords),
                  ("album", self.album_menu), ("unalbum", self.remove_from_album),
-                 ("map", lambda: self.show_map(not self.mapped()))]
+                 ("people", self.show_people), ("map", lambda: self.show_map(not self.mapped()))]
         for key, fn in keys:
             bind_key(self, f"library.{key}", fn)
 
@@ -374,6 +380,8 @@ class LibraryTab(QtWidgets.QWidget):
             out.append((f"Saving keywords for {self.keywording} photos (Library tab)", True))
         if self.placing:
             out.append((f"Saving the place of {self.placing} photos (Library tab)", True))
+        if self.people.left:
+            out.append((f"Looking for faces in {self.people.left} photos (Library tab, People)", True))
         if self.batch_left:
             out.append((f"Developing {self.batch_left} more photos (Library tab, Develop selected)", True))
         return out
@@ -570,6 +578,7 @@ class LibraryTab(QtWidgets.QWidget):
             recs = {os.path.normcase(r["src"]): dict(r) for r in svc.store.records()}
         edited = self._edited_stems(out_root)
         remembered = DS.all_paths()
+        people = PP.store().names_in if PP.is_on() else lambda _files: []
         entries = []
         for fo, groups in places:
             if token != self.load_token:
@@ -589,7 +598,7 @@ class LibraryTab(QtWidgets.QWidget):
                                 "edited": sorted(edited.get(main.stem.lower(), [])), "rating": rating,
                                 "labels": labels,
                                 "keywords": KW.of_photo(both, [text] + ([LB.sidecar_text(twin)] if twin else [])),
-                                "tag": LB.tags().get(main),
+                                "people": people(both), "tag": LB.tags().get(main),
                                 # Develop settings may be on the photo, its JPEG twin or a cleaned copy
                                 "dev": any(os.path.normcase(os.path.abspath(str(f))) in remembered
                                            for f in [main, twin, *outs] if f)})
@@ -711,6 +720,8 @@ class LibraryTab(QtWidgets.QWidget):
             tip.append(f"albums: {', '.join(albums)}")
         if e["keywords"]:
             tip.append(f"keywords: {', '.join(e['keywords'])}")
+        if e.get("people"):
+            tip.append(f"people: {', '.join(e['people'])}")
         it.setToolTip("\n".join(tip))
 
     def _entry(self, it):
@@ -780,6 +791,8 @@ class LibraryTab(QtWidgets.QWidget):
         albums = AL.store().names_of(self._all_files([e]))
         if albums:
             lines.append("Albums: " + html.escape(", ".join(albums)))
+        if e.get("people"):
+            lines.append("People: " + html.escape(", ".join(e["people"])))
         self.info.setText("<br>".join(lines))
         i = self.tag_box.findData(e["tag"])
         self.tag_box.setCurrentIndex(max(0, i))
@@ -1540,6 +1553,30 @@ class LibraryTab(QtWidgets.QWidget):
         core.alog(f"Library: place {what} for {n} photos")
         self.status.emit(text)
         self._refresh_map()
+
+    # ================================================================ people
+    def show_people(self):
+        """The People window, for the photos that are open here."""
+        place = self._place()
+        files = [e["path"] for e in getattr(self, "entries", []) if Path(e["path"]).suffix.lower() not in H.VIDEO_EXTS]
+        self.people_window = w = PeopleDialog(self, self.people, files, self._place_name(place) if place else "")
+        w.showPhotos.connect(self.find_keyword)
+        w.changed.connect(self._people_changed)
+        w.exec()
+        w.deleteLater()
+
+    def _people_done(self, text, warn):
+        self._people_changed()
+        self.status.emit(text)
+        self.notice.emit("People", text, time.time() - self.people.t0, warn)
+
+    def _people_changed(self):
+        """Names were given or taken away: the search and the details follow."""
+        names_in = PP.store().names_in if PP.is_on() else lambda _files: []
+        for e in getattr(self, "entries", []):
+            e["people"] = names_in(self._all_files([e]))
+        self._show_albums()
+        self._update_items(getattr(self, "entries", []))
 
     # ================================================================ similar photos
     def find_similar(self):

@@ -279,13 +279,13 @@ def terms(query):
 
 
 def text_of(entry, folder=None):
-    """What a search looks through: file names, keywords, filter, and the subfolder of the open folder."""
-    key = (entry["tag"], tuple(entry.get("keywords") or ()), str(folder))
+    """What a search looks through: file names, keywords, people, filter, and the subfolder of the open folder."""
+    key = (entry["tag"], tuple(entry.get("keywords") or ()), tuple(entry.get("people") or ()), str(folder))
     old = entry.get("_find")
     if old and old[0] == key:
         return old[1]
     path = Path(entry["path"])
-    bits = [path.name, *(entry.get("keywords") or ())]
+    bits = [path.name, *(entry.get("keywords") or ()), *(entry.get("people") or ())]
     if entry.get("twin"):
         bits.append(Path(entry["twin"]).name)
     if entry["tag"]:

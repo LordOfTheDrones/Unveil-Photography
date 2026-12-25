@@ -26,7 +26,7 @@ Unveil is a desktop program for cleaning, reviewing, developing and colouring **
 - `Unveil.pyw`: starts the program. `unveil/` holds the windows and tabs.
 - `ir_*.py`: the engines (hot-pixel cleaning, colour, blur check, burst merge, lens, noise, tone, astro, NDVI, film, map training, ...). `ir_hotpixel_fix.py` also works from the command line.
 - `hotpixels_D90.npz`: the D90's hot-pixel map.
-- `Models/`: the face model used by the blur check, and starting blur models.
+- `Models/`: the face model used by the blur check, Find blemishes and People, and starting blur models.
 - `tests/run_tests.py`: the self-test (`Run_tests.bat`). It doesn't touch your photos or settings.
 
 Your settings, looks, queue, blur models and remembered edits live in `%APPDATA%\IR Hotpixel Cleaner` (Linux: `~/.config/ir-hotpixel-cleaner`), not in this folder. No photos are stored in this repository.
@@ -42,6 +42,7 @@ Unveil is free software under the GNU General Public License v3.0; see [LICENSE]
 ## Third-party parts
 
 - `Models/face_detection_yunet_2023mar.onnx`: YuNet face detector from [OpenCV Zoo](https://github.com/opencv/opencv_zoo), copyright (c) 2020 Shiqi Yu, MIT licence. The licence text is in [Models/face_detection_yunet_LICENSE.txt](Models/face_detection_yunet_LICENSE.txt).
+- Recognising people, off until turned on, downloads `face_recognition_sface_2021dec.onnx`: SFace by Yaoyao Zhong and others, from [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface), Apache 2.0 licence. It isn't included in this repository.
 - The Photoshop action packs Unveil can read (Kolari Vision, Rob Shea) aren't included; see [Actions/README.md](Actions/README.md).
 - Lens and noise profiles come from a local Darktable install (lensfun, noiseprofiles.json), when present.
 - `unveil/world.npz`: coasts, lakes, borders and towns from [Natural Earth](https://www.naturalearthdata.com), public domain.

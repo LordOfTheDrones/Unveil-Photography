@@ -198,7 +198,8 @@ class Recogniser:
 
     def describe(self, rgb, face):
         """128 numbers (float32, length 1) for one face from find()."""
-        bgr = cv2.cvtColor(_bytes(rgb), cv2.COLOR_RGB2BGR)
+        # (in grey, so that the white balance and swapped colours of infrared make no difference)
+        bgr = cv2.cvtColor(cv2.cvtColor(_bytes(rgb), cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2BGR)
         with self.lock:
             v = self.net.feature(self.net.alignCrop(bgr, np.asarray(face, np.float32)[None])).ravel().copy()
         return (v / max(float(np.linalg.norm(v)), 1e-9)).astype(np.float32)
