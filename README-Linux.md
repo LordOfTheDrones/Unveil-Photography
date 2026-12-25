@@ -51,8 +51,8 @@ if it differs. `bash uninstall.sh` removes Unveil (`--all` also removes settings
   `~/.config/GIMP/<version>/plug-ins/unveil_return/`. GIMP 3 needs its Python support
   (`gimp-python` is part of Fedora's `gimp` package).
 - **Memory cards** are looked for under `/run/media/<you>/` (where Fedora mounts them).
-- **Self-test**: run `unveil-self-test` (or Settings > Run self-test) after installing;
-  about a minute, made-up test pictures only.
+- **Self-test**: run `unveil-self-test` (or Settings > Self-test) after installing;
+  a few minutes, made-up test pictures only.
 - **Graphics card** (Settings > Speed, optional): needs an OpenCL driver. On Fedora:
   `sudo dnf install mesa-libOpenCL` (AMD/Intel, "rusticl") or the NVIDIA driver from
   RPM Fusion. Without one the option is greyed out and everything runs on the processor.

@@ -26,7 +26,8 @@ ABOUT = (
     "<b>Everything stays on this computer.</b> No photo is sent anywhere. The names and a small picture of each face are "
     "kept in Unveil's data folder, not in your photos, and you can delete them at any time.<br><br>"
     "It isn't always right, least of all with small, blurred or turned faces, and it may take a dog for a person. So it "
-    "only suggests: names always come from you.")
+    "only suggests: names always come from you.<br><br>"
+    "This is optional: you don't have to turn it on, and the rest of Unveil works without it.")
 
 
 class PeopleWork(QtCore.QObject):

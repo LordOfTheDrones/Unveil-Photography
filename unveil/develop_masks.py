@@ -127,7 +127,7 @@ class MasksPart:
         m.addSeparator()
         a = self._cur_adj()
         for kind, name in SM.NAMES.items():
-            m.addAction(name, lambda k=kind: self.add_smart(k, a))
+            m.addAction(name, lambda k=kind: self.add_smart(k, a)).setEnabled(SM.PACK.works_here)
         m.exec(QtGui.QCursor.pos())
 
     # ---- brush masks
