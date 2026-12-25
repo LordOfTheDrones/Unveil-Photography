@@ -8173,11 +8173,12 @@ def _():
             """The colour of the bright and of the dark half."""
             return [q.pixelColor(q.width() // 2, q.height() * k // 4).getRgb()[:3] for k in (1, 3)]
         assert rows(frames[-1]) == [(250,) * 3, (60,) * 3], "HDR changed the ordinary preview"
-        frames.clear()
         dv.hdr_show_chk.click()
-        assert wait(lambda: frames), "no preview"
-        (r, _g, b), dark = rows(frames[-1])
-        assert r > b + 60 and max(dark) - min(dark) < 3, rows(frames[-1])
+
+        def shown():                                      # (a preview asked for before the click can still arrive after it)
+            (r, _g, b), dark = rows(frames[-1])
+            return r > b + 60 and max(dark) - min(dark) < 3 and max(dark) < 50
+        assert wait(shown), rows(frames[-1])
         dv.show_tool("look")
         assert not dv.hdr_show_chk.isChecked(), "the preview stayed on in another panel"
         # it goes along with copied settings, and undo takes it back
@@ -8198,13 +8199,15 @@ def _():
         BT.develop_one(f, DS.get(f), d / "two.jpg")
         assert b"hdr-gain-map" in (d / "one.jpg").read_bytes(), "saved without it"
         assert (d / "one.jpg").read_bytes() == (d / "two.jpg").read_bytes(), "Develop selected saves something else"
-        # the view: on this screen without HDR it says so
+        # the view: on a screen without HDR it says so
         dv.show_tool("adjust")
         dv.view_hdr()
         assert wait(lambda: dv.hdr_view is not None and dv.hdr_view.hdr is not None), said
         v = dv.hdr_view
-        assert not v.hdr and "isn't showing HDR" in v.page.property("note"), (v.hdr, v.page.property("note"))
-        assert v.pictures.img.pixelColor(2, 2).red() == 250
+        screen = "HDR screen" if v.hdr else "screen without HDR"
+        assert v.page.property("note").startswith("HDR\n" if v.hdr else "This screen isn't showing HDR"), \
+            (v.hdr, v.page.property("note"))
+        assert v.hdr or v.pictures.img.pixelColor(2, 2).red() == 250
         # and what it hands to one that has it: light, white as bright as in other programs
         key = lambda k: QtWidgets.QApplication.sendEvent(v, QtGui.QKeyEvent(QtCore.QEvent.KeyPress, k,
                                                                             QtCore.Qt.NoModifier))
@@ -8251,6 +8254,7 @@ def _():
             return 0
     assert HV.white_level(5, Screens()) == 3.0, "the brightness of the wrong screen"
     assert HV.white_level(5, object()) == 203 / 80
+    return screen
 
 
 # ================================================================ 1.19: MIDI controllers
