@@ -1206,7 +1206,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
 
     # what a background thread sends when it is done -> the method that takes it
     ANSWERS = {"loaded": "_loaded", "load_error": "_load_failed", "provisional": "_provisional",
-               "prepared": "_prepared", "measured": "_measured", "hotspot": "_hotspot_done",
+               "prepared": "_prepared", "measured": "_measured", "hotspot": "_hotspot_done", "blemishes": "_blemishes_done",
                "flat_done": "_flat_done", "dustmap": "_dustmap_done", "video_frame": "_show_video_frame",
                "video_saved": "_video_saved", "hdr_view": "_open_hdr_view"}
 

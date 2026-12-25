@@ -59,6 +59,8 @@ def equal(a, b):
 
 def _spots(a, b):
     n = len(b) - len(a)
+    if n > 1 and equal(b[:len(a)], a):
+        return f"{n} spots removed"
     if abs(n) != 1:
         return "Spots"
     longer, shorter = (b, a) if n > 0 else (a, b)
