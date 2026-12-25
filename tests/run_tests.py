@@ -8765,6 +8765,62 @@ def _():
         w.close()
 
 
+@check("Optional models: download, checksum, cancel, damaged file")
+def _models_download():
+    import hashlib
+    import threading
+    from unveil import models as MD
+    d = TMP / "model_source"
+    d.mkdir()
+    data = np.random.default_rng(1).bytes(700_000)
+    (d / "a.onnx").write_bytes(data)
+    good = hashlib.sha256(data).hexdigest()
+    url = (d / "a.onnx").as_uri()
+    old = MD.runtime_ready
+    MD.runtime_ready = lambda: True                       # (nothing is installed by a test)
+    try:
+        f = MD.File("a.onnx", url, good, len(data))
+        pack = MD.Pack("test", "Test", (f,), licence="MIT", credit="Somebody")
+        assert not pack.ready() and pack.missing_bytes() == len(data)
+        stop = threading.Event()
+        stop.set()
+        try:
+            pack.download(stop=stop)
+            raise AssertionError("not cancelled")
+        except MD.Stopped:
+            pass
+        seen = []
+        pack.download(lambda n, total: seen.append((n, total)))
+        assert pack.ready() and pack.missing_bytes() == 0 and seen[-1] == (len(data), len(data))
+        assert "MIT" in (MD.folder() / "test-licence.txt").read_text(encoding="utf-8")
+        assert not list(MD.folder().glob("*.part"))
+        (MD.folder() / "a.onnx").write_bytes(b"x" * len(data))      # damaged later: found out when it is loaded
+        rt, MD._runtime = MD._runtime, lambda: None
+        try:
+            MD.session("a.onnx")
+            raise AssertionError("a damaged model was used")
+        except AttributeError:
+            raise AssertionError("the runtime was reached before the checksum")
+        except RuntimeError as e:
+            assert "damaged" in str(e)
+        finally:
+            MD._runtime = rt
+        assert not pack.ready()
+        bad = MD.Pack("test", "Test", (MD.File("b.onnx", url, "0" * 64, len(data)),))
+        try:
+            bad.download()
+            raise AssertionError("a wrong checksum was accepted")
+        except RuntimeError as e:
+            assert "one piece" in str(e)
+        assert not (MD.folder() / "b.onnx").exists()
+        pack.download()
+        pack.remove()
+        assert not (MD.folder() / "a.onnx").exists()
+    finally:
+        MD.runtime_ready = old
+        MD.PACKS.pop("test", None)
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]
