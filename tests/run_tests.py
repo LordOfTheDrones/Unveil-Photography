@@ -9233,6 +9233,8 @@ def _():
             PP._STORE.close()
         PP._STORE = None
         db.unlink(missing_ok=True)
+
+
 @check("Optional models: the download window and the list in Settings")
 def _models_window():
     import hashlib
