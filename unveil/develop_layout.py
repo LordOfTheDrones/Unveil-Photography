@@ -425,6 +425,11 @@ class LayoutPart:
                                 "it and keeps the small reflection of the light. If the circle doesn't fit, drag it or "
                                 "press {paint.smaller} and {paint.larger}. Right-click or {paint.remove} takes one back.")
         s.row(self.eye_btn)
+        self.blem_btn = button("Find blemishes on faces", self.find_blemishes,
+                               "Finds faces and heals small dark spots on their skin. Eyes, nose and mouth are left out. "
+                               "Moles and freckles can be found too: right-click a circle to keep that spot. A dog's face is "
+                               "sometimes taken for a person's.")
+        s.row(self.blem_btn)
         self.kind_box = QtWidgets.QComboBox()
         self.kind_box.addItems(list(SPOT_KINDS))
         self.kind_box.setToolTip("Heal: copies texture from nearby and matches it to the surroundings "

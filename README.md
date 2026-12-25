@@ -26,7 +26,7 @@ Unveil is a desktop program for cleaning, reviewing, developing and colouring **
 - `Unveil.pyw`: starts the program. `unveil/` holds the windows and tabs.
 - `ir_*.py`: the engines (hot-pixel cleaning, colour, blur check, burst merge, lens, noise, tone, astro, NDVI, film, map training, ...). `ir_hotpixel_fix.py` also works from the command line.
 - `hotpixels_D90.npz`: the D90's hot-pixel map.
-- `Models/`: the face model used by the blur check, and starting blur models.
+- `Models/`: the face model used by the blur check, Find blemishes and People, and starting blur models.
 - `tests/run_tests.py`: the self-test (`Run_tests.bat`). It doesn't touch your photos or settings.
 
 Your settings, looks, queue, blur models and remembered edits live in `%APPDATA%\IR Hotpixel Cleaner` (Linux: `~/.config/ir-hotpixel-cleaner`), not in this folder. No photos are stored in this repository.
@@ -46,6 +46,7 @@ Unveil is free software under the GNU General Public License v3.0; see [LICENSE]
 - `Models/sam2.1_tiny_no_memory.npy`: 256 numbers from the checkpoint of [Segment Anything 2.1](https://github.com/facebookresearch/sam2) (tiny), copyright Meta Platforms, Inc. and affiliates, Apache 2.0. See [Models/sam2.1_LICENSE.txt](Models/sam2.1_LICENSE.txt).
 - Downloaded only when you ask for smart masks: Segment Anything 2.1 tiny (Apache 2.0, converted by [axinc-ai](https://github.com/axinc-ai/ailia-models)), Silueta, a smaller [U-2-Net](https://github.com/xuebinqin/U-2-Net) (Apache 2.0, from [rembg](https://github.com/danielgatis/rembg)'s releases), and [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT).
 - AI noise reduction, downloaded only when asked for: the NIND denoise model by [Benoit Brummer](https://github.com/trougnouf/nind-denoise) (UCLouvain), GPL-3.0, packaged by [darktable-ai](https://github.com/darktable-org/darktable-ai). It runs in [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT), downloaded with it.
+- Recognising people, off until turned on, downloads `face_recognition_sface_2021dec.onnx`: SFace by Yaoyao Zhong and others, from [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface), Apache 2.0 licence. It isn't included in this repository.
 - The Photoshop action packs Unveil can read (Kolari Vision, Rob Shea) aren't included; see [Actions/README.md](Actions/README.md).
 - Lens and noise profiles come from a local Darktable install (lensfun, noiseprofiles.json), when present.
 - `unveil/world.npz`: coasts, lakes, borders and towns from [Natural Earth](https://www.naturalearthdata.com), public domain.

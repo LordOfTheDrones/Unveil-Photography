@@ -9504,6 +9504,519 @@ def _noise_develop():
                 DS.forget(p)
 
 
+@check("Optional models: download, checksum, cancel, damaged file")
+def _models_download():
+    import hashlib
+    import threading
+    from unveil import models as MD
+    d = TMP / "model_source"
+    d.mkdir()
+    data = np.random.default_rng(1).bytes(700_000)
+    (d / "a.onnx").write_bytes(data)
+    good = hashlib.sha256(data).hexdigest()
+    url = (d / "a.onnx").as_uri()
+    old = MD.runtime_ready
+    MD.runtime_ready = lambda: True                       # (nothing is installed by a test)
+    try:
+        f = MD.File("a.onnx", url, good, len(data))
+        pack = MD.Pack("test", "Test", (f,), licence="MIT", credit="Somebody")
+        assert not pack.ready() and pack.missing_bytes() == len(data)
+        stop = threading.Event()
+        stop.set()
+        try:
+            pack.download(stop=stop)
+            raise AssertionError("not cancelled")
+        except MD.Stopped:
+            pass
+        seen = []
+        pack.download(lambda n, total: seen.append((n, total)))
+        assert pack.ready() and pack.missing_bytes() == 0 and seen[-1] == (len(data), len(data))
+        assert "MIT" in (MD.folder() / "test-licence.txt").read_text(encoding="utf-8")
+        assert not list(MD.folder().glob("*.part"))
+        (MD.folder() / "a.onnx").write_bytes(b"x" * len(data))      # damaged later: found out when it is loaded
+        rt, MD._runtime = MD._runtime, lambda: None
+        try:
+            MD.session("a.onnx")
+            raise AssertionError("a damaged model was used")
+        except AttributeError:
+            raise AssertionError("the runtime was reached before the checksum")
+        except RuntimeError as e:
+            assert "damaged" in str(e)
+        finally:
+            MD._runtime = rt
+        assert not pack.ready()
+        MD.runtime_ready = lambda: False                      # OpenCV runs this one
+        cv = MD.Pack("test", "Test", (f,), licence="MIT", runtime=False)
+        assert cv.missing_bytes() == len(data)
+        cv.download()
+        assert cv.ready() and MD.checked("a.onnx") == MD.folder() / "a.onnx"
+        assert "ONNX" not in (MD.folder() / "test-licence.txt").read_text(encoding="utf-8")
+        assert not pack.ready() and pack.missing_bytes() == MD.RUNTIME_BYTES
+        cv.remove()
+        MD.runtime_ready = lambda: True
+        import zipfile
+        with zipfile.ZipFile(d / "a.zip", "w", zipfile.ZIP_DEFLATED) as z:      # a model inside a zip
+            z.writestr("m/a.onnx", data)
+            z.writestr("../evil.txt", "x")
+        zb = (d / "a.zip").read_bytes()
+        zf = dict(url=(d / "a.zip").as_uri(), size=len(data), download_size=len(zb),
+                  download_sha256=hashlib.sha256(zb).hexdigest())
+        zp = MD.Pack("test", "Test", (MD.File("z.onnx", sha256=good, inside="m/a.onnx", **zf),))
+        assert zp.missing_bytes() == len(zb)
+        zp.download(lambda n, total: seen.append((n, total)))
+        assert zp.ready() and seen[-1] == (len(zb), len(zb)) and (MD.folder() / "z.onnx").read_bytes() == data
+        zp.remove()
+        for inside, sha in (("m/none.onnx", good), ("m/a.onnx", "0" * 64)):
+            try:
+                MD.Pack("test", "Test", (MD.File("z.onnx", sha256=sha, inside=inside, **zf),)).download()
+                raise AssertionError("a wrong file was taken out of the zip")
+            except RuntimeError:
+                pass
+        assert not list(MD.folder().glob("z.onnx*")) and not list(TMP.rglob("evil.txt"))
+        bad = MD.Pack("test", "Test", (MD.File("b.onnx", url, "0" * 64, len(data)),))
+        try:
+            bad.download()
+            raise AssertionError("a wrong checksum was accepted")
+        except RuntimeError as e:
+            assert "one piece" in str(e)
+        assert not (MD.folder() / "b.onnx").exists()
+        pack.download()
+        pack.remove()
+        assert not (MD.folder() / "a.onnx").exists()
+    finally:
+        MD.runtime_ready = old
+        MD.PACKS.pop("test", None)
+
+
+def _drawn_face(spots=(), size=520):
+    """A made-up face (nobody's): skin with a little grain, eyes and a mouth, dark spots; and its row as find() gives it."""
+    rng = np.random.default_rng(3)
+    img = np.full((size, size, 3), (205, 160, 140), np.float32) + cv2.GaussianBlur(rng.normal(0, 6, (size, size, 3)), (0, 0), 1.5)
+    for x, y, r in [(200, 210, 14), (320, 210, 14), (245, 285, 5), (275, 285, 5)]:
+        cv2.circle(img, (x, y), r, (50, 40, 40), -1, cv2.LINE_AA)
+    cv2.ellipse(img, (260, 350), (45, 9), 0, 0, 360, (150, 70, 70), -1, cv2.LINE_AA)
+    for x, y, r in spots:
+        cv2.circle(img, (x, y), r, (130, 85, 75), -1, cv2.LINE_AA)
+    img = np.clip(cv2.GaussianBlur(img, (0, 0), 1), 0, 255).astype(np.uint8)
+    return img, np.array([110, 90, 300, 340, 200, 210, 320, 210, 260, 280, 215, 350, 305, 350, 0.95], np.float32)
+
+
+@check("faces: blemishes on the skin, not the eyes, nose or mouth, also in infrared colours and on a leaning head")
+def _():
+    import ir_faces as FA
+    spots = [(165, 290, 5), (345, 300, 6), (255, 140, 5)]
+    img, face = _drawn_face(spots)
+    clean = _drawn_face()[0]
+
+    def same(got, want):
+        return len(got) == len(want) and all(any(abs(x - a) < 3 and abs(y - b) < 3 and c <= r < 3 * c + 4 for x, y, r in got)
+                                             for a, b, c in want)
+    assert FA.blemishes(clean, face) == []
+    assert same(FA.blemishes(img, face), spots), FA.blemishes(img, face)
+    for other in (img.astype(np.uint16) * 257, img.astype(np.float32) / 255, img[..., ::-1].copy(),
+                  (img * np.array([1.0, 0.3, 0.35])).astype(np.uint8)):          # (red all over, as from an infrared camera)
+        assert same(FA.blemishes(other, face), spots), (other.dtype, FA.blemishes(other, face))
+    # twice as large: the same spots
+    big = face.copy()
+    big[:14] *= 2
+    got = FA.blemishes(cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC), big)
+    assert same([(x / 2, y / 2, r / 2) for x, y, r in got], spots), got
+    # the head leans: the points turn, the box stays upright
+    m = cv2.getRotationMatrix2D((260, 260), 25, 1)
+    turn = lambda x, y: tuple(m @ (x, y, 1))
+    lean = face.copy()
+    lean[4:14] = np.concatenate([turn(*p) for p in face[4:14].reshape(5, 2)])
+    cx, cy = turn(260, 260)
+    lean[:2] = cx - 150, cy - 170
+    got = FA.blemishes(cv2.warpAffine(img, m, (520, 520), borderMode=cv2.BORDER_REPLICATE), lean)
+    assert same(got, [(*turn(x, y), r) for x, y, r in spots]), got
+    assert len(FA.avoid(face)) == 4
+    # too small, and hanging over the edge of the photo
+    small = face.copy()
+    small[:14] *= 0.25
+    assert FA.blemishes(cv2.resize(img, (130, 130), interpolation=cv2.INTER_AREA), small) == []
+    FA.blemishes(img[200:, 150:], face - np.array([150, 200, 0, 0] + [150, 200] * 5 + [0], np.float32))
+    # a photo without a face
+    assert FA.available() and FA.find(np.full((300, 400, 3), 120, np.uint8)) == [] and FA.find(np.zeros((8, 8, 3), np.uint8)) == []
+
+
+@check("faces: groups of one person each, however many faces")
+def _():
+    import ir_faces as FA
+    rng = np.random.default_rng(5)
+    who = rng.normal(size=(12, 128))
+    who /= np.linalg.norm(who, axis=1, keepdims=True)
+    ids = rng.integers(0, 10, 400)
+    ids[:2] = 10, 11                                             # two who are seen once
+    v = who[ids] + rng.normal(size=(400, 128)) * 0.06
+    v = (v / np.linalg.norm(v, axis=1, keepdims=True)).astype(np.float32)
+    was = FA.MOST_AT_ONCE
+    try:
+        for FA.MOST_AT_ONCE in (was, 250):                       # all at once, and the later ones joining
+            g = FA.group(v)
+            assert sorted(i for x in g for i in x) == list(range(400)) and len(g) == 12, len(g)
+            assert all(len(set(ids[x])) == 1 for x in g) and [len(x) for x in g] == sorted(map(len, g), reverse=True)
+    finally:
+        FA.MOST_AT_ONCE = was
+    assert FA.group([]) == [] and FA.group(v[:1]) == [[0]]
+    assert FA.likeness(v[ids == 1], v[ids == 1]) > FA.SAME_GROUP > FA.SAME_PERSON > FA.likeness(v[ids == 1], v[ids == 2])
+
+
+@check("Develop: Find blemishes heals them as ordinary spots, one step to undo, nothing for another photo (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    import ir_faces as FA
+    from unveil import develop_store as DS, edit_history as EH
+    from unveil.app import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def wait(ok, what):
+        t = time.time()
+        while time.time() - t < 30 and not ok():
+            app.processEvents()
+            time.sleep(0.01)
+        app.processEvents()
+        assert ok(), what
+    spots = [(165, 290, 5), (345, 300, 6), (255, 140, 5)]
+    img, face = _drawn_face(spots)
+    a, b = TMP / "blem_a.png", TMP / "blem_b.png"
+    cv2.imwrite(str(a), img[..., ::-1])
+    cv2.imwrite(str(b), scene(300, 200))
+    find, faces = FA.find, [face]
+    FA.find = lambda rgb: [f * np.array([rgb.shape[1] / 520] * 14 + [1], np.float32) for f in faces]
+    w = MainWindow()
+    said = []
+    try:
+        dv = w.develop
+        dv.status.connect(said.append)
+        dv.find_blemishes()
+        assert "Open a photo" in said[-1]
+        dv.load(a)
+        wait(lambda: dv.base is not None and not dv.loading and not dv.provisional, "the photo didn't open")
+        dv.blem_btn.click()
+        assert not dv.blem_btn.isEnabled()
+        wait(dv.blem_btn.isEnabled, "no answer")
+        got = dv.params["spots"]
+        assert len(got) == 3 and all(s["kind"] == "heal" for s in got) and "Healed 3 spots on 1 face" in said[-1], (got, said[-1])
+        k, (W, H_) = dv._ref_scale()[1], dv._base_wh()
+        for s in got:
+            x, y = s["x"] * k + W / 2, s["y"] * k + H_ / 2
+            assert any(abs(x - p) < 3 and abs(y - q) < 3 for p, q, _r in spots), (x, y)
+            # healed from other skin, not from a spot, an eye or the mouth
+            sx, sy, r = s["sx"] * k + W / 2, s["sy"] * k + H_ / 2, s["r"] * k
+            assert all(np.hypot(sx - p, sy - q) >= r for p, q, _r in spots + FA.avoid(face)), (sx, sy)
+        assert EH._spots([], got) == "3 spots removed"
+        dv.blem_btn.click()                                      # once more: they are there already
+        wait(dv.blem_btn.isEnabled, "no answer")
+        assert len(dv.params["spots"]) == 3 and "no more blemishes" in said[-1], said[-1]
+        dv.undo_spot()
+        assert not dv.params["spots"]
+        faces[:] = []
+        dv.blem_btn.click()
+        wait(dv.blem_btn.isEnabled, "no answer")
+        assert "No face found" in said[-1] and not dv.params["spots"]
+        faces[:] = [face]
+        dv.blem_btn.click()                                      # another photo is opened meanwhile
+        dv.load(b)
+        wait(lambda: dv.src_info.get("path") == str(b) and dv.base is not None and not dv.loading and not dv.provisional and dv.blem_btn.isEnabled(),
+             "the other photo didn't open")
+        t = time.time()
+        while time.time() - t < 0.5:
+            app.processEvents()
+        assert not dv.params.get("spots"), "the spots went to the other photo"
+        FA.find = lambda rgb: 1 / 0
+        dv.blem_btn.click()
+        wait(dv.blem_btn.isEnabled, "no answer after an error")
+        assert "failed" in said[-1]
+    finally:
+        FA.find = find
+        w._close_confirmed = True
+        w.close()
+        DS.forget(a)
+        DS.forget(b)
+
+
+def _person(n, seed=0):
+    """A made-up description of person n's face, a little different for every seed."""
+    v = np.random.default_rng(n).normal(size=128)
+    v = v / np.linalg.norm(v) + np.random.default_rng(1000 * n + seed).normal(size=128) * 0.03
+    return (v / np.linalg.norm(v)).astype(np.float32)
+
+
+@check("people: names, suggestions, Not them, Undo, photos read again or renamed, a damaged file")
+def _():
+    import sqlite3
+    from unveil import people as PP
+    d = TMP / "people"
+    d.mkdir()
+    pic = cv2.imencode(".jpg", np.full((8, 8, 3), 90, np.uint8))[1].tobytes()
+    f = [d / f"{i}.jpg" for i in range(6)]
+    for p in f:
+        p.write_bytes(b"x")
+    st = PP.PeopleStore(d / "people.db")
+    face = lambda n, seed, x=0.1: (x, 0.1, 0.2, 0.3, _person(n, seed), pic)
+    assert st.unread(f + [d / "gone.jpg"]) == f
+    for i, who in enumerate([(1, 2), (1,), (1,), (2,), (3,), ()]):
+        st.put(f[i], st.stamp(f[i]), [face(n, i, 0.1 + 0.5 * j) for j, n in enumerate(who)])
+    assert st.unread(f) == [] and st.counts() == (6, 6) and st.picture(1).shape == (8, 8, 3) and st.picture(99) is None
+    g = st.groups()
+    assert [len(x) for x, _l in g] == [3, 2, 1] and all(like is None for _x, like in g), g
+    ones, twos = g[0][0], g[1][0]
+    for bad in ("", "  "):
+        try:
+            st.give_name(ones, bad)
+            raise AssertionError("no name was accepted")
+        except ValueError:
+            pass
+    # a name for some; the rest of that person is suggested, never named by itself
+    p = st.give_name(ones[:2], " Anna ")
+    assert st.people() == [(p, "Anna", ones[:2])] and st.find("anna") == p
+    assert dict((tuple(x), like) for x, like in st.groups())[(ones[2],)] == p
+    assert st.names_in([f[0]]) == ["Anna"] and st.names_in([f[2]]) == [] and st.names_in([None, f[0], f[1]]) == ["Anna"]
+    before, names = st.state([ones[2]]), st.names()
+    st.not_them([ones[2]], p)
+    assert dict((tuple(x), like) for x, like in st.groups())[(ones[2],)] is None, "suggested again"
+    st.put_back(before)
+    assert dict((tuple(x), like) for x, like in st.groups())[(ones[2],)] == p
+    # one name for two groups puts them together; Undo parts them again
+    q = st.give_name(twos, "Bo")
+    before, names = st.state(ones[:2]), st.names()
+    st.rename_person(p, "BO")
+    assert [(i, n, len(x)) for i, n, x in st.people()] == [(q, "Bo", 4)] and st.names_in([f[0]]) == ["Bo"]
+    now = st.names()
+    st.put_back(before, {i: n for i, n in names.items() if now.get(i) != n})
+    assert st.people() == [(p, "Anna", ones[:2]), (q, "Bo", twos)]
+    st.rename_person(q, "Bodil")
+    st.not_them(twos, q)                                         # nobody left: the name goes too
+    assert [n for _i, n, _x in st.people()] == ["Anna"] and st.find("Bodil") is None
+    # not a person: gone from the groups, also after the photo is read again
+    three = st.groups()[-1][0]
+    st.hide(three)
+    assert st.counts() == (6, 5) and all(x != three for x, _l in st.groups())
+    st.put(f[4], "new", [face(3, 9)])
+    assert st.counts() == (6, 5)
+    # the photo changed: the face in the same place keeps its name, a new one has none
+    st.put(f[0], "new", [face(2, 7, 0.62), face(1, 7, 0.12), face(4, 7, 0.4)])
+    assert st.names_in([f[0]]) == ["Anna"] and f[0] in st.unread(f)
+    at = {x: n for x, n in st._all("SELECT round(x, 2), people.name FROM faces LEFT JOIN people ON person = people.id WHERE photo = ?",
+                                   (PP.key(f[0]),))}
+    assert at == {0.62: None, 0.12: "Anna", 0.4: None}, at
+    # two photos swap their names, and one takes the name of a photo that is gone
+    st.renamed({f[0]: f[4], f[4]: f[0], f[3]: f[5]})
+    assert st.names_in([f[4]]) == ["Anna"] and st.names_in([f[0]]) == [] and st.counts()[0] == 5
+    ids = next(x for _i, n, x in st.people() if n == "Anna")
+    assert set(st.photos_of(ids).values()) == {str(f[4]), str(f[1])}
+    st.close()
+    st = PP.PeopleStore(d / "people.db")                         # it was all saved
+    assert st.names_in([f[4]]) == ["Anna"]
+    st.forget_all()
+    assert st.counts() == (0, 0) and not st.people() and st.groups() == [] and pic not in (d / "people.db").read_bytes()
+    st.close()
+    (d / "people.db").write_bytes(b"not a database" * 300)
+    st = PP.PeopleStore(d / "people.db")
+    assert st.counts() == (0, 0) and list(d.glob("*.bad*"))
+    st.close()
+    sqlite3.connect(d / "people.db").close()
+
+
+@check("people: off until agreed, the window from download to search, album, Undo and delete (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    import ir_faces as FA
+    from unveil import albums as AL, models as MD, people as PP, rename as RN
+    from unveil.app import MainWindow
+    from unveil.people_window import DATA, PeopleDialog
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def wait(ok, what):
+        t = time.time()
+        while time.time() - t < 30 and not ok():
+            app.processEvents()
+            time.sleep(0.01)
+        app.processEvents()
+        assert ok(), what
+    d = TMP / "people_lib"
+    d.mkdir()
+    for name, grey in (("a1", 60), ("a2", 62), ("a3", 64), ("b1", 160), ("b2", 162), ("none", 250)):
+        cv2.imwrite(str(d / f"{name}.jpg"), np.full((200, 300, 3), grey, np.uint8))
+    (d / "broken.jpg").write_bytes(b"\xff\xd8nothing")
+
+    class Pack:                                                  # stands in for the download
+        licence, link, here, asked = "Apache 2.0", "https://example.org", False, 0
+        ready = lambda self: self.here
+        missing_bytes = lambda self: 0 if self.here else 38696353
+
+        def download(self, progress=None, stop=None):
+            self.asked += 1
+            if self.asked == 1:
+                raise RuntimeError("No internet, for the test.")
+            progress(5, 10)
+            self.here = True
+
+        def remove(self):
+            self.here = False
+
+    class Recogniser:                                            # tells the made-up people apart by their grey
+        def __init__(self, path):
+            pass
+
+        def describe(self, rgb, face):
+            return _person(int(rgb.mean() > 100) + 1, int(rgb.mean()))
+    were = PP.PACK, FA.Recogniser, FA.find, MD.checked
+    pack = PP.PACK = Pack()
+    FA.Recogniser, MD.checked = Recogniser, lambda name: name
+    FA.find = lambda rgb: [np.array([90, 50, 60, 80] + [100, 70] * 5 + [0.9], np.float32)] if rgb.mean() < 220 else []
+    PP._STORE = None
+    db = core.data_dir() / "people.db"
+    w = MainWindow()
+    lib = w.library
+    win = []
+
+    def dialog():
+        """The window as show_people() opens it, without waiting for it to close."""
+        ex, PeopleDialog.exec = PeopleDialog.exec, lambda self: (self.show(), win.append(self))
+        dl, PeopleDialog.deleteLater = PeopleDialog.deleteLater, lambda self: None
+        try:
+            lib.people_btn.click()
+        finally:
+            PeopleDialog.exec, PeopleDialog.deleteLater = ex, dl
+        return win[-1]
+    rows = lambda p: [p.list.item(i).text().replace("\n", ", ") for i in range(p.list.count())]
+    try:
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        lib.add_root(d)
+        lib.open_folder(d)
+        wait(lambda: len(getattr(lib, "entries", [])) == 7, "the folder wasn't read")
+        assert not db.exists() and not PP.known(), "something was stored before it was turned on"
+        p = dialog()
+        assert p.pages.currentIndex() == 0 and "39 MB" in p.on_btn.text() and not pack.asked and not db.exists()
+        p.on_btn.click()                                         # the first try fails, and says so
+        wait(lambda: not p.downloading, "the download never ended")
+        assert "No internet" in p.size_lbl.text() and p.on_btn.isEnabled() and not PP.is_on()
+        p.on_btn.click()
+        wait(lambda: p.pages.currentIndex() == 1 and p.scan_btn.isEnabled(), "it didn't turn on")
+        assert PP.is_on() and "7 photos in people_lib not looked at" in p.scan_lbl.text(), p.scan_lbl.text()
+        p.scan_btn.click()
+        assert any("Looking for faces" in t for t, _s in lib.busy_tasks())
+        wait(lambda: not lib.people.left and p.list.count() == 2, "the faces weren't found")
+        assert rows(p) == ["No name yet, 3 faces", "No name yet, 2 faces"], rows(p)
+        assert "5 faces in 6 photos" in p.scan_lbl.text() and "1 couldn't be read" in p.scan_lbl.text(), p.scan_lbl.text()
+        # a name; the next group is then ready for its own
+        assert not p.name_btn.isEnabled()
+        p.name.setText("Anna")
+        p.name_btn.click()
+        wait(lambda: rows(p) == ["Anna, 3 faces", "No name yet, 2 faces"], rows(p))
+        assert p.list.currentRow() == 1 and p.name.text() == ""
+        e = next(e for e in lib.entries if Path(e["path"]).name == "a1.jpg")
+        assert e["people"] == ["Anna"]
+        # one face isn't Anna; Undo
+        p.list.setCurrentRow(0)
+        assert not p.not_btn.isEnabled() and p.not_btn.text() == "Not Anna"
+        p.grid.item(0).setSelected(True)
+        p.not_btn.click()
+        wait(lambda: "Anna, 2 faces" in rows(p), rows(p))
+        assert e["people"] == [] and not any(r.startswith("Anna?") for r in rows(p)), rows(p)
+        p.undo_btn.click()
+        wait(lambda: "Anna, 3 faces" in rows(p), rows(p))
+        assert e["people"] == ["Anna"] and p.undo_btn.isEnabled()
+        # a face taken off without a "not": suggested, and Yes puts it back
+        faces = p.list.item(0).data(DATA)[2]
+        with PP.store().lock, PP.store().db:
+            PP.store().db.execute("UPDATE faces SET person = NULL WHERE id = ?", (faces[0],))
+            PP.store()._changed()
+        p.fill()
+        wait(lambda: "Anna?, 1 face" in rows(p), rows(p))
+        p.list.setCurrentRow(rows(p).index("Anna?, 1 face"))
+        assert not p.yes_btn.isHidden() and p.yes_btn.text() == "Yes, Anna"
+        p.yes_btn.click()
+        wait(lambda: "Anna, 3 faces" in rows(p), rows(p))
+        # an album, and the search
+        p.list.setCurrentRow(0)
+        p.album_btn.click()
+        assert "Made the album Anna with 3 photos" in p.note.text() and len(AL.store().photos(AL.store().find("Anna"))) == 3
+        p.show_btn.click()
+        wait(lambda: lib.count_lbl.text().startswith("3 shown"), lib.count_lbl.text())
+        assert lib.search.text() and not p.isVisible()
+        # renamed: the name stays with the photo, and a folder read again still has it
+        assert lib._run_rename([RN.Row((d / "a1.jpg",), ("z1.jpg",))], False) or True
+        wait(lambda: not lib.renaming and any(Path(e["path"]).name == "z1.jpg" for e in lib.entries), "not renamed")
+        e = next(e for e in lib.entries if Path(e["path"]).name == "z1.jpg")
+        assert e["people"] == ["Anna"]
+        # off, but kept: the search forgets the names, turning it on brings them back
+        p = dialog()
+        wait(lambda: p.list.count() == 2, "the people weren't shown again")
+        p.turn_off(False)
+        assert p.pages.currentIndex() == 0 and p.on_btn.text() == "Turn on" and not any(e["people"] for e in lib.entries)
+        p.on_btn.click()
+        wait(lambda: "Anna, 3 faces" in rows(p), rows(p))
+        p.turn_off(True)
+        assert not pack.here and PP.store().counts() == (0, 0) and not any(e["people"] for e in lib.entries)
+        assert "39 MB" in p.on_btn.text() and pack.asked == 2
+        p.close()
+        assert (d / "z1.jpg").exists() and AL.store().find("Anna"), "a photo or an album was touched"
+    finally:
+        for p in win:
+            p.close()
+        lib.search.clear()
+        w.close()
+        PP.PACK, FA.Recogniser, FA.find, MD.checked = were
+        PP.turn(False)
+        if PP._STORE:
+            PP._STORE.close()
+        PP._STORE = None
+        db.unlink(missing_ok=True)
+
+
+@check("Optional models: the download window and the list in Settings")
+def _models_window():
+    import hashlib
+    from PySide6 import QtTest, QtWidgets
+    from unveil import model_download as MW, models as MD
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    data = b"model" * 1000
+    src = TMP / "window_model.onnx"
+    src.write_bytes(data)
+    f = MD.File("w.onnx", src.as_uri(), hashlib.sha256(data).hexdigest(), len(data))
+    pack = MD.Pack("test_window", "Test model", (f,), licence="MIT", credit="Somebody", runtime=False)
+    d = lst = None
+    try:
+        d = MW.ModelDialog(None, pack)
+        d.start()
+        for _ in range(100):
+            QtTest.QTest.qWait(20)
+            if d.result() == QtWidgets.QDialog.Accepted:
+                break
+        assert d.result() == QtWidgets.QDialog.Accepted and pack.ready() and MW.ensure(None, pack)
+        lst = MW.ModelList()
+        lbl, btn = lst.rows["test_window"]
+        assert lbl.text().startswith("Downloaded") and btn.text() == "Remove"
+        pack.remove()
+        lst.refresh()
+        assert lbl.text().startswith("Not downloaded") and btn.text() == "Download..."
+        src.unlink()                                      # the source is gone: said in the window, and can be tried again
+        d2 = MW.ModelDialog(None, pack)
+        d2.start()
+        for _ in range(100):
+            QtTest.QTest.qWait(20)
+            if d2.go.isEnabled():
+                break
+        assert d2.go.text() == "Try again" and "couldn't be downloaded" in d2.lbl.text(), d2.lbl.text()
+        d2.reject()
+    finally:
+        MD.PACKS.pop("test_window", None)
+        for w in (d, lst):
+            if w is not None:
+                w.deleteLater()
+        app.processEvents()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

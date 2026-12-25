@@ -49,6 +49,7 @@ ACTIONS = [
     Action("library.unalbum", "library", "Remove from the open album", ("Del",)),
     Action("library.rename", "library", "Rename photos", ("Ctrl+Shift+R",)),
     Action("library.map", "library", "Map or thumbnails", ("M",)),
+    Action("library.people", "library", "People", ("P",)),
     Action("library.print", "library", "Print", ("Ctrl+P",)),
     Action("library.refresh", "library", "Refresh", ("Ctrl+R",)),
     *_stars("library"),

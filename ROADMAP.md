@@ -79,5 +79,6 @@ Lightcraft IR does these with AI models. To be decided separately: model size, l
 - [x] Model-based noise reduction: NIND as an optional download, and High quality without AI, for RAW files in Develop (1.20.0)
 - [ ] AI noise reduction: use the graphics card when there is one, and offer it for JPEG and TIFF photos
 - [ ] AI defringe
-- [ ] Face detection and recognition, including the blemish finder
+- [x] Face detection and recognition, including the blemish finder: Find blemishes in Retouch, People in the Library (P)
+- [ ] People, later: names in the .xmp file and in exported files, and faces marked on the photo
 - [ ] "Find Subject" in lens blur

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PySide6 import QtWidgets
 
+import ir_faces as FA
 import ir_redeye as RE
 
 from . import core
@@ -184,6 +185,8 @@ class RetouchPart:
         what, data = self._spot_history.pop()
         if what == "add" and spots:
             spots.pop()
+        elif what == "add_many":
+            del spots[-data:]
         elif what == "delete":
             spots.insert(min(data[0], len(spots)), data[1])
         elif what == "edit" and data[0] < len(spots):
@@ -326,6 +329,69 @@ class RetouchPart:
                                  "right-click takes one back, Esc ends." if self._eye_kind() else
                                  "Click each spot to remove it. Shift+drag pans, {paint.smaller} {paint.larger} size, "
                                  "right-click removes, Esc ends."))
+
+    # ---- blemishes
+    def find_blemishes(self, *_):
+        """Look for faces and heal the small dark spots on their skin, in the background."""
+        if self.base is None or self.loading or self.provisional or self.is_video():
+            self.status.emit("Open a photo first (and wait until it's loaded).")
+            return
+        img, base, token = self._lc(), self.base, object()
+        self._blem_token = token
+        self.blem_btn.setEnabled(False)
+        self.status.emit("Looking for faces...")
+
+        def work():
+            got = None
+            try:
+                faces = FA.find(img)
+                got = []
+                for f in faces:
+                    marks = FA.blemishes(img, f)
+                    keep_off = [m for g in faces for m in FA.avoid(g)] + marks
+                    got.append((float(f[2]), [(*m, *R.find_source(img, *m, [k for k in keep_off if k is not m])) for m in marks]))
+            except Exception as e:
+                core.alog(f"Develop: finding blemishes failed: {e}", "error", exc=True)
+            self.bridge.message.emit("blemishes", (token, base, got))
+        threading.Thread(target=work, daemon=True, name="develop-blemishes").start()
+
+    def _blemishes_done(self, token, base, got):
+        if token is not getattr(self, "_blem_token", None):
+            return
+        self.blem_btn.setEnabled(True)
+        if self.loading or base is not self.base:
+            return                                       # another photo is open or on its way
+        if got is None:
+            self.status.emit("Looking for blemishes failed. The log says why.")
+            return
+        faces = f"{len(got)} face{'s' if len(got) != 1 else ''}"
+        if not got:
+            self.status.emit("No face found. Click spots on the photo to remove them yourself.")
+            return
+        have = [q for q in self._spots_base() if q is not None]
+        _, k = self._ref_scale()
+        W, H_ = self._base_wh()
+        new = [{"x": round((x - W / 2) / k, 2), "y": round((y - H_ / 2) / k, 2), "r": round(r / k, 2), "kind": "heal",
+                "sx": round((sx - W / 2) / k, 2), "sy": round((sy - H_ / 2) / k, 2)}
+               for _w, marks in got for x, y, r, sx, sy in marks
+               if not any(math.hypot(x - a, y - b) < max(r, c) for a, b, c in have)]
+        core.alog(f"Develop: {len(new)} blemishes on {faces}")
+        if not new:
+            small = all(w < FA.SPOT_FACE for w, _m in got)
+            self.status.emit(f"Found {faces}, too small to see blemishes on." if small else
+                             f"Found {faces}, but no {'more ' if have else ''}blemishes.")
+            return
+        self.params.setdefault("spots", []).extend(new)
+        self._spot_history.append(("add_many", len(new)))
+        if self.tool == "retouch":
+            if self._eye_kind():
+                self._new_kind("Heal")
+            self.toggle_spot_tool(True)                  # shows the circles, and a right-click takes one back
+        self.selected_spot = None
+        self._spots_changed()
+        n = len(new)
+        self.status.emit(f"Healed {n} spot{'s' if n != 1 else ''} on {faces}. Right-click a circle to keep that spot, "
+                         "or Undo last spot to keep them all.")
 
     # ---- fill an area
     def toggle_fill_tool(self, on=None):

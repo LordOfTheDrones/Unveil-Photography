@@ -47,6 +47,25 @@ New in 1.20
     the AI, count on minutes for each one.
   - It is for RAW files developed by Unveil, not by Darktable. JPEG and TIFF photos have
     the noise sliders, as before.
+  Develop
+  - Find blemishes on faces (Retouch): looks for faces and heals the small dark spots on their
+    skin, away from the eyes, nose and mouth. Each one is an ordinary spot: right-click its
+    circle to keep it, drag it, or press "Undo last spot" to take all of them back. It works on
+    infrared photos in any look, and needs no download.
+  - It can miss faint spots and mark a freckle or a beard hair, so look at the circles. Faces
+    that are small in the photo are left alone.
+  Library
+  - People (P, or "People..." at the top): finds the faces in the open photos and puts the ones
+    that look like the same person together. Give them a name, and the search finds that
+    person's photos. "Make an album" collects them from every folder.
+  - It is off until you turn it on, which downloads 39 MB once. No photo is sent anywhere. The
+    names and small pictures of the faces are kept in Unveil's data folder, not in your photos
+    or exported files, and "Turn off..." can delete them.
+  - Unveil only suggests, and names always come from you. "Not a person" is for dogs and
+    statues, "Not Anna" for the wrong person, and Undo takes back each change. Small, blurred
+    or turned faces are often left apart or not found.
+  Settings
+  - AI models lists the optional downloads, to get or remove them.
 
 New in 1.19
   Library
@@ -520,7 +539,9 @@ Credits
   Face detection: YuNet, copyright (c) 2020 Shiqi Yu, MIT licence (see
   Models/face_detection_yunet_LICENSE.txt). AI noise reduction (a download, not in
   this folder): NIND denoise by Benoit Brummer (UCLouvain), GPL-3.0, packaged by the
-  darktable project. Maps: Natural Earth (public domain)
+  darktable project. Recognising people, if turned on:
+  SFace, by Yaoyao Zhong and others, from OpenCV Zoo, Apache 2.0 licence.
+  Maps: Natural Earth (public domain)
   and, if turned on, (c) OpenStreetMap contributors (openstreetmap.org/copyright).
   Sky masks: YOLO26 by Ultralytics, AGPL-3.0 (Models/sky_yolo26s_LICENSE.txt). Subject
   masks: Silueta / U-2-Net. Object masks: Segment Anything 2.1 by Meta. Both Apache 2.0.
