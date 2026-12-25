@@ -33,6 +33,8 @@ import threading
 import time
 from pathlib import Path
 
+from . import programs
+
 HIGHLIGHT_MODES = {                       # name shown -> Darktable's mode number
     "Inpaint opposed (default)": 5,
     "Segmentation (big areas)": 4,
@@ -53,9 +55,9 @@ def find_cli(saved=""):
     p = shutil.which("darktable-cli")
     if p:
         return p
-    for c in (r"C:\Program Files\darktable\bin\darktable-cli.exe", "/usr/bin/darktable-cli",
-              "/app/bin/darktable-cli", "/Applications/darktable.app/Contents/MacOS/darktable-cli"):
-        if Path(c).is_file():
+    for c in (programs.find("darktable"), "/usr/bin/darktable-cli", "/app/bin/darktable-cli",
+              "/Applications/darktable.app/Contents/MacOS/darktable-cli"):
+        if c and Path(c).is_file():
             return c
     return ""
 

@@ -165,6 +165,10 @@ def optional_programs():
         if ask(f"Install {name} now with winget?", default=(kind == "ffmpeg")):
             run([wg, "install", "-e", "--id", wid, "--accept-package-agreements",
                  "--accept-source-agreements"])
+            have = found(kind)
+            print(f"   {name:10} found: {have}" if have else
+                  f"   {name:10} still not found. If it is installed, show Unveil where in Settings >\n"
+                  f"              Outside programs.")
 
 
 # ------------------------------------------------------------------ shortcuts

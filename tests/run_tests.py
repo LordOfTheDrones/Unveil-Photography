@@ -1061,6 +1061,82 @@ def _():
     assert 'operation="exposure"' in x and 'operation="highlights"' in x and 'auto_presets_applied="1"' in x
 
 
+@check("outside programs: Darktable and GIMP installed for everyone, for one user or in a folder of your own are found")
+def _():
+    import types
+    from unveil import darktable as DT, lenses as LZ, programs as PG
+    d = TMP / "programs"
+    env, listed = dict(os.environ), PG._listed
+    keep = {k: core.load_state().get(k) for k in ("tools",)}
+
+    def put(*parts):
+        f = d.joinpath(*parts)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"")
+        return str(f)
+    try:
+        os.environ.update(ProgramFiles=str(d / "pf"), LOCALAPPDATA=str(d / "local"), PATH=str(d / "nothing"))
+        os.environ.pop("ProgramW6432", None)
+        os.environ.pop("ProgramFiles(x86)", None)
+        core.save_state({"tools": {}})
+        PG._listed = lambda _p: [d / "own"]
+        assert PG.find("darktable") == PG.find("gimp") == ""
+        own = put("own", "bin", "darktable-cli.exe")
+        assert DT.find_cli() == own
+        user = put("local", "Programs", "darktable", "bin", "darktable-cli.exe")
+        assert DT.find_cli() == user
+        (d / "local" / "Programs" / "darktable" / "share" / "lensfun").mkdir(parents=True)
+        assert LZ.darktable_share() == d / "local" / "Programs" / "darktable" / "share", "its lens profiles"
+        assert DT.find_cli() == user and DT.find_cli(own) == own, "the one set in Settings counts first"
+        put("local", "Programs", "GIMP 3", "bin", "gimp-console-3.10.exe")
+        put("local", "Programs", "GIMP 3", "bin", "gimp-3.2.exe")
+        new = put("local", "Programs", "GIMP 3", "bin", "gimp-3.10.exe")
+        assert PG.find("gimp") == new
+        try:
+            from unveil.settings_tab import find_tool
+        except ImportError:
+            pass
+        else:
+            assert find_tool("darktable_cli") == user and find_tool("gimp") == new
+        assert PG.find("darktable") == user
+        everyone = put("pf", "darktable", "bin", "darktable-cli.exe")
+        assert PG.find("darktable") == everyone
+    finally:
+        PG._listed = listed
+        os.environ.clear()
+        os.environ.update(env)
+        core.save_state({"tools": keep["tools"] or {}})
+    # Windows' list of installed programs
+    folder = lambda v: [str(p).replace("\\", "/") for p in PG._folder_in(v)]
+    assert folder("D:\\Photo\\darktable") == folder('"D:\\Photo\\darktable\\Uninstall.exe" /S') == \
+        folder("D:\\Photo\\darktable\\bin\\darktable.exe,0") == ["D:/Photo/darktable"] and folder("") == []
+    assert folder("D:\\My apps\\GIMP 3\\uninst\\unins000.exe") == ["D:/My apps/GIMP 3"]
+    entries = {"a": {"DisplayName": "darktable 5.6", "InstallLocation": "D:\\dt"}, "b": {"DisplayName": "Other"}, "c": {}}
+
+    class Key(str):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+    def value(k, name):
+        if name not in entries[k]:
+            raise FileNotFoundError(name)
+        return entries[k][name], 1
+    was = sys.modules.get("winreg")
+    sys.modules["winreg"] = types.SimpleNamespace(
+        HKEY_CURRENT_USER=1, HKEY_LOCAL_MACHINE=2, KEY_WOW64_64KEY=256, KEY_WOW64_32KEY=512, KEY_READ=1,
+        OpenKey=lambda _root, name, *a: Key(name), QueryInfoKey=lambda k: (len(entries), 0, 0),
+        EnumKey=lambda k, i: list(entries)[i], QueryValueEx=value)
+    try:
+        assert {str(p).replace("\\", "/") for p in PG._listed("darktable")} == {"D:/dt"} and PG._listed("gimp") == []
+    finally:
+        sys.modules.pop("winreg")
+        if was is not None:
+            sys.modules["winreg"] = was
+
+
 @check("darktable: develop one RAW (optional)")
 def _():
     from unveil import darktable as DT

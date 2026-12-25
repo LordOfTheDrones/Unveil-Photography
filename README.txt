@@ -68,6 +68,8 @@ New in 1.20
   - AI models lists the optional downloads, to get or remove them.
     "Download all..." gets every one that is missing in one go and puts it in the right place.
     Finding people stays off until you turn it on in the Library.
+  - Outside programs: Darktable and GIMP are also found when they are installed for one user only
+    (as winget does) or in a folder of your own.
 
 New in 1.19
   Library

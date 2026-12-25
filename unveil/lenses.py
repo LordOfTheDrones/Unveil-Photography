@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import core
+from . import core, programs
 from .core import C
 from ir_files import cant_open
 
@@ -39,9 +39,7 @@ def darktable_share():
     cands = []
     if cli:
         cands.append(Path(cli).resolve().parent.parent / "share")
-    for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", "")):
-        if base:
-            cands.append(Path(base) / "darktable" / "share")
+    cands += [d / "share" for d in programs.folders("darktable")]
     cands += [Path("/usr/share"), Path("/usr/local/share"), Path("/app/share"),
               Path("/opt/darktable/share")]
     for c in cands:

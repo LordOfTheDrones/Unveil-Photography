@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
 
-from . import core, models
+from . import core, models, programs
 from .model_download import ModelList
 from .widgets import Bridge, Section, button, hint, path_row
 
@@ -21,12 +21,10 @@ def _ffmpeg_places():
 
 
 TOOLS = {
-    "darktable_cli": ("Darktable (darktable-cli)", ["darktable-cli"],
-                      [r"C:\Program Files\darktable\bin\darktable-cli.exe"]),
-    "gimp": ("GIMP", ["gimp", "gimp-3.0", "gimp-2.10"],
-             [r"C:\Program Files\GIMP 3\bin\gimp-3.0.exe", r"C:\Program Files\GIMP 3\bin\gimp-3.exe",
-              r"C:\Program Files\GIMP 2\bin\gimp-2.10.exe"]),
-    "ffmpeg": ("ffmpeg (videos)", ["ffmpeg"], _ffmpeg_places()),
+    # its name in Settings, the commands it may have, and where else it can be
+    "darktable_cli": ("Darktable (darktable-cli)", ["darktable-cli"], lambda: [programs.find("darktable")]),
+    "gimp": ("GIMP", ["gimp", "gimp-3.0", "gimp-2.10"], lambda: [programs.find("gimp")]),
+    "ffmpeg": ("ffmpeg (videos)", ["ffmpeg"], _ffmpeg_places),
 }
 
 
@@ -54,13 +52,13 @@ def find_tool(key):
     saved = core.load_state().get("tools", {}).get(key)
     if saved and Path(saved).exists():
         return saved
-    _label, names, paths = TOOLS[key]
+    _label, names, places = TOOLS[key]
     for n in names:
         p = shutil.which(n)
         if p:
             return p
-    for p in paths:
-        if Path(p).exists():
+    for p in places():
+        if p and Path(p).exists():
             return p
     return ""
 
