@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import urllib.request
+import zipfile
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,6 +56,14 @@ class File:
     url: str                               # "" for a file that ships in Unveil's Models folder
     sha256: str
     size: int
+    inside: str = ""                       # the file's path in a zip, when url is a zip that holds it
+    download_size: int = 0                 # then: the zip's size and checksum
+    download_sha256: str = ""
+
+    @property
+    def to_fetch(self):
+        """Bytes to download for it."""
+        return self.download_size if self.inside else self.size
 
 
 @dataclass(frozen=True)
@@ -80,7 +89,7 @@ class Pack:
 
     def missing_bytes(self):
         """What is still to be downloaded."""
-        return sum(f.size for f in self.files if not have(f)) + (RUNTIME_BYTES if self._needs_runtime() else 0)
+        return sum(f.to_fetch for f in self.files if not have(f)) + (RUNTIME_BYTES if self._needs_runtime() else 0)
 
     def download(self, progress=None, stop=None):
         """Fetch what is missing. progress(bytes done, bytes in all). Raises Stopped, or an
@@ -89,7 +98,7 @@ class Pack:
             todo, total, done = [f for f in self.files if not have(f)], self.missing_bytes(), 0
             for f in todo:
                 _fetch(f, (lambda n, d=done: progress(d + n, total)) if progress else None, stop)
-                done += f.size
+                done += f.to_fetch
                 _write_note(self)
             if self._needs_runtime():
                 _check_stop(stop)
@@ -143,10 +152,12 @@ def _check_stop(stop):
 def _fetch(f, progress, stop):
     if not f.url:
         raise RuntimeError(f"{f.name} is missing from Unveil's Models folder. Install Unveil again.")
-    part = folder() / (f.name + ".part")
+    part, taken = folder() / (f.name + ".part"), folder() / (f.name + ".part2")
     try:
-        if shutil.disk_usage(folder()).free < f.size * 1.2:
-            raise RuntimeError(f"There isn't enough free space for {f.name} ({f.size / 1e6:.0f} MB).")
+        room = f.size + (f.to_fetch if f.inside else 0)
+        if shutil.disk_usage(folder()).free < room * 1.2:
+            raise RuntimeError(f"There isn't enough free space for {f.name} ({room / 1e6:.0f} MB).")
+        size, sha = (f.download_size, f.download_sha256) if f.inside else (f.size, f.sha256)
         h, n = hashlib.sha256(), 0
         req = urllib.request.Request(f.url, headers={"User-Agent": core.APP_NAME})
         with urllib.request.urlopen(req, timeout=30) as r, open(part, "wb") as out:
@@ -158,17 +169,37 @@ def _fetch(f, progress, stop):
                 out.write(b)
                 h.update(b)
                 n += len(b)
-                if n > f.size:
+                if n > size:
                     break
                 if progress:
                     progress(n)
-        if n != f.size or h.hexdigest() != f.sha256:
+        if n != size or h.hexdigest() != sha:
             raise RuntimeError(f"{f.name} didn't arrive in one piece, so it wasn't kept. Try again.")
-        part.replace(folder() / f.name)
+        if f.inside:
+            _take_out(f, part, taken)
+        (taken if f.inside else part).replace(folder() / f.name)
     except OSError as e:
         raise RuntimeError(f"{f.name} couldn't be downloaded: {getattr(e, 'reason', None) or e}") from e
     finally:
         part.unlink(missing_ok=True)
+        taken.unlink(missing_ok=True)
+
+
+def _take_out(f, archive, to):
+    """Copy only f.inside out of the zip, and check it."""
+    h, n = hashlib.sha256(), 0
+    try:
+        with zipfile.ZipFile(archive) as z, z.open(f.inside) as src, open(to, "wb") as out:
+            for b in iter(lambda: src.read(1 << 20), b""):
+                n += len(b)
+                if n > f.size:
+                    break
+                out.write(b)
+                h.update(b)
+    except (KeyError, zipfile.BadZipFile) as e:
+        raise RuntimeError(f"{f.name} isn't in the file that was downloaded.") from e
+    if n != f.size or h.hexdigest() != f.sha256:
+        raise RuntimeError(f"{f.name} came out of its download damaged, so it wasn't kept.")
 
 
 def _write_note(pack):
