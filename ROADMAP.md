@@ -91,6 +91,16 @@ On a branch of its own, once the open pull requests are merged, because it moves
   - Signing: Windows already warns about the unsigned `Install.bat`. Batch files can't be signed, a built setup program can. SignPath Foundation signs open-source projects for free if they accept them (needs a release, a signing policy on the project page, an uninstaller, and only open-source parts); Azure Artifact Signing is about $10 a month, for individuals only in the USA and Canada. Either way the warnings can go on until enough people have installed it. Only the Microsoft Store has none from the start. (Checked December 2026.)
   - It keeps saying that the AI features are optional, shows plainly what went wrong if a step fails, and can be run again safely. `Install.bat /yes` (no questions) keeps working.
 
+## Later: a tool to edit all the wording
+
+For a pass over the wording of the whole program, by hand.
+
+- [ ] A web page on the user's own computer that lists all the text in Unveil (buttons, labels, tips, messages, setup) by window, with search, a box to edit each one, and a quick picture of how it looks in the program (L)
+  - The pictures come from the real window, drawn without a screen as in the tests, at 1500 x 1000 and 1100 x 760, so that text that no longer fits is seen at once.
+  - The changes go back into the code from a list that can be looked through first. Parts that are filled in, such as a number or a file name, must stay whole, and the page warns when one is missing.
+  - Text that isn't only wording is left out or marked: names that are saved in edits and settings, such as looks and choices. The tests that look for a changed text have to change with it.
+  - To be decided: keep the texts in the code, or move them to one file, which would also make translations possible.
+
 ## Look at later: AI features
 
 Lightcraft IR does these with AI models. To be decided separately: model size, licences and speed.
