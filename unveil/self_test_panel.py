@@ -11,6 +11,17 @@ from . import core, self_test as ST
 from .widgets import Bridge, button, hint
 
 Qt = QtCore.Qt
+# what each check of tests/photo_test.py needs; one photo can count for several
+GOOD_PHOTOS = (
+    ("2 landscapes with sky", "one with branches or leaves against it (sky masks)"),
+    ("1 clear subject", "such as a tree, a building or an animal, apart from its background (subject masks)"),
+    ("1 RAW file at high ISO", "3200 or more, with dark, even areas (noise reduction)"),
+    ("2 portraits of the same person", "sharp, with a large face; spots on the skin help (blemishes, People)"),
+    ("1 photo of two or more people", "facing the camera (People)"),
+    ("1 RAW file with its JPEG", "with the same name, such as DSC_0001.NEF and DSC_0001.JPG (renaming)"),
+    ("1 RAW file in bright sun", "with shining leaves or clouds (HDR)"),
+    ("1 JPEG with a place in it", "from a phone or a camera with GPS (map)"),
+)
 FIRST_AFTER = 20                           # seconds after the window opened: by then it has settled
 
 
@@ -38,8 +49,7 @@ class SelfTestPanel(QtWidgets.QWidget):
                           "Check that Unveil works on this computer, on made-up pictures. It runs out of sight and gives way\n"
                           "to other work. Your photos and settings aren't touched.")
         self.photos_btn = button("Test with my photos...", lambda: self._press("photos"),
-                                 "Choose a folder with about 10 photos: some RAW files with their JPEG, one at high ISO, one with\n"
-                                 "sky, and portraits of two or more people. Unveil works on copies, which stay on this computer.")
+                                 "Choose a folder with the photos listed below. Unveil works on copies, which stay on this computer.")
         self.lbls = {"self": hint(""), "photos": hint("")}
         self.reports = {k: button("Report", lambda _=False, k=k: self.show_report(k), "What was checked, and what went wrong")
                         for k in self.lbls}
@@ -50,6 +60,12 @@ class SelfTestPanel(QtWidgets.QWidget):
             lay.addWidget(self.lbls[k], r, 1)
             lay.addWidget(self.reports[k], r, 3)
         lay.addWidget(self.pictures_btn, 1, 2)
+        self.which = hint("Good photos to test with, about 10 in one folder:<ul style='margin: 4px 0 4px -22px;'>" +
+                          "".join(f"<li><b>{a}</b>, {b}</li>" for a, b in GOOD_PHOTOS) +
+                          "</ul>Use infrared photos where you can, from each of your cameras and filters. If a kind is missing, "
+                          "its check uses another photo or is skipped.")
+        self.which.setTextFormat(Qt.RichText)
+        lay.addWidget(self.which, 2, 0, 1, 4)
         self.refresh()
 
     # ------------------------------------------------------------ what is remembered

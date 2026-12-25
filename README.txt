@@ -33,10 +33,11 @@ New in 1.21
   - A small pop-up shows how far it is. Hide moves that next to the Settings tab, Close puts it
     away. When it's done the pop-up says so, or a note next to the Settings tab if you hid or
     closed it, and there is a desktop notification.
-  - Settings > Self-test > Test with my photos: choose a folder with about 10 photos and Unveil
-    tries RAW noise reduction, masks, faces, copying edits, HDR, renaming, places, printing to a
-    PDF, Darktable and GIMP on copies of them. The masks and photos it makes are kept under
-    Pictures there, for you to look at. Nothing leaves your computer.
+  - Settings > Self-test > Test with my photos: choose a folder with about 10 photos (Settings
+    lists which kinds) and Unveil tries RAW noise reduction, masks, faces, copying edits, HDR,
+    renaming, places, printing to a PDF, Darktable and GIMP on copies of them. The masks and
+    photos it makes are kept under Pictures there, for you to look at. Nothing leaves your
+    computer.
   - The self-test no longer changes the GIMP plugin of the Unveil you use.
 
 New in 1.20

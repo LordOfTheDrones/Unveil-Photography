@@ -10437,6 +10437,7 @@ def _hidden_run_window():
     try:
         w.show()
         p = w.settings_tab.self_test
+        assert "high ISO" in p.which.text() and "with its JPEG" in p.which.text()
         p.first_time()
         assert len(runs) == 1 and p.btn.text() == "Stop" and not p.photos_btn.isEnabled() and not w.busy_tasks()
         runs[0].progress(5, 20)

@@ -270,7 +270,7 @@ def _():
     need_photos()
     need(SM.PACK)
     objects = 0
-    for f in firsts()[:6]:
+    for f in firsts()[:12]:
         finder = SM.Finder(SMALL[f])
         got = {k: finder.find(k) for k in ("sky", "subject")}
         FOUND[f] = {k: s for k, (_n, s) in got.items()}
@@ -381,7 +381,7 @@ def _():
 @check("HDR: a JPEG with the bright parts and keywords in it")
 def _():
     need_photos()
-    f = min(raws() or firsts(), key=lambda x: x.stat().st_size)
+    f = max(raws() or firsts(), key=lambda x: float(np.percentile(SMALL[x], 99)))     # the one with the brightest parts
     KW.edit(f, ["unveil test"])
     out = BT.develop_one(f, edit(hdr=True, hdr_boost=60.0), PICTURES / f"HDR - {f.stem}.jpg", long_edge=0)
     data = out.read_bytes()
@@ -395,7 +395,7 @@ def _():
 @check("Renaming: edits, keywords, places and albums go along, and Undo brings the old names back")
 def _():
     need_photos()
-    files = PHOTOS[-1]
+    files = next((p for p in PHOTOS if len(p) > 1), PHOTOS[-1])       # a RAW with its JPEG if there is one
     old = [f.name for f in files]
     place = (48.8584, 2.2945)
     KW.edit(files[0], ["before rename"])
