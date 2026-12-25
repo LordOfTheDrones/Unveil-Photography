@@ -28,10 +28,10 @@ class ModelDialog(QtWidgets.QDialog):
         self.bridge.message.connect(self._on_message)
         lay = QtWidgets.QVBoxLayout(self)
         lay.setSpacing(10)
-        lay.addWidget(hint((why + " " if why else "") + f"{pack.label} needs a download of about "
+        lay.addWidget(hint((why + " " if why else "") + f"{pack.label}: a download of about "
                            f"{mb(pack.missing_bytes())}, once."))
-        lay.addWidget(hint("It runs on this computer. Your photos aren't sent anywhere."))
-        lay.addWidget(hint(f"{pack.credit}\nLicence: {pack.licence}"))
+        lay.addWidget(hint("Everything runs on this computer. Your photos aren't sent anywhere."))
+        lay.addWidget(hint(pack.about()))
         self.bar = QtWidgets.QProgressBar()
         self.bar.setRange(0, 1000)
         self.bar.setAccessibleName("Download")
@@ -52,6 +52,8 @@ class ModelDialog(QtWidgets.QDialog):
             return
         self.go.setEnabled(False)
         self.bar.show()
+        self.layout().activate()
+        self.resize(self.width(), max(self.height(), self.heightForWidth(self.width())))   # room for the bar
         self.lbl.setText("Starting...")
         self.stop = stop = threading.Event()
         say, last = self.bridge.message.emit, [-1]
@@ -100,12 +102,17 @@ def ensure(parent, pack, why=""):
 
 
 class ModelList(QtWidgets.QWidget):
-    """Every pack with its size and a button to download or remove it (Settings)."""
+    """Every pack with its size and a button to download or remove it, and one for all of them (Settings)."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.grid = QtWidgets.QGridLayout(self)
-        self.grid.setContentsMargins(0, 0, 0, 0)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.grid = QtWidgets.QGridLayout()
+        lay.addLayout(self.grid)
+        self.all_btn = button("", self._download_all, "Get every model that isn't on this computer yet, in one go.\n"
+                                                      "Finding people stays off until you turn it on in the Library.")
+        lay.addWidget(self.all_btn, 0, Qt.AlignLeft)
         self.grid.setColumnStretch(1, 1)
         self.rows = {}
         self.refresh()
@@ -125,7 +132,14 @@ class ModelList(QtWidgets.QWidget):
             lbl.setText(f"Downloaded ({mb(size)})" if on else f"Not downloaded ({mb(pack.missing_bytes())})")
             btn.setText("Remove" if on else "Download...")
             btn.setAccessibleName(f"{btn.text().rstrip('.')} {pack.label}")
-            lbl.setToolTip(f"{pack.credit}\nLicence: {pack.licence}")
+            lbl.setToolTip(pack.about())
+        n = models.Missing().missing_bytes()
+        self.all_btn.setText(f"Download all ({mb(n)})..." if n else "All downloaded")
+        self.all_btn.setEnabled(n > 0)
+
+    def _download_all(self, *_):
+        ModelDialog(self, models.Missing()).exec()
+        self.refresh()
 
     def _press(self, pack):
         if not pack.ready():

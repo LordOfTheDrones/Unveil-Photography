@@ -9763,6 +9763,68 @@ def _models_window():
         app.processEvents()
 
 
+@check("Optional models: Download all gets what is missing, ONNX Runtime once, and People stays off")
+def _models_all():
+    import hashlib
+    import threading
+    from collections import OrderedDict
+    from PySide6 import QtTest, QtWidgets
+    from unveil import model_download as MW, models as MD, people as PP
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    was = MD.PACKS, MD.runtime_ready, MD._install_runtime, core.load_state().get("people_on")
+    MD.PACKS, installed = OrderedDict(), []
+    MD.runtime_ready = lambda: bool(installed)
+    MD._install_runtime = lambda stop=None: installed.append(1)
+    srcs, lst, d = [], None, None
+    try:
+        for i, runtime in enumerate((True, False, True)):
+            data = bytes([65 + i]) * 300_000 * (i + 1)
+            srcs.append(TMP / f"all_{i}.onnx")
+            srcs[-1].write_bytes(data)
+            MD.Pack(f"all{i}", f"Model {i}", (MD.File(f"all_{i}.onnx", srcs[-1].as_uri(), hashlib.sha256(data).hexdigest(),
+                                                      len(data)),), licence=f"L{i}", credit="Somebody", runtime=runtime)
+        packs, every = list(MD.PACKS.values()), MD.Missing()
+        core.save_state({"people_on": False})
+        lst = MW.ModelList()
+        assert lst.all_btn.isEnabled() and MW.mb(1_800_000 + MD.RUNTIME_BYTES) in lst.all_btn.text(), lst.all_btn.text()
+        packs[0].download()                                # one is here already: only the others are fetched
+        assert installed == [1] and every.missing_bytes() == 1_500_000 and "L0" not in every.about() and "L2" in every.about()
+        installed.clear()
+        seen, stop = [], threading.Event()
+        try:                                               # stopped after the second: that one stays
+            every.download(lambda n, total: (seen.append((n, total)), n >= 600_000 and stop.set()), stop)
+            raise AssertionError("not stopped")
+        except MD.Stopped:
+            pass
+        total = 1_500_000 + MD.RUNTIME_BYTES
+        assert {t for _n, t in seen} == {total} and [n for n, _t in seen] == sorted(n for n, _t in seen), seen
+        assert installed, "the model that was here gets what runs it"
+        assert not every.ready()
+        d = MW.ModelDialog(None, every)
+        d.start()
+        for _ in range(200):
+            QtTest.QTest.qWait(20)
+            if d.result() == QtWidgets.QDialog.Accepted:
+                break
+        assert d.result() == QtWidgets.QDialog.Accepted and every.ready() and all(p.ready() for p in packs)
+        assert installed == [1], "ONNX Runtime was installed more than once"
+        lst.refresh()
+        assert not lst.all_btn.isEnabled() and lst.all_btn.text() == "All downloaded"
+        assert not PP.is_on() and not core.load_state().get("people_on"), "People was turned on by a download"
+        packs[1].remove()
+        lst.refresh()
+        assert lst.all_btn.isEnabled() and every.packs() == [packs[1]]
+    finally:
+        for p in list(MD.PACKS.values()):
+            p.remove()
+        MD.PACKS, MD.runtime_ready, MD._install_runtime = was[:3]
+        core.save_state({"people_on": was[3]})
+        for w in (lst, d):
+            if w is not None:
+                w.deleteLater()
+        app.processEvents()
+
+
 # ================================================================ 1.20: the three new parts with each other and the rest
 @check("together: one downloader for every AI model; a smart mask, RAW noise, healed spots and HDR in one saved photo")
 def _together_ai():

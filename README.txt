@@ -65,6 +65,8 @@ New in 1.20
     or turned faces are often left apart or not found.
   Settings
   - AI models lists the optional downloads, to get or remove them.
+    "Download all..." gets every one that is missing in one go and puts it in the right place.
+    Finding people stays off until you turn it on in the Library.
 
 New in 1.19
   Library

@@ -116,6 +116,38 @@ class Pack:
                     (folder() / f.name).unlink(missing_ok=True)
             (folder() / f"{self.name}-licence.txt").unlink(missing_ok=True)
 
+    def about(self):
+        """Who made it, and its licence."""
+        return f"{self.credit}\nLicence: {self.licence}"
+
+
+class Missing:
+    """Every pack that isn't here yet, downloaded like one. What was finished stays when it is stopped."""
+    name, label = "every missing model", "AI models"
+
+    @staticmethod
+    def packs():
+        return [p for p in PACKS.values() if not p.ready()]
+
+    def ready(self):
+        return not self.packs()
+
+    def missing_bytes(self):
+        todo = self.packs()                                # (ONNX Runtime is downloaded once for all of them)
+        return sum(f.to_fetch for p in todo for f in p.files if not have(f)) + \
+            (RUNTIME_BYTES if any(p._needs_runtime() for p in todo) else 0)
+
+    def download(self, progress=None, stop=None):
+        """As Pack.download, one pack after another."""
+        total = self.missing_bytes()
+        for p in self.packs():
+            _check_stop(stop)
+            done = total - self.missing_bytes()
+            p.download((lambda n, _all, d=done: progress(d + n, total)) if progress else None, stop)
+
+    def about(self):
+        return "\n".join(f"{p.label}: {p.licence}" for p in self.packs())
+
 
 def folder():
     d = core.data_dir() / "models"
