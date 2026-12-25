@@ -22,7 +22,7 @@ import numpy as np
 
 from . import core
 from .core import F, H
-from ir_files import read_json, write_json
+from ir_files import patiently, read_json, write_json
 
 # filter tag -> (label, RAW white balance choice in Clean/Develop, look family)
 FILTERS = {
@@ -349,7 +349,7 @@ SIDECAR_LOCK = threading.RLock()
 def sidecar_text(path):
     """The photo's XMP sidecar, "" if it has none."""
     try:
-        return sidecar(path).read_text(encoding="utf-8", errors="replace")
+        return patiently(lambda: sidecar(path).read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return ""
 

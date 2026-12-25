@@ -19,6 +19,7 @@ import unicodedata
 from pathlib import Path
 
 import ir_xmp as X
+from ir_files import patiently
 
 from . import core
 from . import library as LB
@@ -124,7 +125,7 @@ def _remember(path, get):
         st = os.stat(path)
         now, old = (st.st_size, st.st_mtime_ns), _SEEN.get(str(path))
         if old is None or old[0] != now:
-            old = _SEEN[str(path)] = (now, get(path))
+            old = _SEEN[str(path)] = (now, patiently(lambda: get(path)))
         return old[1]
     except OSError:
         return None

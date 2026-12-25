@@ -24,6 +24,7 @@ PROG = HERE.parent
 sys.path.insert(0, str(PROG))
 
 import numpy as np  # noqa: E402
+os.environ.setdefault("OPENCV_LOG_LEVEL", "SILENT")       # (some tests hand it damaged files on purpose)
 import cv2  # noqa: E402
 
 TMP = Path(tempfile.mkdtemp(prefix="unveil_tests_"))
@@ -46,6 +47,29 @@ def check(name):
 
 class _Skip(Exception):
     pass
+
+
+def _keys_reach_the_test():
+    """Shortcuts only work in the active window. A test's window stops being that when someone clicks
+    elsewhere while the tests run, so it is made active again (for Qt) before each key."""
+    try:
+        from PySide6 import QtTest, QtWidgets
+    except ImportError:
+        return
+    import warnings
+    click = QtTest.QTest.keyClick
+
+    def key_click(widget, *a, **k):
+        if isinstance(widget, QtWidgets.QWidget) and widget.window().isVisible() and \
+                QtWidgets.QApplication.activePopupWidget() is None and not widget.isActiveWindow():
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                QtWidgets.QApplication.setActiveWindow(widget.window())
+        return click(widget, *a, **k)
+    QtTest.QTest.keyClick = staticmethod(key_click)
+
+
+_keys_reach_the_test()
 
 
 def scene(w=1200, h=800, seed=0):
@@ -293,6 +317,18 @@ def _():
                 'xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"' + ext + '><dc:subject><rdf:Bag><rdf:li>Iceland'
                 '</rdf:li><rdf:li>Paris, France</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>')
     adobe.write_text(lightroom())
+    real, held = Path.read_text, [2]                       # another program holds it for a moment
+
+    def busy(p, *a, **k):
+        if p == adobe and held[0]:
+            held[0] -= 1
+            raise PermissionError(13, "in use", str(p))
+        return real(p, *a, **k)
+    Path.read_text = busy
+    try:
+        assert KW.outside(raw) == ["Iceland", "Paris, France"] and not held[0], "a file in use counted as one without keywords"
+    finally:
+        Path.read_text = real
     assert KW.of_photo([raw]) == ["Iceland", "Paris, France"] and KW.of_photo([jpg]) == []
     adobe.write_text(lightroom(' photoshop:SidecarForExtension="JPG"'))
     assert KW.of_photo([raw]) == [] and KW.of_photo([jpg]) == ["Iceland", "Paris, France"]
@@ -2596,6 +2632,9 @@ def _():
     class Main:
         settings_tab = None
 
+        def status_text(self):
+            return ""
+
         def app_settings(self):
             return core.load_settings()
     dv = DevelopTab(Main())
@@ -3441,6 +3480,9 @@ def _():
 
     class Main:
         settings_tab = None
+
+        def status_text(self):
+            return ""
 
         def app_settings(self):
             return core.load_settings()
@@ -4576,8 +4618,8 @@ def _():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     f = TMP / "swap_axes.tif"
     cv2.imwrite(str(f), scene(300, 200)[..., ::-1])
     dv = DV.DevelopTab(Main())
@@ -4752,8 +4794,8 @@ def _():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     dv = DV.DevelopTab(Main())
     try:
         dv.show()
@@ -4790,8 +4832,8 @@ def _():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     f, f2 = TMP / "toast.NEF", TMP / "toast2.NEF"
     for x in (f, f2):
         x.write_bytes(b"x" * 100)
@@ -5196,8 +5238,8 @@ def _():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     f, f2 = TMP / "gamut_new.NEF", TMP / "gamut_old.NEF"
     for x in (f, f2):
         x.write_bytes(b"x" * 100)
@@ -5319,8 +5361,8 @@ def _():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     clean, hot = _hot_scene()
     f, f2 = TMP / "hot.png", TMP / "plain.png"
     for x, im in ((f, hot), (f2, clean)):
@@ -5492,8 +5534,8 @@ def _():
     Qt = QtCore.Qt
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     f = TMP / "grade.png"
     cv2.imwrite(str(f), (_colour_scene() * 65535).astype(np.uint16)[..., ::-1])
     dv = DV.DevelopTab(Main())
@@ -5763,8 +5805,8 @@ def _():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     try:
         full, info = C.load_photo(f, headroom=C.RAW_HEADROOM, denoise=False, mono=True)
         assert info["mono"] and (full[..., 0] == full[..., 1]).all()
@@ -5878,8 +5920,8 @@ def _():
     Qt = QtCore.Qt
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     f = TMP / "fillme.png"
     a = _colour_scene()
     a[60:80, 100:120] = (0.9, 0.1, 0.9)
@@ -9233,8 +9275,8 @@ def _noise_develop():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     class Main(QtWidgets.QWidget):
-        def __getattr__(self, k):
-            raise AttributeError(k)
+        def status_text(self):
+            return ""
     f, g = TMP / "noise_dev.NEF", TMP / "noise_dev2.NEF"
     f.write_bytes(b"dev1" * 5000)
     g.write_bytes(b"dev2" * 5000)
