@@ -76,7 +76,8 @@ Lightcraft IR does these with AI models. To be decided separately: model size, l
 - [x] Object, subject, sky and background masks (Develop > Masks)
 - [ ] Masks from typed words, such as "fence" (needs another 349 MB model)
 - [x] Update those masks when an edit is copied to another photo
-- [ ] Model-based noise reduction (its default denoiser isn't AI, so it can be compared with Unveil's separately)
+- [x] Model-based noise reduction: NIND as an optional download, and High quality without AI, for RAW files in Develop (1.20.0)
+- [ ] AI noise reduction: use the graphics card when there is one, and offer it for JPEG and TIFF photos
 - [ ] AI defringe
 - [ ] Face detection and recognition, including the blemish finder
 - [ ] "Find Subject" in lens blur

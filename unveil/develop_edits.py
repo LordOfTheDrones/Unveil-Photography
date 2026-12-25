@@ -258,7 +258,7 @@ class EditsPart:
 
     def _raw_settings(self):
         return (self.rawwb_box.currentText(), self.engine_box.currentText(), self.hl_box.currentText(),
-                self._soft_gamut(), bool(self.params.get("mono_raw")))
+                *self._decoding())
 
     def _go_to(self, take, give):
         if not take or self.loading or self.src is None:
@@ -347,6 +347,7 @@ class EditsPart:
             out.append((f"Saving {Path(self._saving).name} (Develop tab)", True))
         if self._dust_stop is not None:
             out.append(("Making a dust map (Develop tab)", True))
+        out += self._noise_tasks()
         self.flush_settings()
         if self._remember_error:
             name, err = self._remember_error

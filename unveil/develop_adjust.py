@@ -299,8 +299,9 @@ class AdjustPart:
 
     def _detail_card(self):
         s = self._section("Detail", "adjust", open_=False,
-                          keys=("nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture",
+                          keys=("nr_method", "nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture",
                                 "dehaze", "defringe", "defringe_radius"))
+        self._noise_row(s)
         _tip(self._slider(s, "Noise: brightness", "nr_lum", 0, 100, "{:.0f}", 0.0),
              "Smooths grain in brightness, keeping edges. Judge it at 100% zoom.")
         _tip(self._slider(s, "Noise: colour", "nr_color", 0, 100, "{:.0f}", 0.0),

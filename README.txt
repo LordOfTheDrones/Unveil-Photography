@@ -32,6 +32,21 @@ New in 1.20
     computer: your photos aren't sent anywhere. Settings > AI models removes them again.
     Finished masks stay without them. Everything else works without the download.
   - They work on photos, not on videos.
+  Develop
+  - Noise reduction of RAW files has a choice (Adjust > Detail > RAW noise):
+    Standard, as before; High quality, which keeps more texture and takes a few seconds
+    longer; and AI (NIND), the cleanest at high ISO. Every photo has its own choice, and
+    photos edited before keep Standard, so they look the same.
+  - AI (NIND) is optional. Unveil asks before it downloads the model (55 MB, and once 17 MB for
+    ONNX Runtime, which runs it). It runs on this computer: no photo is sent anywhere.
+    Settings > AI models lists it, and removes it again.
+  - The AI takes about two minutes for a 24 megapixel photo on a 4-core processor. You see High
+    quality meanwhile and can go on editing. The result is kept, so opening, saving and
+    printing the photo later is quick. Another RAW white balance means it runs again.
+  - Develop selected and printing use the choice of each photo too. For many photos with
+    the AI, count on minutes for each one.
+  - It is for RAW files developed by Unveil, not by Darktable. JPEG and TIFF photos have
+    the noise sliders, as before.
 
 New in 1.19
   Library
@@ -503,7 +518,9 @@ copies to the Recycle Bin.
 
 Credits
   Face detection: YuNet, copyright (c) 2020 Shiqi Yu, MIT licence (see
-  Models/face_detection_yunet_LICENSE.txt). Maps: Natural Earth (public domain)
+  Models/face_detection_yunet_LICENSE.txt). AI noise reduction (a download, not in
+  this folder): NIND denoise by Benoit Brummer (UCLouvain), GPL-3.0, packaged by the
+  darktable project. Maps: Natural Earth (public domain)
   and, if turned on, (c) OpenStreetMap contributors (openstreetmap.org/copyright).
   Sky masks: YOLO26 by Ultralytics, AGPL-3.0 (Models/sky_yolo26s_LICENSE.txt). Subject
   masks: Silueta / U-2-Net. Object masks: Segment Anything 2.1 by Meta. Both Apache 2.0.

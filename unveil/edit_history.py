@@ -20,7 +20,8 @@ _GROUPS = {"wb": "White balance picked", "wb_axes": "", "mixer": "Channel mixer"
            "auto_levels": "Auto levels", "auto_color": "Neutral midtones", "auto_dust": "Sensor dust",
            "tone_curve": "Highlight curve", "hdr": "HDR", "lens_on": "Lens correction", "lens_name": "Lens correction",
            "lens_dist": "Lens correction", "lens_tca": "Lens correction", "lens_vig": "Lens correction",
-           "flat": "Flat field", "gamut": "Strong colours", "mono_raw": "Black and white from the sensor"}
+           "flat": "Flat field", "gamut": "Strong colours", "mono_raw": "Black and white from the sensor",
+           "nr_method": "RAW noise reduction"}
 _TOP = {"look": "Look", "raw_wb": "RAW white balance", "engine": "RAW engine", "highlights": "RAW highlights",
         "steps": "Photoshop action", "action_label": "Photoshop action", "trim": "Video start / end"}
 _NAMES = {"hdr_peak": "HDR brightest", "hdr_boost": "HDR highlight boost",

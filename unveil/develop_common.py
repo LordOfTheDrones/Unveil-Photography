@@ -25,7 +25,7 @@ LOOK_DETAIL = ("defringe", "defringe_radius", "nr_lum", "nr_color", "sharpen", "
                "tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail",
                "hdr", "hdr_peak", "hdr_boost")
 CAMERA = ("auto_dust", "lens_on", "lens_name", "lens_dist", "lens_tca", "lens_vig", "flat", "flat_strength",
-          "hot_size", "hot_bright", "hot_blue", "hot_green", "mono_raw", "gamut")
+          "hot_size", "hot_bright", "hot_blue", "hot_green", "mono_raw", "gamut", "nr_method")
 DETAIL = LOOK_DETAIL + CAMERA
 
 
@@ -66,7 +66,7 @@ UNDO_STEPS = 100
 REPEATS = {f"develop.{x}" for x in ("previous", "next", "split_left", "split_right", "undo", "redo", "original")} \
     | {"photo.zoom_in", "photo.zoom_out"}        # shortcuts that go on while the key is held down
 LOOK_THUMB = 260                                 # long side of the look thumbnails, pixels
-PREPARED = ("spots", "spots_ref", "angle", "crop", "persp_v", "persp_h") + CAMERA[:-2]   # settings _reprep applies
+PREPARED = ("spots", "spots_ref", "angle", "crop", "persp_v", "persp_h") + CAMERA[:-3]   # settings _reprep applies
 
 
 SKIN_BRUSH_SOFT = 0.5

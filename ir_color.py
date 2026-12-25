@@ -93,6 +93,7 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
     tone curve (info["headroom"]; build_steps brings the brightness back).
     denoise=False: RAW files without noise reduction (for stacking: averaging the
     frames does it better, and noise reduction first would blur what they add).
+    denoise="hq": with the slower "High quality" noise reduction instead.
     soft_gamut=True: colours too saturated for sRGB keep their gradients (RAW files).
     mono=True: RAW files as black and white straight from the photosites (info["mono"])."""
     path = Path(path)
@@ -122,7 +123,7 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
         if min(out.shape[:2]) > 4 * b:
             out = np.ascontiguousarray(out[b:-b, b:-b])
         if denoise:
-            out = H.denoise(out, 1.0, 1.0)
+            out = H.denoise_hq(out, 1.0, 1.0) if denoise == "hq" else H.denoise(out, 1.0, 1.0)
         info["kind"] = "raw"
         return out, info
     img = read_picture(path, cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH | cv2.IMREAD_ANYCOLOR)
@@ -800,6 +801,9 @@ def default_params():
         "hdr": False, "hdr_peak": 2.0, "hdr_boost": 50,
         # RAW files: black and white from the photosites, without guessing colours (ir_hotpixel_fix.mono_camera)
         "mono_raw": False,
+        # RAW files: noise reduction while they are developed: "standard" (as always), "hq" (High quality) or
+        # "nind" (the optional AI model, unveil/ai_noise.py)
+        "nr_method": "standard",
     }
 
 

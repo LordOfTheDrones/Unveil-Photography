@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
+from . import ai_noise as NR
 from . import core
 from . import darktable as DT
 from . import develop_store as DS
@@ -45,6 +46,7 @@ from .develop_layout import LayoutPart
 from .develop_lens import LensPart
 from .develop_look import LookPart
 from .develop_masks import MasksPart
+from .develop_noise import NoisePart
 from .develop_raw import RawPart
 from .develop_retouch import RetouchPart
 from .develop_smart import SmartPart
@@ -56,7 +58,7 @@ Qt = QtCore.Qt
 
 
 class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart, RetouchPart, CropPart,
-                 LensPart, MasksPart, SmartPart, HdrPart, QtWidgets.QWidget):
+                 LensPart, MasksPart, SmartPart, HdrPart, NoisePart, QtWidgets.QWidget):
     status = QtCore.Signal(str)
     notice = QtCore.Signal(str, str, float, bool)   # long work finished: title, text, seconds, warning
 
@@ -232,10 +234,11 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
 
     def _predict_decoding(self, path):
         rs = DS.get(path)
-        return self._predict_gamut(path), bool(((rs or {}).get("params") or {}).get("mono_raw"))
+        p = (rs or {}).get("params") or {}
+        return self._predict_gamut(path), bool(p.get("mono_raw")), NR.method_of(p)
 
     @staticmethod
-    def _pf_key(path, mp, raw_wb, hr, how=(False, False)):
+    def _pf_key(path, mp, raw_wb, hr, how=(False, False, "standard")):
         try:
             st = Path(path).stat()
             ms = Path(mp).stat().st_mtime if mp else 0
@@ -275,12 +278,11 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         except Exception as e:
             core.alog(f"Develop: no decoding ahead for {path}: {e}", "warning")
 
-    def _pf_run(self, job, path, mp, raw_wb, how=(False, False)):
+    def _pf_run(self, job, path, mp, raw_wb, how=(False, False, "standard")):
         while True:
             t0 = time.time()
             try:
-                job["result"] = C.load_photo(path, mp, raw_wb=raw_wb, headroom=C.RAW_HEADROOM,
-                                               soft_gamut=how[0], mono=how[1])
+                job["result"] = NR.load(path, mp, raw_wb, C.RAW_HEADROOM, *how, wait=False)
                 job["secs"] = time.time() - t0
                 core.alog(f"Develop: decoded {Path(path).name} ahead in {job['secs']:.1f}s")
             except Exception as e:
@@ -348,6 +350,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             self._toast_next = None
             self.toast.hide()
             self.flush_settings()                     # the photo being left keeps its edit
+            self._noise_stop()
             self._suspend_autosave = True
             restored = self._apply_saved(path)
             if fresh and not restored:                # e.g. back from GIMP: its look is already baked in
@@ -363,10 +366,10 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                 neutral = C.default_params()
                 self.params.update({k: neutral[k] for k in RETOUCH})
                 self.params["gamut"] = LB.gamut_for(tag)
-                self.params["mono_raw"] = False
+                self.params["mono_raw"], self.params["nr_method"] = False, "standard"
                 self.sync_controls()
         raw_wb = self._raw_wb_value()
-        soft, mono = self._decoding()
+        how = self._decoding()
         use_dt = self._engine() == "darktable" and H.is_raw(path)
         dt = self.darktable() if use_dt else None
         if use_dt and dt is None:
@@ -410,11 +413,10 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                         info.update(path=str(path), name=path.name, kind="raw", dt_ev=dt_ev, headroom=hr,
                                     raw_wb=raw_wb if raw_wb != "as-shot" else None)
                         return img, info
-                    if H.is_raw(path):
-                        ahead = self._take_prefetch(self._pf_key(path, mp, raw_wb, hr, (soft, mono)))
-                        if ahead is not None:
-                            return ahead
-                    return C.load_photo(path, mp, raw_wb=raw_wb, headroom=hr, soft_gamut=soft, mono=mono)
+                    got = self._take_prefetch(self._pf_key(path, mp, raw_wb, hr, how)) if H.is_raw(path) else None
+                    img, info = got or NR.load(path, mp, raw_wb, hr, *how, wait=False)
+                    info["nr_args"] = (str(path), mp, raw_wb, hr, *how[:2])       # for the AI noise reduction
+                    return img, info
 
                 try:
                     img, info = decode(mp)
@@ -422,7 +424,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                     img, info = decode(None)
                     info["map_problem"] = str(e)
                 core.alog(f"Develop: {path.name} decoded in {time.time() - t0:.1f}s")
-                info["mono_wanted"] = mono
+                info["mono_wanted"] = how[1]
                 meta = LN.meta_for(path)
                 try:
                     dust = DM.spots_for(img, path)
@@ -649,6 +651,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             self.dt_timer.start()                 # exposure moved while Darktable was rendering
         if self._decoded_otherwise():
             self._gamut_reload()                  # changed while the file was being decoded
+        else:
+            self._noise_follow()
         wanted, self._film_wanted = self._film_wanted, None
         if wanted is not None:
             QtCore.QTimer.singleShot(0, lambda: self.load(wanted[0], fresh=wanted[1]))
@@ -717,6 +721,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             return
         if self.is_video():
             self._save_video_dialog()
+            return
+        if not self._noise_settled("Save"):
             return
         fmt = self.fmt_box.currentText()
         ext = SAVE_FORMATS[fmt]
@@ -791,7 +797,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         if look.startswith("Original"):
             cur, base = C.merge_params(self.params), C.merge_params({})
             if self.action_steps or any(cur.get(k) != base.get(k) for k in cur
-                                       if k not in PER_PHOTO + ("gamut", "mono_raw")):
+                                       if k not in PER_PHOTO + ("gamut", "mono_raw", "nr_method")):
                 look = "edited"
         return "".join(ch if ch.isalnum() else "_" for ch in look.split(" (")[0]).strip("_")[:30] or "color"
 
@@ -1219,7 +1225,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                "prepared": "_prepared", "measured": "_measured", "hotspot": "_hotspot_done",
                "flat_done": "_flat_done", "dustmap": "_dustmap_done", "video_frame": "_show_video_frame",
                "video_saved": "_video_saved", "hdr_view": "_open_hdr_view",
-               "smart": "_smart_done"}
+               "smart": "_smart_done", "noise_progress": "_noise_progress",
+               "noise_done": "_noise_done"}
 
     def _on_message(self, kind, payload):
         if kind in self.ANSWERS:
@@ -1338,6 +1345,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
     def close(self):
         if self._dust_stop is not None:
             self._dust_stop.set()
+        self._noise_stop()
         self.flush_settings()
         self.closing = True
         if self.hdr_view is not None:
