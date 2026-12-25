@@ -68,6 +68,8 @@ Not part of the parity goal. Kept here so they aren't lost; no order or date.
 - [x] Print: photos per page, sizes, captions, sharpening for paper, paper profiles, or a PDF
 - [x] HDR display and export
 - [x] Red-eye correction, also for pupils that glow in infrared (S)
+- [ ] Python version check when Unveil starts: warn when Python 3.13 isn't installed, or Unveil isn't running on it. If it is installed, a screen offers two choices: restart in Python 3.13 for the AI features, or go on with the current Python with the AI features and their menu switched off. (Python 3.11 to 3.14 can also run the AI models today, so decide whether those get the warning.) (M)
+- [ ] Self-test in the background, or hidden, the first time Unveil has fully opened, instead of in a window of its own (M)
 
 ## Look at later: AI features
 
