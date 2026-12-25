@@ -78,6 +78,15 @@ Built in 1.21. Only Pythons the AI features can't run on get the warning; 3.11 t
 - [x] Self-test on your own photos: choose a folder with about 10 photos (RAW and JPEG pairs, one at high ISO, one with sky, portraits of two or more people), and it also runs what it can of the Windows checklist on copies of them: RAW noise reduction, masks, blemishes, People, copying edits, HDR export, renaming, albums, map places, printing to PDF, and finding Darktable and GIMP. The photos stay on the computer. How results look, paper, HDR screens, MIDI controllers and dragging with the mouse stay manual. (M)
 - [ ] Self-test, later: more of the Windows checklist on your own photos, such as skin protection, red eyes and the slideshow (M)
 
+## Later: a tidier program folder
+
+On a branch of its own, once the open pull requests are merged, because it moves files that they change.
+
+- [ ] Put the Python scripts (`ir_*.py`) in a sub-folder and rename `Install.bat` to `Install_Unveil.bat`, so that the folder shows mainly what the user needs (M)
+  - Shortcuts, `Start_Unveil.bat`, the GIMP plugin and `install.sh` must keep working, and so must saved settings and edits.
+  - Someone who unpacks an update over an old folder keeps the old scripts and the old `Install.bat`: those mustn't be used by mistake, and setup should offer to clear them away.
+  - The name `Install.bat` is also used in the program's own texts, the start-up check, the read-me files and the tests.
+
 ## Look at later: AI features
 
 Lightcraft IR does these with AI models. To be decided separately: model size, licences and speed.
