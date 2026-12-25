@@ -66,17 +66,21 @@ class Pack:
     credit: str = ""
     link: str = ""
     note: str = field(default="", compare=False)
+    runtime: bool = True                   # False: OpenCV runs it, so ONNX Runtime isn't needed
 
     def __post_init__(self):
         PACKS[self.name] = self
 
     def ready(self):
         """Whether this can be used now: every file is here, and so is what runs it."""
-        return all(have(f) for f in self.files) and runtime_ready()
+        return all(have(f) for f in self.files) and not self._needs_runtime()
+
+    def _needs_runtime(self):
+        return self.runtime and not runtime_ready()
 
     def missing_bytes(self):
         """What is still to be downloaded."""
-        return sum(f.size for f in self.files if not have(f)) + (0 if runtime_ready() else RUNTIME_BYTES)
+        return sum(f.size for f in self.files if not have(f)) + (RUNTIME_BYTES if self._needs_runtime() else 0)
 
     def download(self, progress=None, stop=None):
         """Fetch what is missing. progress(bytes done, bytes in all). Raises Stopped, or an
@@ -87,7 +91,7 @@ class Pack:
                 _fetch(f, (lambda n, d=done: progress(d + n, total)) if progress else None, stop)
                 done += f.size
                 _write_note(self)
-            if not runtime_ready():
+            if self._needs_runtime():
                 _check_stop(stop)
                 _install_runtime(stop)
             if progress:
@@ -170,7 +174,7 @@ def _fetch(f, progress, stop):
 def _write_note(pack):
     (folder() / f"{pack.name}-licence.txt").write_text(
         "\n".join(x for x in (f"{pack.label} (downloaded by {core.APP_NAME})", pack.credit, f"Licence: {pack.licence}",
-                              pack.link, pack.note, "", RUNTIME_NOTE) if x is not None) + "\n", encoding="utf-8")
+                              pack.link, pack.note, RUNTIME_NOTE if pack.runtime else "") if x) + "\n", encoding="utf-8")
 
 
 # ---------------------------------------------------------------- running them
@@ -239,25 +243,31 @@ def _find(name):
     raise KeyError(name)
 
 
+def checked(name):
+    """The path of a model file, once its checksum was found right."""
+    f = _find(name)
+    if not have(f):
+        raise RuntimeError(f"{name} hasn't been downloaded")
+    if _sha256(path_of(f)) != f.sha256:
+        if f.url:
+            path_of(f).unlink(missing_ok=True)             # so that it can be downloaded again
+        raise RuntimeError(f"{name} is damaged. Download it again.")
+    return path_of(f)
+
+
 def session(name):
     """(session, lock) of a model file. Loading is slow the first time; the last few stay in memory."""
     with _lock:
         hit = _loaded.pop(name, None)
         if hit is None:
-            f = _find(name)
-            if not have(f):
-                raise RuntimeError(f"{name} hasn't been downloaded")
-            if _sha256(path_of(f)) != f.sha256:
-                if f.url:
-                    path_of(f).unlink(missing_ok=True)     # so that it can be downloaded again
-                raise RuntimeError(f"{name} is damaged. Download it again.")
+            path = checked(name)
             ort = _runtime()
             o = ort.SessionOptions()
             o.log_severity_level = 3
             o.intra_op_num_threads = max(1, (os.cpu_count() or 2) - 1)     # one left for the window
             while len(_loaded) >= MAX_LOADED:
                 _loaded.popitem(last=False)
-            hit = (ort.InferenceSession(str(path_of(f)), o, providers=["CPUExecutionProvider"]), threading.Lock())
+            hit = (ort.InferenceSession(str(path), o, providers=["CPUExecutionProvider"]), threading.Lock())
         _loaded[name] = hit
         return hit
 
