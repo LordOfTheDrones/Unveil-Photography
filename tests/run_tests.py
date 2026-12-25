@@ -1122,7 +1122,8 @@ def _():
         user = put("local", "Programs", "darktable", "bin", "darktable-cli.exe")
         assert DT.find_cli() == user
         (d / "local" / "Programs" / "darktable" / "share" / "lensfun").mkdir(parents=True)
-        assert LZ.darktable_share() == d / "local" / "Programs" / "darktable" / "share", "its lens profiles"
+        share = LZ.darktable_share()                       # (Windows may spell the same folder in two ways: LONGNA~1)
+        assert share and share.samefile(d / "local" / "Programs" / "darktable" / "share"), f"its lens profiles: {share}"
         assert DT.find_cli() == user and DT.find_cli(own) == own, "the one set in Settings counts first"
         put("local", "Programs", "GIMP 3", "bin", "gimp-console-3.10.exe")
         put("local", "Programs", "GIMP 3", "bin", "gimp-3.2.exe")
