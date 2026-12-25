@@ -8815,6 +8815,25 @@ def _models_download():
         assert not pack.ready() and pack.missing_bytes() == MD.RUNTIME_BYTES
         cv.remove()
         MD.runtime_ready = lambda: True
+        import zipfile
+        with zipfile.ZipFile(d / "a.zip", "w", zipfile.ZIP_DEFLATED) as z:      # a model inside a zip
+            z.writestr("m/a.onnx", data)
+            z.writestr("../evil.txt", "x")
+        zb = (d / "a.zip").read_bytes()
+        zf = dict(url=(d / "a.zip").as_uri(), size=len(data), download_size=len(zb),
+                  download_sha256=hashlib.sha256(zb).hexdigest())
+        zp = MD.Pack("test", "Test", (MD.File("z.onnx", sha256=good, inside="m/a.onnx", **zf),))
+        assert zp.missing_bytes() == len(zb)
+        zp.download(lambda n, total: seen.append((n, total)))
+        assert zp.ready() and seen[-1] == (len(zb), len(zb)) and (MD.folder() / "z.onnx").read_bytes() == data
+        zp.remove()
+        for inside, sha in (("m/none.onnx", good), ("m/a.onnx", "0" * 64)):
+            try:
+                MD.Pack("test", "Test", (MD.File("z.onnx", sha256=sha, inside=inside, **zf),)).download()
+                raise AssertionError("a wrong file was taken out of the zip")
+            except RuntimeError:
+                pass
+        assert not list(MD.folder().glob("z.onnx*")) and not list(TMP.rglob("evil.txt"))
         bad = MD.Pack("test", "Test", (MD.File("b.onnx", url, "0" * 64, len(data)),))
         try:
             bad.download()
