@@ -11,7 +11,7 @@ from . import albums as AL
 from . import core
 from . import models as MD
 from . import people as PP
-from .widgets import Bridge, COLORS, GridDelegate, accent, button, even, flat, guard_all, hbox, hint, np_to_qimage, splitter
+from .widgets import Bridge, GridDelegate, accent, button, even, flat, guard_all, hbox, hint, np_to_qimage, splitter
 from ir_files import plain_reason
 
 Qt = QtCore.Qt
@@ -148,7 +148,7 @@ class PeopleDialog(QtWidgets.QDialog):
         n = PP.PACK.missing_bytes()
         self.on_btn.setText(f"Download {n / 1e6:.0f} MB and turn on" if n else "Turn on")
         self.size_lbl.setText((f"This needs one download of {n / 1e6:.0f} MB: " if n else "The model is already downloaded: ") +
-                              f"SFace, {PP.PACK.licence} licence, from <a href='{PP.PACK.link}' style='color: {COLORS['accent']}'>"
+                              f"SFace, {PP.PACK.licence} licence, from <a href='{PP.PACK.link}'>"
                               "OpenCV Zoo</a>.")
 
     def _turn_on(self):

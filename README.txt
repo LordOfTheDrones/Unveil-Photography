@@ -19,6 +19,19 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.22
+  Skins
+  - "Skin" at the top right of the window changes the colours of Unveil: Unveil (as before),
+    Black, Charcoal, Grey, Middle grey, Light grey and White. It changes at once, and is
+    remembered.
+  - All but the first are neutral greys, so the window doesn't change how a photo's colours look.
+    Middle grey is the best for judging brightness: on a dark window a photo looks brighter than
+    it is, and prints come out too dark.
+  - "Behind the photo" in the same list changes only what is around the photo, from black to
+    white, whatever the skin.
+  - Curves and the histogram stay on dark in every skin, and so do full screen and the slideshow.
+    Your photos, edits and exports don't change.
+
 New in 1.20
   Smart masks (Develop > Masks)
   - Sky, Subject, Background: one click makes an adjustment on that part of the photo. The mask

@@ -42,7 +42,8 @@ from .map_view import MapPage
 from .people_window import PeopleDialog, PeopleWork
 from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, bind_key,
                       button, even, flat, hbox, hint, np_to_qimage, photo_grid, photo_hub, scroll_panel,
-                      set_tip, splitter)
+                      set_style, set_tip, splitter)
+from .skins import readable
 
 Qt = QtCore.Qt
 TW, TH = RU.TW, RU.TH
@@ -97,6 +98,8 @@ class LibraryTab(QtWidgets.QWidget):
         self.loader.ready.connect(self._thumb_ready)
         self.loader.again.connect(self._thumbs_again)
         photo_hub().looksChanged.connect(self._mark_edited)
+        photo_hub().skinChanged.connect(self._skin_changed)
+        self._skin_changed()
         QtCore.QTimer.singleShot(0, self._restore)
 
     # ================================================================ layout
@@ -208,7 +211,7 @@ class LibraryTab(QtWidgets.QWidget):
         # (its usual policy counts as no height at all, and the buttons below got squeezed)
         self.big.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
         self.big.sizeHint = lambda: QtCore.QSize(80, 200)
-        self.big.setStyleSheet(f"background: {COLORS['bg']}; border-radius: 6px;")
+        set_style(self.big, "background: {photo}; border-radius: 6px;")
         rl.addSpacing(8)
         rl.addWidget(self.big)
         self.info = QtWidgets.QLabel()
@@ -301,7 +304,6 @@ class LibraryTab(QtWidgets.QWidget):
             b.setAccessibleName(f"{lab.title()} label")
             b.setFixedSize(36, 32)
             set_tip(b, f"{lab.title()} label ({{library.{lab}}})")
-            b.setStyleSheet(f"QPushButton {{ color: {LB.LABEL_COLORS[lab]}; font-size: 16px; padding: 0; }}")
             b.clicked.connect(lambda on, lab=lab: self.set_label(lab, on))
             labs.addWidget(b)
             self.label_btns[lab] = b
@@ -677,6 +679,28 @@ class LibraryTab(QtWidgets.QWidget):
         self._show_selected()
         self._refresh_map()
 
+    def _skin_changed(self):
+        """The colours that depend on what is under them."""
+        for lab, b in self.label_btns.items():
+            set_style(b, f"QPushButton {{ color: {readable(LB.LABEL_COLORS[lab], COLORS['field'])}; "
+                         "font-size: 16px; padding: 0; }")
+        for e in self.view:
+            it = self.items.get(str(e["path"]))
+            if it is not None:
+                it.setForeground(QtGui.QColor(self._colour(e)))
+
+    @staticmethod
+    def _colour(e):
+        """The colour of a photo's name in the grid."""
+        color = COLORS["fg"]
+        if e["rating"] < 0:
+            color = COLORS["muted"]
+        elif e["status"] in F.FLAGGED:
+            color = RU.STATUS_COLOR.get(e["status"], color)
+        elif e["labels"]:
+            color = LB.LABEL_COLORS[e["labels"][0]]
+        return readable(color, COLORS["bg"])
+
     def _look(self, it, e):
         name = e["path"].name + (" +JPG" if e["twin"] else "")
         # (a long name on two lines would push the rating and filter out of sight)
@@ -703,14 +727,7 @@ class LibraryTab(QtWidgets.QWidget):
             gi, best = self.sim[str(e["path"])]
             st.insert(0, f"set {gi + 1}" + (" sharpest" if best else ""))
         it.setText(f"{name}\n{'  '.join(bits) or ' '}  {', '.join(st)}")
-        color = COLORS["fg"]
-        if e["rating"] < 0:
-            color = COLORS["muted"]
-        elif e["status"] in F.FLAGGED:
-            color = RU.STATUS_COLOR.get(e["status"], color)
-        elif e["labels"]:
-            color = LB.LABEL_COLORS[e["labels"][0]]
-        it.setForeground(QtGui.QColor(color))
+        it.setForeground(QtGui.QColor(self._colour(e)))
         tip = [str(e["path"])]
         if e["twin"]:
             tip.append(f"with {e['twin'].name}")

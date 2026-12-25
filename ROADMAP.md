@@ -69,6 +69,12 @@ Not part of the parity goal. Kept here so they aren't lost; no order or date.
 - [x] HDR display and export
 - [x] Red-eye correction, also for pupils that glow in infrared (S)
 
+## Skins
+
+- [x] Skins: neutral greys from black to white besides Unveil's own colours, and what is behind the photo, in a list at the top right of the window (1.22)
+- [ ] Your own skin: choose the greys and the highlight colour yourself (S)
+- [ ] A key that goes through the colours behind the photo (S)
+
 ## Next: start-up check and self-test
 
 One pull request for all three, after 1.20.0 has been tested and merged.

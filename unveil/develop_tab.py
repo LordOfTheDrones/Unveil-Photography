@@ -35,7 +35,7 @@ from . import dustmap as DM
 from . import lenses as LN
 from . import batch as BT
 from .core import C, F, H, R
-from .widgets import Bridge, choose_wb, key_text, np_to_qimage
+from .widgets import Bridge, choose_wb, key_text, np_to_qimage, photo_hub
 from .develop_adjust import AdjustPart
 from .develop_common import (SAVE_FORMATS, RETOUCH, PER_PHOTO, PREPARED, lens_key, REPEATS, FillBrush, SkinBrush, analysis_of,
                              RAW_ENGINES, DT_BASE_EV, _tiff_orientation, spots_in_result)
@@ -134,6 +134,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         self._before_cache = (None, None)
         self.bridge = Bridge()
         self.bridge.message.connect(self._on_message)
+        photo_hub().skinChanged.connect(self._fill_history)
         self.req = None
         self.req_lock = threading.Lock()
         self.req_event = threading.Event()

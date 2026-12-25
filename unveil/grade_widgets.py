@@ -11,7 +11,7 @@ import ir_grade as G
 from .widgets import COLORS
 
 Qt = QtCore.Qt
-CHANNEL_COLORS = {"rgb": COLORS["fg"], "r": "#ef6a63", "g": "#62c46a", "b": "#6d9cf2"}
+CHANNEL_COLORS = {"rgb": COLORS["dark_fg"], "r": "#ef6a63", "g": "#62c46a", "b": "#6d9cf2"}
 
 
 class CurveEditor(QtWidgets.QWidget):
@@ -158,14 +158,14 @@ class CurveEditor(QtWidgets.QWidget):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
         b = self._box()
-        p.setPen(QtGui.QPen(QtGui.QColor(COLORS["gold" if self.hasFocus() else "border"]), 1))
-        p.setBrush(QtGui.QColor(COLORS["bg"]))
+        p.setPen(QtGui.QPen(QtGui.QColor(COLORS["mark" if self.hasFocus() else "dark_border"]), 1))
+        p.setBrush(QtGui.QColor(COLORS["dark"]))
         p.drawRoundedRect(b, 3, 3)
-        p.setPen(QtGui.QPen(QtGui.QColor(COLORS["border"]), 1))
+        p.setPen(QtGui.QPen(QtGui.QColor(COLORS["dark_border"]), 1))
         for f in (64, 128, 192):
             p.drawLine(self._at(f, 0), self._at(f, 255))
             p.drawLine(self._at(0, f), self._at(255, f))
-        p.setPen(QtGui.QPen(QtGui.QColor(COLORS["line"]), 1, Qt.DashLine))
+        p.setPen(QtGui.QPen(QtGui.QColor(COLORS["dark_line"]), 1, Qt.DashLine))
         p.drawLine(self._at(0, 0), self._at(255, 255))
         order = [c for c in G.CURVES if c != self.channel and not G.is_straight(self.curves.get(c))] + [self.channel]
         for c in order:
@@ -181,8 +181,8 @@ class CurveEditor(QtWidgets.QWidget):
             p.drawPath(path)
         for i, (x, y) in enumerate(self.points()):
             on = i == self.sel
-            p.setPen(QtGui.QPen(QtGui.QColor(COLORS["bg"]), 1.5))
-            p.setBrush(QtGui.QColor(COLORS["gold"] if on else CHANNEL_COLORS[self.channel]))
+            p.setPen(QtGui.QPen(QtGui.QColor(COLORS["dark"]), 1.5))
+            p.setBrush(QtGui.QColor(COLORS["mark"] if on else CHANNEL_COLORS[self.channel]))
             p.drawEllipse(self._at(x, y), 5.5 if on else 4.5, 5.5 if on else 4.5)
         p.end()
 

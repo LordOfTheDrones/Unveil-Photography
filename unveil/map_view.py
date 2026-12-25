@@ -14,11 +14,10 @@ from PySide6 import QtCore, QtGui, QtNetwork, QtWidgets
 
 from . import core
 from . import places as PL
-from .widgets import COLORS, ElideLabel, bar, button, flat
+from .widgets import COLORS, ElideLabel, bar, button, flat, set_style
 
 Qt = QtCore.Qt
 PIN = 54                          # side of a photo on the map
-SEA, LAND, BORDER = "#1c2126", "#33363b", "#565a62"
 CREDIT = {True: ("\u00a9 OpenStreetMap contributors", "https://www.openstreetmap.org/copyright"),
           False: ("Made with Natural Earth", "https://www.naturalearthdata.com")}
 AGENT = f"{core.APP_NAME}/{core.VERSION} (+https://github.com/LordOfTheDrones/Unveil-Photography)"
@@ -148,8 +147,8 @@ class MapView(QtWidgets.QWidget):
             b.setToolTip(tip)
             b.setAccessibleName(tip)
             b.setFixedSize(32, 32)
-            b.setStyleSheet(f"QToolButton {{ background: {COLORS['panel']}; border: 1px solid {COLORS['border']}; "
-                            f"border-radius: 6px; font-size: 18px; }} QToolButton:hover {{ background: {COLORS['hover']}; }}")
+            set_style(b, "QToolButton { background: {panel}; border: 1px solid {border}; border-radius: 6px; "
+                         "font-size: 18px; } QToolButton:hover { background: {hover}; }")
             b.clicked.connect(fn)
             self.buttons.append(b)
 
@@ -274,7 +273,7 @@ class MapView(QtWidgets.QWidget):
         return self._paths
 
     def _draw_simple(self, p):
-        p.fillRect(self.rect(), QtGui.QColor(SEA))
+        p.fillRect(self.rect(), QtGui.QColor(COLORS["sea"]))
         s, (ox, oy) = self.size_now(), self.corner()
         paths = self._simple_paths()
         for turn in (-1, 0, 1):
@@ -285,7 +284,7 @@ class MapView(QtWidgets.QWidget):
             p.save()
             p.translate(left, oy)
             p.scale(s, s)
-            for kind, colour in (("land", LAND), ("lakes", SEA), ("borders", BORDER)):
+            for kind, colour in (("land", "land"), ("lakes", "sea"), ("borders", "frontier")):
                 rough, fine = paths[kind]
                 if self.zoom <= 3:
                     path = rough
@@ -298,11 +297,11 @@ class MapView(QtWidgets.QWidget):
                                 and box.top() <= view.bottom():
                             path.addPath(one)
                 if kind == "borders":
-                    pen = QtGui.QPen(QtGui.QColor(colour), 1)
+                    pen = QtGui.QPen(QtGui.QColor(COLORS[colour]), 1)
                     pen.setCosmetic(True)
                     p.strokePath(path, pen)
                 else:
-                    p.fillPath(path, QtGui.QColor(colour))
+                    p.fillPath(path, QtGui.QColor(COLORS[colour]))
             p.restore()
         self._draw_towns(p, s, ox, oy)
 

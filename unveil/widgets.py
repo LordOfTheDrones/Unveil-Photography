@@ -15,16 +15,11 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
 from . import shortcuts as SC
+from . import skins as SK
 
 Qt = QtCore.Qt
 
-COLORS = {
-    "bg": "#17181a", "panel": "#25262a", "strip": "#1e1f22", "field": "#323339", "border": "#383a40",
-    "fg": "#e8e8ea", "soft": "#c3c5ca", "muted": "#b4b6bc", "faint": "#85878e", "line": "#6d6f77",
-    "accent": "#d4ac35", "accent_hover": "#e0bb45", "gold": "#e0bb45", "on_accent": "#17181a",
-    "hover": "#3f4148", "pressed": "#4a4c52", "track": "#4a4c52",
-    "ok": "#57ab5a", "warn": "#e0923a", "bad": "#e5534b",
-}
+COLORS = SK.colours(SK.DEFAULT)              # the skin in use: changed in place by apply_theme
 ICON_DIR = Path(__file__).resolve().parent / "icons"
 
 # line icons in a 24 x 24 box, drawn for Unveil
@@ -44,10 +39,14 @@ ICONS = {
 }
 
 
+def icon(name, size=20, width=1.8, on="soft"):
+    """One of ICONS as a QIcon, sharp on high-resolution screens. on: the name of the colour
+    while the button is checked. Use set_icon for a button, so that it follows the skin."""
+    return _icon(name, size, width, COLORS["soft"], COLORS[on], COLORS["off"])
+
+
 @functools.lru_cache(maxsize=None)
-def icon(name, color=None, size=20, width=1.8, on=None):
-    """One of ICONS as a QIcon, sharp on high-resolution screens. on: colour while the
-    button is checked."""
+def _icon(name, size, width, usual, checked, disabled):
     from PySide6 import QtSvg
 
     def pix(col, scale):
@@ -62,15 +61,58 @@ def icon(name, color=None, size=20, width=1.8, on=None):
         return pm
     ic = QtGui.QIcon()
     for scale in (1, 2, 3):
-        ic.addPixmap(pix(color or COLORS["soft"], scale), QtGui.QIcon.Normal, QtGui.QIcon.Off)
-        ic.addPixmap(pix(on or color or COLORS["soft"], scale), QtGui.QIcon.Normal, QtGui.QIcon.On)
-        ic.addPixmap(pix("#5c5e65", scale), QtGui.QIcon.Disabled, QtGui.QIcon.Off)
+        ic.addPixmap(pix(usual, scale), QtGui.QIcon.Normal, QtGui.QIcon.Off)
+        ic.addPixmap(pix(checked, scale), QtGui.QIcon.Normal, QtGui.QIcon.On)
+        ic.addPixmap(pix(disabled, scale), QtGui.QIcon.Disabled, QtGui.QIcon.Off)
     return ic
 
 
-def apply_dark_theme(app):
-    app.setStyle("Fusion")
+def set_icon(b, name, **how):
+    """icon() on a button, in the colours of the skin, also after another one is chosen."""
+    b.setProperty("skinIcon", [name, how])
+    b.setIcon(icon(name, **how))
+
+
+def set_style(w, style):
+    """A style sheet for one widget in which {gold} stands for that colour of the skin."""
+    w.setProperty("skinStyle", style)
+    w.setStyleSheet(SK.fill(style, COLORS))
+
+
+def change_skin(skin=None, behind=None):
+    """Choose another skin, another colour behind the photo, or both, for the whole program."""
+    was = dict(COLORS)
+    SK.choose(skin, behind)
+    if SK.colours(*SK.chosen()) == was:
+        return
+    app = QtWidgets.QApplication.instance()
+    QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
+    try:
+        around = {"photo", "photo_text"}
+        if {k for k, v in SK.colours(*SK.chosen()).items() if v != was[k]} <= around:
+            COLORS.update(SK.colours(*SK.chosen()))          # nothing else changes: at once
+        else:
+            apply_theme(app)
+        for w in app.allWidgets():
+            if w.property("skinStyle"):
+                w.setStyleSheet(SK.fill(w.property("skinStyle"), COLORS))
+            if w.property("skinIcon"):
+                name, how = w.property("skinIcon")
+                w.setIcon(icon(name, **how))
+            w.update()
+        photo_hub().skinChanged.emit()
+    finally:
+        QtWidgets.QApplication.restoreOverrideCursor()
+
+
+def apply_theme(app):
+    """The chosen skin for everything that doesn't have a style of its own."""
+    if not app.property("unveilStyle"):
+        app.setProperty("unveilStyle", True)
+        app.setStyle("Fusion")
+    COLORS.update(SK.colours(*SK.chosen()))
     c = COLORS
+    app.setStyleSheet("")                     # (replacing one sheet by another takes Qt six times as long)
     pal = QtGui.QPalette()
     for role, col in ((QtGui.QPalette.Window, c["bg"]), (QtGui.QPalette.WindowText, c["fg"]),
                       (QtGui.QPalette.Base, c["bg"]), (QtGui.QPalette.AlternateBase, c["strip"]),
@@ -83,7 +125,10 @@ def apply_dark_theme(app):
     for role in (QtGui.QPalette.ButtonText, QtGui.QPalette.Text, QtGui.QPalette.WindowText):
         pal.setColor(QtGui.QPalette.Disabled, role, QtGui.QColor(c["faint"]))
     app.setPalette(pal)
-    ic = {n: (ICON_DIR / f"{n}.svg").as_posix() for n in ("down", "up", "check", "dot")}
+    # (style sheets take pictures from files only: one for light and one for dark surfaces)
+    drawn = {n: "_dark" if SK.light_of(c["fg"]) < 0.18 else "" for n in ("down", "up")}
+    drawn |= {n: "_light" if SK.light_of(c["on_accent"]) > 0.5 else "" for n in ("check", "dot")}
+    ic = {n: (ICON_DIR / f"{n}{which}.svg").as_posix() for n, which in drawn.items()}
     app.setStyleSheet(f"""
         QWidget {{ font-size: 10pt; }}
         QToolTip {{ background: {c['field']}; color: {c['fg']}; border: 1px solid {c['pressed']}; padding: 5px; }}
@@ -95,6 +140,9 @@ def apply_dark_theme(app):
         QPushButton:checked {{ background: {c['pressed']}; border-color: {c['pressed']}; color: {c['gold']}; }}
         QPushButton:focus {{ border-color: {c['gold']}; }}
         QPushButton:disabled {{ color: {c['faint']}; background: {c['strip']}; border-color: {c['strip']}; }}
+        QPushButton::menu-indicator {{ image: url("{ic['down']}"); width: 12px; height: 12px;
+            subcontrol-origin: padding; subcontrol-position: center right; right: 8px; }}
+        QPushButton#skin {{ padding-right: 26px; }}
         QPushButton[accent="true"] {{ background: {c['accent']}; color: {c['on_accent']};
                                       border-color: {c['accent']}; font-weight: 600; }}
         QPushButton[accent="true"]:hover {{ background: {c['accent_hover']}; border-color: {c['accent_hover']}; }}
@@ -174,7 +222,7 @@ def apply_dark_theme(app):
                         border-bottom: 2px solid transparent; }}
         QTabWidget#main > QTabBar::tab {{ padding: 13px 16px 11px 16px; }}
         QTabBar::tab:hover {{ color: {c['fg']}; }}
-        QTabBar::tab:selected {{ color: #ffffff; font-weight: 600; border-bottom: 2px solid {c['accent']}; }}
+        QTabBar::tab:selected {{ color: {c['tab']}; font-weight: 600; border-bottom: 2px solid {c['accent']}; }}
         QTabBar::tab:focus {{ color: {c['gold']}; }}
 
         QWidget#panel, QScrollArea#panel {{ background: {c['panel']}; }}
@@ -221,6 +269,9 @@ def apply_dark_theme(app):
         QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{
             background: transparent; border: none; width: 0; height: 0; }}
     """)
+
+
+apply_dark_theme = apply_theme                 # its name before there were skins
 
 
 class _WheelGuard(QtCore.QObject):
@@ -355,7 +406,7 @@ def tool_button(name, tip, slot=None, size=20):
     """A small icon-only button."""
     b = QtWidgets.QToolButton()
     b.setObjectName("plain")
-    b.setIcon(icon(name, size=size))
+    set_icon(b, name, size=size)
     b.setIconSize(QtCore.QSize(size, size))
     set_tip(b, tip)
     b.setAccessibleName(tip.split(" (")[0])
@@ -600,7 +651,7 @@ class Section(QtWidgets.QWidget):
         self._apply()
 
     def _apply(self):
-        self.head.setIcon(icon("chev_down" if self._open else "chev_right", size=14, width=2.4))
+        set_icon(self.head, "chev_down" if self._open else "chev_right", size=14, width=2.4)
         self.head.setText(self.title)
         self.head.setAccessibleName(f"{self.title}, {'open' if self._open else 'closed'}")
         self.head.setToolTip("Hide these controls (what they do stays)" if self._open else "Show these controls")
@@ -1031,7 +1082,7 @@ class PhotoCanvas(QtWidgets.QWidget):
 
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
-        p.fillRect(self.rect(), QtGui.QColor(COLORS["bg"]))
+        p.fillRect(self.rect(), QtGui.QColor(COLORS["photo"]))
         if self.img is not None:
             p.drawImage(self.img_pos, self.img)
             if self.before is not None:
@@ -1042,7 +1093,7 @@ class PhotoCanvas(QtWidgets.QWidget):
                 dy = max(0.0, (self.height() - h * self.zoom) / 2)
                 boxes = self.overlay
                 if len(boxes) == 4 and all(isinstance(v, (int, float)) for v in boxes):
-                    boxes = [(tuple(boxes), "sharpest area", COLORS["accent"])]
+                    boxes = [(tuple(boxes), "sharpest area", COLORS["mark"])]
                 for box, label, color in boxes:
                     x0, y0, x1, y1 = box
                     r = QtCore.QRectF(dx + (x0 * w - self.ox) * self.zoom, dy + (y0 * h - self.oy) * self.zoom,
@@ -1061,7 +1112,7 @@ class PhotoCanvas(QtWidgets.QWidget):
             if self.badge:
                 self._label(p, self.badge, QtCore.QPointF(self.width() / 2, 18), 0.5)
         if self.message:
-            p.setPen(QtGui.QColor(COLORS["muted"]))
+            p.setPen(QtGui.QColor(COLORS["photo_text"]))
             p.drawText(self.rect(), Qt.AlignCenter | Qt.TextWordWrap, self.message)
         p.end()
 
@@ -1095,9 +1146,9 @@ class PhotoCanvas(QtWidgets.QWidget):
         w, h = fm.horizontalAdvance(text) + 20, fm.height() + 8
         r = QtCore.QRectF(at.x() - w * align, at.y(), w, h)
         p.setPen(Qt.NoPen)
-        p.setBrush(QtGui.QColor(COLORS["bg"]))
+        p.setBrush(QtGui.QColor(COLORS["dark"]))
         p.drawRoundedRect(r, 4, 4)
-        p.setPen(QtGui.QColor(COLORS["fg"]))
+        p.setPen(QtGui.QColor(COLORS["dark_fg"]))
         p.drawText(r, Qt.AlignCenter, text)
 
     def _paint_before(self, p):
@@ -1116,8 +1167,8 @@ class PhotoCanvas(QtWidgets.QWidget):
             self._label(p, "After", QtCore.QPointF(r.right() - 12, r.top() + 12), 1)
         p.fillRect(QtCore.QRectF(x - 1, r.top(), 2, r.height()), QtGui.QColor("#ffffff"))
         c, k = QtCore.QPointF(x, r.center().y()), self.HANDLE
-        p.setBrush(QtGui.QColor(COLORS["bg"]))
-        p.setPen(QtGui.QPen(QtGui.QColor(COLORS["gold"] if self._divider_grab is not None else "#ffffff"), 2))
+        p.setBrush(QtGui.QColor(COLORS["dark"]))
+        p.setPen(QtGui.QPen(QtGui.QColor(COLORS["mark"] if self._divider_grab is not None else "#ffffff"), 2))
         p.drawEllipse(c, k, k)
         p.setPen(QtGui.QPen(QtGui.QColor("#ffffff"), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         for d in (-1, 1):
@@ -1289,11 +1340,11 @@ class Toast(QtWidgets.QFrame):
         lay.setContentsMargins(16, 10, 16, 12)
         lay.setSpacing(2)
         self.title, self.text = QtWidgets.QLabel(), QtWidgets.QLabel()
-        for lab, look in ((self.title, f"color: {COLORS['fg']}; font-weight: 600; border: none;"),
-                          (self.text, f"color: {COLORS['soft']}; border: none;")):
+        for lab, look in ((self.title, "color: {fg}; font-weight: 600; border: none;"),
+                          (self.text, "color: {soft}; border: none;")):
             lab.setWordWrap(True)
             lab.setTextFormat(Qt.PlainText)
-            lab.setStyleSheet(look + " background: transparent;")
+            set_style(lab, look + " background: transparent;")
             lab.setAttribute(Qt.WA_TransparentForMouseEvents, True)
             lay.addWidget(lab)
         self.timer = QtCore.QTimer(self)
@@ -1306,9 +1357,9 @@ class Toast(QtWidgets.QFrame):
         self.title.setText(title)
         self.text.setText(text)
         self.text.setVisible(bool(text))
-        edge = COLORS["warn"] if kind == "warn" else COLORS["gold"]
-        self.setStyleSheet(f"Toast {{ background: {COLORS['panel']}; border: 1px solid {COLORS['line']}; "
-                           f"border-left: 4px solid {edge}; border-radius: 6px; }}")
+        edge = "{warn}" if kind == "warn" else "{gold}"
+        set_style(self, "Toast { background: {panel}; border: 1px solid {line}; "
+                        "border-left: 4px solid " + edge + "; border-radius: 6px; }")
         self.timer.stop()
         if kind != "busy":
             self.timer.start(int(secs * 1000))
@@ -1350,7 +1401,8 @@ class ThumbCache:
         self._ph = None
 
     def placeholder(self):
-        if self._ph is None:
+        if self._ph is None or self._ph_colour != COLORS["panel"]:
+            self._ph_colour = COLORS["panel"]
             from .review_util import TW, TH
             pm = QtGui.QPixmap(TW, TH)
             pm.fill(QtGui.QColor(COLORS["panel"]))
@@ -1393,8 +1445,10 @@ class ThumbCache:
 
 class PhotoHub(QtCore.QObject):
     """Tells every tab that photos look different now: an edit was saved, or a filter tag or
-    saved white balance changed. looksChanged carries the photos' paths, or None for all."""
+    saved white balance changed. looksChanged carries the photos' paths, or None for all.
+    Also that the program's own colours changed: skinChanged."""
     looksChanged = QtCore.Signal(object)
+    skinChanged = QtCore.Signal()                # after another skin was chosen (skins.py)
 
 
 _HUB = None

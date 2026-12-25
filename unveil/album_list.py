@@ -7,7 +7,7 @@ import json
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import albums as AL
-from .widgets import COLORS, button, flat, hbox, hint
+from .widgets import COLORS, button, flat, hbox, hint, set_style
 
 Qt = QtCore.Qt
 ID = Qt.UserRole + 1
@@ -109,7 +109,7 @@ class AlbumList(QtWidgets.QWidget):
         super().__init__()
         self.setObjectName("albumList")
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setStyleSheet(f"#albumList {{ background: {COLORS['panel']}; }}")
+        set_style(self, "#albumList { background: {panel}; }")
         self.missing = {}                         # album -> photos not found when it was last opened
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 6, 0, 0)

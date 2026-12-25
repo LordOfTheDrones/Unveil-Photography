@@ -17,7 +17,9 @@ from . import core
 from .core import F
 from ir_files import plain_reason
 from .widgets import (Bridge, COLORS, ElideLabel, FillSlider, PhotoCanvas, Section, ThumbCache, ThumbLoader, accent, bar,
-                      bind_key, button, even, hbox, hint, np_to_qimage, photo_grid, scrolled, set_key_text, splitter)
+                      bind_key, button, even, hbox, hint, np_to_qimage, photo_grid, photo_hub, scrolled, set_key_text,
+                      splitter)
+from .skins import readable
 
 from . import shortcuts as SC
 from . import review_util as RU  # photo loading and status texts
@@ -69,6 +71,7 @@ class ReviewTab(QtWidgets.QWidget):
         self.loader = ThumbLoader(self.thumbs, max(2, min(4, (os.cpu_count() or 4) // 2)), False, "review-thumbs")
         self.loader.ready.connect(self._thumb_ready)
         self.loader.again.connect(lambda: self.isVisible() and self.want_timer.start())
+        photo_hub().skinChanged.connect(self._skin_changed)
         self.thumb_dir = self.loader.dir
         threading.Thread(target=self._prune_thumb_cache, daemon=True, name="thumb-prune").start()
         QtCore.QTimer.singleShot(0, self.refresh)
@@ -451,7 +454,13 @@ class ReviewTab(QtWidgets.QWidget):
         it.setText(f"{Path(r['src']).name}{star}\n{RU.DECISION_TEXT.get(dec, st_txt) if dec else st_txt}")
         color = {"delete": COLORS["bad"], "deleted": COLORS["muted"], "keep": COLORS["ok"]}.get(
             dec, RU.STATUS_COLOR.get(r["status"], COLORS["fg"]))
-        it.setForeground(QtGui.QColor(color))
+        it.setForeground(QtGui.QColor(readable(color, COLORS["bg"])))
+
+    def _skin_changed(self):
+        for r in self.view:
+            it = self.items.get(r["src"])
+            if it is not None:
+                self._item_look(it, r)
 
     def _belongs(self, r):
         """Whether a photo still belongs in the current Show filter."""
@@ -625,7 +634,7 @@ class ReviewTab(QtWidgets.QWidget):
                     box = []
                     o = F.display_orientation(r["src"])     # boxes were measured on the stored image
                     if r.get("best_box"):
-                        box.append((F.orient_box(r["best_box"], o)[:4], "sharpest area", COLORS["accent"]))
+                        box.append((F.orient_box(r["best_box"], o)[:4], "sharpest area", COLORS["mark"]))
                     for f in r.get("faces") or []:
                         box.append((F.orient_box(f[:4], o)[:4], f"face {f[4]:.0f}", COLORS["warn"]))
                 self.bridge.message.emit("preview", (token, np_to_qimage(rgb), box))

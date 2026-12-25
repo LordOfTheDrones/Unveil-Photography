@@ -12,8 +12,8 @@ from . import core
 from . import develop_store as DS
 from . import library as LB
 from . import review_util as RU
-from .widgets import (COLORS, Bridge, Section, ThumbCache, ThumbLoader, accent, button, flat, hbox, hint, icon,
-                      set_tip, tool_button)
+from .widgets import (COLORS, Bridge, Section, ThumbCache, ThumbLoader, accent, button, flat, hbox, hint,
+                      set_icon, set_tip, tool_button)
 
 Qt = QtCore.Qt
 
@@ -41,7 +41,7 @@ class ToolStrip(QtWidgets.QWidget):
             b.setObjectName("tool")
             b.setCheckable(True)
             b.setText(name)
-            b.setIcon(icon(key, on=COLORS["gold"]))
+            set_icon(b, key, on="gold")
             b.setIconSize(QtCore.QSize(20, 20))
             b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
             b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
