@@ -68,8 +68,14 @@ Not part of the parity goal. Kept here so they aren't lost; no order or date.
 - [x] Print: photos per page, sizes, captions, sharpening for paper, paper profiles, or a PDF
 - [x] HDR display and export
 - [x] Red-eye correction, also for pupils that glow in infrared (S)
+
+## Next: start-up check and self-test
+
+One pull request for all three, after 1.20.0 has been tested and merged.
+
 - [ ] Python version check when Unveil starts: warn when Python 3.13 isn't installed, or Unveil isn't running on it. If it is installed, a screen offers two choices: restart in Python 3.13 for the AI features, or go on with the current Python with the AI features and their menu switched off. (Python 3.11 to 3.14 can also run the AI models today, so decide whether those get the warning.) (M)
 - [ ] Self-test in the background, or hidden, the first time Unveil has fully opened, instead of in a window of its own (M)
+- [ ] Self-test on your own photos: choose a folder with about 10 photos (RAW and JPEG pairs, one at high ISO, one with sky, portraits of two or more people), and it also runs what it can of the Windows checklist on copies of them: RAW noise reduction, masks, blemishes, People, copying edits, HDR export, renaming, albums, map places, printing to PDF, and finding Darktable and GIMP. The photos stay on the computer. How results look, paper, HDR screens, MIDI controllers and dragging with the mouse stay manual. (M)
 
 ## Look at later: AI features
 
