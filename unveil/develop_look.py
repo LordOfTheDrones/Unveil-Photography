@@ -348,6 +348,7 @@ class LookPart:
         self.gamut_chk.setChecked(self._soft_gamut())
         self.gamut_chk.blockSignals(False)
         self.sensor_chk.setChecked(bool(self.params.get("mono_raw")))
+        self._show_noise_method()
         self._show_hdr()
         self._update_range_hint()
         self._update_mix_label()
@@ -592,7 +593,8 @@ class LookPart:
     def _reset_look_params(self):
         name = C.BUILTIN_PRESETS[0]["name"]
         self.preset_box.setCurrentText(name)
-        self.params = dict(C.default_params(), gamut=self.params["gamut"], mono_raw=self.params["mono_raw"])
+        self.params = dict(C.default_params(), gamut=self.params["gamut"], mono_raw=self.params["mono_raw"],
+                           nr_method=self.params["nr_method"])
         self.action_steps, self.action_label = [], ""
         self.about_lbl.setText("")
         self.sync_controls()

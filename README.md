@@ -42,6 +42,7 @@ Unveil is free software under the GNU General Public License v3.0; see [LICENSE]
 ## Third-party parts
 
 - `Models/face_detection_yunet_2023mar.onnx`: YuNet face detector from [OpenCV Zoo](https://github.com/opencv/opencv_zoo), copyright (c) 2020 Shiqi Yu, MIT licence. The licence text is in [Models/face_detection_yunet_LICENSE.txt](Models/face_detection_yunet_LICENSE.txt).
+- AI noise reduction, downloaded only when asked for: the NIND denoise model by [Benoit Brummer](https://github.com/trougnouf/nind-denoise) (UCLouvain), GPL-3.0, packaged by [darktable-ai](https://github.com/darktable-org/darktable-ai). It runs in [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT), downloaded with it.
 - The Photoshop action packs Unveil can read (Kolari Vision, Rob Shea) aren't included; see [Actions/README.md](Actions/README.md).
 - Lens and noise profiles come from a local Darktable install (lensfun, noiseprofiles.json), when present.
 - `unveil/world.npz`: coasts, lakes, borders and towns from [Natural Earth](https://www.naturalearthdata.com), public domain.

@@ -8892,6 +8892,256 @@ def _models_window():
         app.processEvents()
 
 
+# ================================================================ 1.20: noise reduction of RAW files
+@check("AI noise reduction: tiles without seams, the photo's own colours, highlights, stopping")
+def _ai_noise_tiles():
+    import threading
+    import ir_denoise as D
+    big = cv2.resize(scene(400, 300, 3), (1000, 800), interpolation=cv2.INTER_CUBIC)
+    img = (cv2.GaussianBlur(big, (0, 0), 2).astype(np.uint16) * 200 + 3000).astype(np.uint16)
+    seen, steps = [], []
+
+    def same(x):
+        seen.append((x.shape, x.dtype, float(x.min()), float(x.max())))
+        return x
+    out = D.reduce_noise(img, same, progress=steps.append)
+    assert out.shape == img.shape and out.dtype == np.uint16
+    assert np.abs(out.astype(int) - img).max() < 40, np.abs(out.astype(int) - img).max()
+    assert len(seen) == 4 and steps[-1] == 1 and sorted(steps) == steps
+    assert all(s[0] == (1, 3, D.TILE, D.TILE) and s[1] == np.float32 and 0 <= s[2] and s[3] <= 1 for s in seen)
+    # a model that shifts the colours: they come back
+    tint = np.array([1.15, 1.0, 0.8], np.float32).reshape(1, 3, 1, 1)
+    out = D.reduce_noise(img, lambda x: np.clip(x * tint, 0, 1))
+    off = np.abs(out.reshape(-1, 3).mean(0) / img.reshape(-1, 3).mean(0) - 1).max()
+    assert off < 0.01, off
+    # developed darker (RAW): the model sees it at normal brightness, and what is above white is kept
+    ramp = np.repeat(np.linspace(0, 65535, 900, dtype=np.uint16)[None, :, None], 300, 0).repeat(3, 2).copy()
+    seen.clear()
+    out = D.reduce_noise(ramp, same, headroom=4.0)
+    assert seen[0][3] == 1.0 and np.abs(out.astype(int) - ramp).max() < 150, np.abs(out.astype(int) - ramp).max()
+    tiny = img[:40, :50]
+    assert np.abs(D.reduce_noise(tiny, same).astype(int) - tiny).max() < 40
+    stop = threading.Event()
+    stop.set()
+    for bad, want in ((lambda: D.reduce_noise(img, same, stop=stop), D.Stopped),
+                      (lambda: D.reduce_noise(img, lambda x: x * np.nan), RuntimeError)):
+        try:
+            bad()
+        except want:
+            continue
+        raise AssertionError("went on")
+
+
+class _FakeNoiseModel:
+    """The AI noise reduction without its model: smooths the photo, and can be held up."""
+
+    def __enter__(self):
+        import threading
+        import types
+        from unveil import ai_noise as NR
+        self.NR, self.runs, self.go, self.there = NR, 0, threading.Event(), True
+        self.go.set()
+        self.was = NR.PACK, NR.models.run
+        NR.PACK = types.SimpleNamespace(ready=lambda: self.there, missing_bytes=lambda: 0)
+
+        def run(name, inputs, outputs=None):
+            self.go.wait(20)
+            self.runs += 1
+            return [cv2.GaussianBlur(inputs["input"][0].transpose(1, 2, 0), (0, 0), 3).transpose(2, 0, 1)[None]]
+        NR.models.run = run
+        return self
+
+    def __exit__(self, *_):
+        self.go.set()
+        self.NR.PACK, self.NR.models.run = self.was
+        self.NR._kept.clear()
+        for f in self.NR.folder().glob("*"):
+            f.unlink()
+
+
+@check("RAW noise reduction: old edits unchanged, High quality, the AI's result is kept, batch and slideshow")
+def _noise_methods():
+    import ir_hotpixel_fix as H_
+    from unveil import batch as BT
+    from unveil import edit_copy as EC
+    from unveil import ir_thumbs as IT
+    assert C.default_params()["nr_method"] == "standard" and C.merge_params({"nr_lum": 5})["nr_method"] == "standard"
+    f = TMP / "noise_a.NEF"
+    f.write_bytes(b"noise" * 5000)
+    real, clean = H_.RawFrame, C.clean_raw_frame
+    H_.RawFrame, C.clean_raw_frame = _fake_raw(6), lambda *a: 0
+    with _FakeNoiseModel() as m:
+        NR = m.NR
+        try:
+            hr = C.RAW_HEADROOM
+            plain = C.load_photo(f, headroom=hr, denoise=False)[0]
+            std, hq = C.load_photo(f, headroom=hr)[0], C.load_photo(f, headroom=hr, denoise="hq")[0]
+            assert np.array_equal(std, H_.denoise(plain, 1.0, 1.0)) and np.array_equal(hq, H_.denoise_hq(plain, 1.0, 1.0))
+            got, info = NR.load(f, headroom=hr)
+            assert np.array_equal(got, std) and info["nr"] == "standard"
+            got, info = NR.load(f, headroom=hr, method="nind", wait=False)      # not done yet: High quality
+            assert np.array_equal(got, hq) and info["nr"] == "hq" and not m.runs
+            ai, info = NR.load(f, headroom=hr, method="nind")
+            n = m.runs
+            assert n and info["nr"] == "nind" and info["headroom"] == hr and not np.array_equal(ai, hq)
+            moved = TMP / "noise_b.NEF"
+            f.rename(moved)                                                    # renamed: it is still known
+            again, info = NR.load(moved, headroom=hr, method="nind", wait=False)
+            assert np.array_equal(again, ai) and m.runs == n and info["name"] == moved.name
+            f = moved
+            grey, info = NR.load(f, headroom=hr, method="nind", mono=True)
+            assert m.runs > n and info["mono"] and (grey[..., 0] == grey[..., 2]).all()
+            # saving many photos: the same as Develop shows; without the model it says what to do
+            s = {"params": {"nr_method": "nind"}, "raw_wb": "Camera"}
+            out = BT.developed(f, s)[0]
+            n = m.runs
+            assert np.array_equal(BT.developed(f, s)[0], out) and m.runs == n
+            assert not np.array_equal(BT.developed(f, {"params": {}, "raw_wb": "Camera"})[0], out)
+            for x in NR.folder().glob("*"):
+                x.unlink()
+            m.there = False
+            done, failed = BT.develop_many([(f, s, TMP / "noise_out.png")])
+            assert not done and "Settings > AI models" in failed[0][1], failed
+            recipe, IT.recipe = IT.recipe, lambda *a: (f, s)
+            try:
+                assert IT.full_picture(f).dtype == np.uint8                    # a slideshow goes on without it
+            finally:
+                IT.recipe = recipe
+            m.there = True
+            # a damaged or missing result is made again; a full disk doesn't lose it
+            ai = NR.load(f, headroom=hr, method="nind")[0]
+            x = next(NR.folder().glob("*.npy"))
+            x.write_bytes(b"rubbish")
+            assert np.array_equal(NR.load(f, headroom=hr, method="nind")[0], ai)
+            for x in NR.folder().glob("*"):
+                x.unlink()
+            save, NR.np.save = NR.np.save, lambda *a, **k: (_ for _ in ()).throw(OSError(28, "full"))
+            try:
+                NR.load(f, headroom=hr, method="nind")
+            finally:
+                NR.np.save = save
+            assert not list(NR.folder().glob("*"))
+            assert np.array_equal(NR.load(f, headroom=hr, method="nind", wait=False)[0], ai)
+            # only the newest fit
+            keep, NR.KEEP_MB = NR.KEEP_MB, 0
+            try:
+                NR.load(f, headroom=hr, method="nind", mono=True)
+                NR.load(f, headroom=hr, method="nind", soft=True)
+                assert len(list(NR.folder().glob("*.npy"))) == 1
+            finally:
+                NR.KEEP_MB = keep
+        finally:
+            H_.RawFrame, C.clean_raw_frame = real, clean
+    new, _left = EC.merge({"params": {}}, {"params": {"nr_method": "hq"}}, ["detail"])
+    assert new["params"]["nr_method"] == "hq"
+
+
+@check("RAW noise reduction in Develop: shown while the AI works, finished, stopped, undone, failed, saving")
+def _noise_develop():
+    from PySide6 import QtWidgets
+    from unveil import develop_noise as DN
+    from unveil import develop_store as DS
+    from unveil import develop_tab as DV
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class Main(QtWidgets.QWidget):
+        def __getattr__(self, k):
+            raise AttributeError(k)
+    f, g = TMP / "noise_dev.NEF", TMP / "noise_dev2.NEF"
+    f.write_bytes(b"dev1" * 5000)
+    g.write_bytes(b"dev2" * 5000)
+    calls = []
+
+    def fake(path, mp=None, raw_wb="as-shot", headroom=1.0, denoise=True, soft_gamut=False, mono=False, **k):
+        calls.append(denoise)
+        return (scene(300, 200).astype(np.uint16) * 60), {"path": str(path), "name": Path(path).name, "kind": "raw",
+                                                          "headroom": headroom, "soft_gamut": soft_gamut, "mono": mono}
+    load, C.load_photo = C.load_photo, fake
+    ensure, ask = DN.ensure, QtWidgets.QMessageBox.question
+    dv = None
+
+    def until(what, secs=20):
+        t0 = time.time()
+        while not what():
+            assert time.time() - t0 < secs, (calls, dv.src_info.get("nr"), dv.noise_state.text())
+            app.processEvents()
+            time.sleep(0.01)
+
+    def pick(name):
+        dv.noise_box.setCurrentText(name)
+        dv.noise_box.activated.emit(dv.noise_box.currentIndex())
+    with _FakeNoiseModel() as m:
+        try:
+            dv = DV.DevelopTab(Main())
+            shown = lambda: None if dv.loading else dv.src_info.get("nr")          # noqa: E731
+            dv.show_tool("adjust")                               # (another test may have left it at Crop)
+            dv.load(f)
+            until(lambda: shown() == "standard")
+            assert calls == [True] and dv.noise_box.currentText() == "Standard" and not dv.noise_state.text()
+            pick("High quality")
+            until(lambda: shown() == "hq")
+            assert calls[1:] == ["hq"]
+            dv._commit_edit()
+            # no download: the choice stays as it was
+            m.there = False
+            DN.ensure = lambda *a: False
+            pick("AI (NIND)")
+            assert dv.params["nr_method"] == "hq" and dv.noise_box.currentText() == "High quality"
+            DN.ensure = ensure
+            m.there = True
+            # High quality is shown while the AI works; then its photo, by itself
+            m.go.clear()
+            pick("AI (NIND)")
+            assert shown() == "hq" and dv._noise_job and "High quality" in dv.noise_state.text() and dv._noise_tasks()
+            asked = []
+            QtWidgets.QMessageBox.question = lambda *a, **k: asked.append(a[2]) or QtWidgets.QMessageBox.No
+            assert not dv._noise_settled("Save") and "isn't finished" in asked[0]
+            dv.crop_mode = True                                  # not in the middle of cropping
+            m.go.set()
+            until(lambda: dv._noise_job is None)
+            assert shown() == "hq" and "leave Crop" in dv.noise_state.text()
+            dv.crop_mode = False
+            until(lambda: shown() == "nind")
+            assert dv._noise_settled("Save") and not dv.noise_state.text() and not dv._noise_tasks()
+            n = m.runs
+            dv._commit_edit()
+            dv.undo()
+            until(lambda: shown() == "hq")
+            assert dv.noise_box.currentText() == "High quality"
+            dv.redo()
+            until(lambda: shown() == "nind")
+            assert m.runs == n                                   # kept, so at once
+            dv.apply_preset(next(p["name"] for p in C.BUILTIN_PRESETS if p["name"].startswith("Red/blue swap")))
+            assert dv.params["nr_method"] == "nind" and not dv.loading
+            # another photo starts with Standard, and stops the AI's work on the one being left
+            dv.load(g)
+            until(lambda: shown() == "standard")
+            m.go.clear()
+            pick("AI (NIND)")
+            until(lambda: shown() == "hq" and dv._noise_job)
+            job = dv._noise_job
+            dv.load(f)
+            assert job["stop"].is_set() and dv._noise_job is None
+            m.go.set()
+            until(lambda: shown() == "nind")                     # remembered with the photo's edit
+            # the AI can't do it: said once, High quality stays
+            dv.load(g)
+            run, m.NR.models.run = m.NR.models.run, lambda *a, **k: [np.full((1, 3, 768, 768), np.nan, np.float32)]
+            until(lambda: dv._noise_failed is not None)
+            assert shown() == "hq" and dv._noise_job is None and "didn't work" in dv.noise_state.text()
+            m.NR.models.run = run
+            pick("AI (NIND)")
+            until(lambda: shown() == "nind")
+            dv._reset_keys(["nr_method"])
+            until(lambda: shown() == "standard")
+        finally:
+            C.load_photo, DN.ensure, QtWidgets.QMessageBox.question = load, ensure, ask
+            if dv is not None:
+                dv.close()
+            for p in (f, g):
+                DS.forget(p)
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

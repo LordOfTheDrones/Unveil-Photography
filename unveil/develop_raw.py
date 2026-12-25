@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
+from . import ai_noise as NR
 from . import core
 from . import darktable as DT
 from . import library as LB
@@ -81,14 +82,15 @@ class RawPart:
         self.request(True)
 
     def _decoding(self):
-        """How the RAW file is decoded: (strong colours squeezed in, black and white)."""
-        return self._soft_gamut(), bool(self.params.get("mono_raw"))
+        """How the RAW file is decoded: (strong colours squeezed in, black and white, noise reduction)."""
+        return self._soft_gamut(), bool(self.params.get("mono_raw")), NR.method_of(self.params)
 
     def _decoded_otherwise(self):
         """Whether the photo on screen was decoded with other settings than chosen now."""
         i = self.src_info
         return "soft_gamut" in i and (bool(i["soft_gamut"]) != self._soft_gamut() or
-                                      (bool(self.params.get("mono_raw")) != i.get("mono_wanted", False)))
+                                      (bool(self.params.get("mono_raw")) != i.get("mono_wanted", False)) or
+                                      self._noise_otherwise())
 
     def _gamut_reload(self):
         """Develop the RAW file again: strong colours are squeezed in while it is decoded."""

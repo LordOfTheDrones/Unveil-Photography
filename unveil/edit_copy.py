@@ -26,7 +26,7 @@ PARTS = [
      ("tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail", "hdr", "hdr_peak",
       "hdr_boost"), (), True),
     ("detail", "Detail and noise", "Noise reduction, sharpening, clarity, texture, dehaze and defringe",
-     ("nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze", "defringe",
+     ("nr_method", "nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze", "defringe",
       "defringe_radius"), (), True),
     ("lens", "Lens, hotspot and sensor dust", "Lens correction, flat field, infrared hotspot and automatic dust "
      "removal. Right for photos taken with the same lens",

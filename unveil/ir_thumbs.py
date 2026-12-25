@@ -193,7 +193,8 @@ def picture(path, others=(), long_side=700):
 
 def full_picture(path, others=()):
     """The photo at full size (uint8 RGB), developed as Export would (a Darktable edit is
-    drawn with Unveil's own RAW engine)."""
+    drawn with Unveil's own RAW engine; AI noise reduction only if it was done before)."""
+    from . import ai_noise as NR
     from . import batch as BT
     got = recipe(path, others)
     if got is None:
@@ -204,7 +205,7 @@ def full_picture(path, others=()):
     params = C.merge_params(copy.deepcopy(s.get("params") or {}))
     raw = H.is_raw(Path(src))
     headroom = C.RAW_HEADROOM if raw else 1.0
-    img, _info = C.load_photo(src, core.load_settings().get("map"), raw_wb=_raw_wb(s), headroom=headroom,
-                              soft_gamut=params["gamut"] == "soft", mono=params["mono_raw"])
+    img, _info = NR.load(src, core.load_settings().get("map"), _raw_wb(s), headroom, params["gamut"] == "soft",
+                         params["mono_raw"], NR.method_of(params), wait=False)
     out = BT.render(img, params, s.get("steps") or [], src, headroom)
     return (np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8)

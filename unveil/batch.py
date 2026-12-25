@@ -13,7 +13,7 @@ import cv2
 import ir_hdr as HD
 from ir_files import plain_reason, write_picture
 
-from . import core, darktable as DT, develop_store as DS, export_opts as EO, library as LB, video as V
+from . import ai_noise as NR, core, darktable as DT, develop_store as DS, export_opts as EO, library as LB, video as V
 from .core import C, H
 
 SAVE_FORMATS = {"TIFF (16-bit)": ".tif", "JPEG": ".jpg", "PNG (16-bit)": ".png"}
@@ -149,7 +149,7 @@ def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quali
         if note.startswith("stopped"):
             raise RuntimeError("stopped")
         return out
-    result, info = developed(src, settings, hotpixel_map, dt)
+    result, info = developed(src, settings, hotpixel_map, dt, stop)
     result = resize_long(result, long_edge)
     out.parent.mkdir(parents=True, exist_ok=True)
     EO.save_photo(out, result, src, options, quality, hdr=info.get("hdr"))
@@ -157,7 +157,7 @@ def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quali
     return out
 
 
-def developed(src, settings, hotpixel_map=None, dt=None):
+def developed(src, settings, hotpixel_map=None, dt=None, stop=None):
     """Load and colour one photo: (the finished photo at full size, what render says about it)."""
     src = Path(src)
     params = C.merge_params(copy.deepcopy(settings.get("params") or {}))
@@ -171,8 +171,8 @@ def developed(src, settings, hotpixel_map=None, dt=None):
                             - math.log2(headroom), highlights=hl)
         params["exposure"] = 0.0                       # Darktable applied it already
     else:
-        img, _ = C.load_photo(src, hotpixel_map, raw_wb=raw_wb, headroom=headroom,
-                              soft_gamut=params["gamut"] == "soft", mono=params["mono_raw"])
+        img, _ = NR.load(src, hotpixel_map, raw_wb, headroom, params["gamut"] == "soft", params["mono_raw"],
+                         NR.method_of(params), stop=stop)
     info = {}
     return render(img, params, settings.get("steps") or [], src, headroom, info=info), info
 
