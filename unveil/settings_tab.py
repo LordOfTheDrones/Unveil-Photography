@@ -9,7 +9,8 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
 
-from . import core
+from . import core, models
+from .model_download import ModelList
 from .widgets import Bridge, Section, button, hint, path_row
 
 Qt = QtCore.Qt
@@ -201,6 +202,13 @@ class SettingsTab(QtWidgets.QWidget):
                    "from github.com/opencv/opencv_zoo (models/face_detection_yunet), or "
                    "haarcascade_frontalface_default.xml from github.com/opencv/opencv (data/haarcascades). "
                    "Bursts, spot check and training work without it."))
+        lay.addWidget(s)
+
+        s = Section("AI models", key="settings:models")
+        self.model_list = ModelList()
+        s.row(self.model_list)
+        s.row(hint("Optional. They run on this computer, and your photos aren't sent anywhere."))
+        s.setVisible(bool(models.PACKS))
         lay.addWidget(s)
 
         s = Section("Cameras", key="settings:cameras", open_=False)
