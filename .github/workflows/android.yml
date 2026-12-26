@@ -23,7 +23,12 @@ jobs:
         with: {python-version: '3.13'}
       # Android only updates an app that was signed with the same key: keep the one made in the first run
       - uses: actions/cache@v5
-        with: {path: ~/.android/debug.keystore, key: unveil-test-key-1}
+        with: {path: ~/unveil-test.keystore, key: unveil-test-key-2}
+      - name: Make the key, the first time
+        run: |
+          [ -f ~/unveil-test.keystore ] || keytool -genkeypair -keystore ~/unveil-test.keystore -storepass android \
+            -keypass android -alias androiddebugkey -dname "CN=Unveil test" -keyalg RSA -keysize 2048 -validity 10000
+          echo "UNVEIL_TEST_KEY=$HOME/unveil-test.keystore" >> "$GITHUB_ENV"
       - name: Build
         working-directory: android
         run: gradle --no-daemon --console=plain :app:assembleDebug

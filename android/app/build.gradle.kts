@@ -88,6 +88,7 @@ android {
             }
         }
     }
+    System.getenv("UNVEIL_TEST_KEY")?.let { signingConfigs.getByName("debug").storeFile = file(it) }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     sourceSets.getByName("main") {
         res.srcDir(made.resolve("res"))
