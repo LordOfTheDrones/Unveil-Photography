@@ -4,7 +4,7 @@ from __future__ import annotations
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import shortcuts as SC
-from .widgets import COLORS, accent, button, hbox, hint, key_text, refresh_keys, wrap
+from .widgets import COLORS, accent, button, hbox, hint, key_text, refresh_keys, set_style, wrap
 
 Qt = QtCore.Qt
 ID = Qt.UserRole
@@ -28,8 +28,7 @@ class _Catcher(QtWidgets.QLabel):
         self.listening = on
         edge, text = ("gold", "fg") if on else ("warn", "fg") if warn else ("border", "muted")
         self.setFocusPolicy(Qt.StrongFocus if on else Qt.NoFocus)
-        self.setStyleSheet(f"border: 1px solid {COLORS[edge]}; border-radius: 6px; "
-                           f"padding: 6px 10px; color: {COLORS[text]};")
+        set_style(self, "border: 1px solid {%s}; border-radius: 6px; padding: 6px 10px; color: {%s};" % (edge, text))
         if on:
             self.setFocus()
 

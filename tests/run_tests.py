@@ -7891,7 +7891,8 @@ def _():
         page.net_chk.click()
         wait(lambda: len(seen) >= len(m._in_view()) and not m.tiles.asked)
         n = len(seen)
-        assert len({p for p, _h in seen}) == n and n <= len(m._in_view()), "asked for more than is in view"
+        assert len({p for p, _h in seen}) == n and n <= len(m._in_view()), \
+            f"asked for more than is in view: {[p for p, _h in seen]}, in view {m._in_view()} at zoom {m.zoom}, {m.size()}"
         assert all(h["User-Agent"].startswith("Unveil/") and "Referer" not in h for _p, h in seen), seen[0]
         m.tiles.got.clear()                                                # kept on disk: not asked for again
         m.changed()
@@ -10772,6 +10773,184 @@ def _own_photos():
     r = go()
     assert "other files" in r.text() and (pics / "print.pdf").is_file(), r.text()
     return f"{len(r.results)} checks"
+
+
+# ================================================================ 1.23: skins
+@check("Skins: neutral greys, text that can be read in each of them, and unknown saved ones")
+def _():
+    from unveil import core, library as LB, review_util as RU, skins as SK
+    names = set(SK.UNVEIL)
+    worst = 99
+    for key, (_name, _about, c) in SK.SKINS.items():
+        assert set(c) == names, f"{key}: a colour is missing"
+        assert all(len(v) == 7 for v in c.values())
+        if key != SK.DEFAULT:
+            for n in ("bg", "panel", "strip", "field", "border", "hover", "pressed", "photo", "dark"):
+                assert c[n][1:3] == c[n][3:5] == c[n][5:7], f"{key}: {n} isn't a neutral grey"
+        for behind in SK.BEHIND:
+            full = SK.colours(key, behind)
+            pairs = [("photo_text", "photo", 4.5)]
+            if not behind:
+                pairs += [(t, b, 4.5) for t in ("fg", "soft") for b in ("bg", "panel", "strip", "field", "hover")]
+                pairs += [("fg", "pressed", 4.5), ("gold", "pressed", 4.5), ("gold", "panel", 4.5), ("on_accent", "accent", 4.5)]
+                pairs += [("muted", b, 4.0) for b in ("bg", "panel", "strip", "field")]
+                pairs += [(t, "panel", 3.0) for t in ("ok", "warn", "bad", "accent")] + [("accent", "bg", 3.0)]
+                pairs += [(t, "field", 3.0) for t in ("ok", "warn")]
+                pairs += [("faint", b, 2.0) for b in ("panel", "strip", "bg")] + [("dark_fg", "dark", 7), ("mark", "dark", 4.5)]
+            for t, b, least in pairs:
+                got = SK.contrast(full[t], full[b])
+                worst = min(worst, got) if least >= 4 else worst
+                assert got >= least, f"{key} {behind}: {t} on {b} is hard to read ({got:.1f})"
+        for col in [*LB.LABEL_COLORS.values(), *RU.STATUS_COLOR.values()]:
+            assert SK.contrast(SK.readable(col, c["bg"]), c["bg"]) >= 3
+    assert all(SK.readable(col, SK.UNVEIL["bg"]) == col for col in LB.LABEL_COLORS.values())      # as they always were
+    old = dict(core.load_state())
+    try:
+        SK.choose("middle", "white")
+        assert SK.chosen() == ("middle", "white") and SK.colours(*SK.chosen())["photo"] == "#ffffff"
+        SK.choose(behind="")
+        assert SK.chosen() == ("middle", "") and SK.colours(*SK.chosen())["photo"] == "#777777"
+        for bad in ("gone", 7, None, ["black"]):
+            core.save_state({"skin": bad, "behind_photo": bad})
+            assert SK.chosen() == (SK.DEFAULT, "")
+    finally:
+        core.save_state({"skin": old.get("skin"), "behind_photo": old.get("behind_photo")})
+    return f"{len(SK.SKINS)} skins, weakest text {worst:.1f} : 1"
+
+
+@check("Skins: no widget keeps the colours of the skin it was made in (source)")
+def _():
+    import re
+    n = 0
+    for f in sorted((HERE.parent / "unveil").glob("*.py")):
+        text = f.read_text(encoding="utf-8")
+        n += text.count("set_style(")
+        for m in re.finditer(r"\.setStyleSheet\(", text):
+            call = text[m.end():m.end() + 300].split("\n\n")[0]
+            if f.name == "boot.py" or "SK.fill(" in call[:60] or call.startswith('f"""'):
+                continue
+            assert "COLORS[" not in call.split(")\n")[0], f"{f.name}: use widgets.set_style, which follows the skin"
+    assert n > 10
+    return f"{n} styles"
+
+
+@check("Skins: the list at the top changes the open window at once, is remembered, and leaves the photo alone (needs Qt)")
+def _():
+    try:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtGui, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 is not installed in this Python")
+    from unveil import core, skins as SK, widgets as W
+    from unveil.app import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    sheet = app.styleSheet()
+    core.save_state({"skin": None, "behind_photo": None})
+    W.apply_theme(app)
+    w = MainWindow()
+
+    def look(widget, x, y):
+        app.processEvents()
+        return widget.grab().toImage().pixelColor(x, y).name()
+    try:
+        w.resize(1100, 760)
+        w.show()
+        w.tabs.setCurrentWidget(w.develop)
+        dv, b = w.develop, w.skin_btn
+        assert b.isVisible() and b.mapTo(w, b.rect().bottomRight()).x() < w.width()
+        img = QtGui.QImage(60, 40, QtGui.QImage.Format_RGB888)
+        img.fill(QtGui.QColor("#123456"))
+        cv = dv.canvas
+        cv.img, cv.message, cv.img_pos = img, "", W.QtCore.QPoint(100, 100)
+        assert look(cv, 5, 5) == SK.UNVEIL["bg"]
+
+        def shots():
+            """The colours each widget draws with: Qt keeps them, so one that is left out keeps the old ones."""
+            for tab in (w.settings_tab, w.clean, w.combine, w.library, w.develop):
+                w.tabs.setCurrentWidget(tab)
+                app.processEvents()
+            P = QtGui.QPalette
+            roles = (P.WindowText, P.ButtonText, P.Text, P.Window, P.Base, P.Button)
+            return {x: [x.palette().color(g, r).name() for g in (P.Active, P.Disabled) for r in roles]
+                    for tab in (w.settings_tab, w.clean, w.combine, w.library, w.develop)
+                    for x in tab.findChildren(QtWidgets.QWidget)}
+        whole = {}                                       # each skin put on in one go
+        for k in ("white", "unveil"):
+            SK.choose(k)
+            W.apply_theme(app)
+            for x in app.allWidgets():
+                W._dress(x)
+            W.photo_hub().skinChanged.emit()
+            whole[k] = shots()
+        w.tabs.setCurrentWidget(dv)
+        arrow = lambda: dv.undo_btn.icon().pixmap(20, 20, QtGui.QIcon.Disabled).toImage()
+        before, ph = arrow(), w.library.thumbs.placeholder()
+        fg = w.library.label_btns["yellow"].styleSheet()
+        took = time.time()
+        b.skins["white"].trigger()
+        took = time.time() - took
+        assert look(cv, 5, 5) == SK.SKINS["white"][2]["photo"] and look(cv, 110, 110) == "#123456"
+        assert W.COLORS["panel"] == "#f0f0f0" and look(w.tabs, 700, 3) == "#f0f0f0"
+        assert app.palette().window().color().name() == SK.SKINS["white"][2]["bg"]
+        assert arrow() != before and w.library.thumbs.placeholder() is not ph
+        assert w.library.label_btns["yellow"].styleSheet() != fg, "yellow can't be read on white"
+        assert SK.SKINS["white"][2]["gold"] in w.pending_close_btn.styleSheet()
+        assert b.skins["white"].font().bold() and not b.skins["unveil"].font().bold()
+        b.behind["middle"].trigger()
+        assert look(cv, 5, 5) == "#777777" and W.COLORS["panel"] == "#f0f0f0" and SK.chosen() == ("white", "middle")
+        b.behind[""].trigger()
+        for k in SK.SKINS:
+            b.skins[k].trigger()
+            for tab in (w.library, w.develop, w.settings_tab):
+                w.tabs.setCurrentWidget(tab)
+                app.processEvents()
+                r = W.QtCore.QRect(b.mapTo(w.tabs, W.QtCore.QPoint(0, 0)), b.size())
+                assert r.top() >= 0 and r.bottom() <= w.tabs.tabBar().height(), f"{r}: Skin is cut off"
+        w.tabs.setCurrentWidget(w.develop)
+        n = w.test_notice                                # the self-test's pop-up and its note beside the tabs
+        for start, ok in (("white", True), ("middle", False)):
+            n.begin(True)
+            n.hide()
+            n.end(ok, "Some checks were done.")
+            b.skins[start].trigger()
+            assert SK.SKINS[start][2]["ok" if ok else "warn"] in n.chip.styleSheet() and SK.SKINS[start][2]["panel"] in n.box.styleSheet()
+            app.processEvents()
+            assert n.chip.isVisible() and n.chip.geometry().right() < w.top_right.x(), "the self-test's note is under the buttons"
+            n.stop()
+        b.skins[k].trigger()
+        core.flush_state()
+        assert json.loads(core.state_path().read_text(encoding="utf-8"))["skin"] == k
+        # what is hidden gets its colours a moment later, or when it is shown: just as if done all at once
+        change = W.skin_change()
+        w.tabs.setCurrentWidget(w.library)
+        for one, two in (("charcoal", "white"), ("light", "unveil")):
+            for wait in (True, False):
+                b.skins[one].trigger()
+                assert change.left, "everything was done at once"
+                b.skins[two].trigger()                   # (while the first is still being finished)
+                if wait:
+                    change.finish()
+                    assert not change.left
+                quick = shots()
+                change.finish()
+                assert all(x.testAttribute(change.MARK) for x in w.develop.findChildren(QtWidgets.QLabel))
+                new = set(SK.colours(two).values())
+                wrong = [x for x, cols in quick.items() if not new.union(whole[two].get(x, ())).issuperset(cols)]
+                assert not wrong, f"{two}: {len(wrong)} widgets keep colours of the skin before, such as {wrong[0]}"
+                w.tabs.setCurrentWidget(w.library)
+        b.skins["unveil"].trigger()
+        assert arrow() == before and w.library.label_btns["yellow"].styleSheet() == fg
+        assert {n: W.COLORS[n] for n in SK.UNVEIL} == SK.UNVEIL
+    finally:
+        core.save_state({"skin": None, "behind_photo": None})
+        W.apply_theme(app)
+        w.develop.flush_settings()
+        w.server.close()
+        w.close()
+        w.deleteLater()
+        app.setStyleSheet(sheet)
+        app.processEvents()
+    return f"changing took {took:.2f} s"
 
 
 def main():

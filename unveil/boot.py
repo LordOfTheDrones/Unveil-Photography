@@ -200,8 +200,8 @@ def main(argv=None):
         from . import core
         core.setup_logging()
         from .app import MainWindow
-        from .widgets import apply_dark_theme
-        apply_dark_theme(app)
+        from .widgets import apply_theme
+        apply_theme(app)
         try:
             w = MainWindow(progress=splash.step)
         except Exception as e:                # perhaps a damaged settings file: try once without them

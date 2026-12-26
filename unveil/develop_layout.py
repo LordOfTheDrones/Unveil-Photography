@@ -15,7 +15,7 @@ from .core import C
 from .develop_panels import Filmstrip, LookBrowser, ToolStrip
 from .export_panel import ExportChoices
 from .widgets import (Section, SliderRow, FillSlider, ElideLabel, PhotoCanvas, Toast, WrapBar, accent, button, even,
-                      hbox, hint, scroll_panel, set_tip, title, tool_button, COLORS)
+                      hbox, hint, scroll_panel, set_style, set_tip, title, tool_button)
 from .develop_common import (PANEL_MIN, SAVE_FORMATS, ASPECTS, SPOT_KINDS, RANGE_CHANNELS, ADJ_SLIDERS, TOOLS,
                              TITLES, TRACKS, _tip, _get)
 
@@ -41,7 +41,7 @@ class LayoutPart:
         self.redo_btn = tool_button("redo", "Redo ({develop.redo})", self.redo)
         self.export_btn = accent(button("Export", lambda: self.show_tool("export"), "Save this photo ({develop.export})"))
         self.header = hbox(self.undo_btn, self.redo_btn, self.export_btn)
-        self.header.layout().setContentsMargins(0, 0, 12, 0)
+        self.header.layout().setContentsMargins(0, 0, 0, 0)
         for b in (self.undo_btn, self.redo_btn, self.export_btn):
             b.setFocusPolicy(Qt.TabFocus)           # a click leaves the keys with the photo
 
@@ -307,7 +307,7 @@ class LayoutPart:
         s.row(self.filter_lbl)
         self.light_lbl = QtWidgets.QLabel("")         # little infrared in the light (LEDs?)
         self.light_lbl.setWordWrap(True)
-        self.light_lbl.setStyleSheet(f"color: {COLORS['warn']};")
+        set_style(self.light_lbl, "color: {warn};")
         self.light_lbl.setVisible(False)
         s.row(self.light_lbl)
         self.del_look_btn = button("Delete look", self.delete_look, "Delete the saved look that is in use")

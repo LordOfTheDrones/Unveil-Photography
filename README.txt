@@ -31,6 +31,19 @@ New in 1.24
     details has everything it did; that is also kept in setup\last_setup.txt.
   - It offers to remove the old Install.bat if you unpacked this version over an older one.
 
+New in 1.23
+  Skins
+  - "Skin" at the top right of the window changes the colours of Unveil: Unveil (as before),
+    Black, Charcoal, Grey, Middle grey, Light grey and White. It changes at once, and is
+    remembered.
+  - All but the first are neutral greys, so the window doesn't change how a photo's colours look.
+    Middle grey is the best for judging brightness: on a dark window a photo looks brighter than
+    it is, and prints come out too dark.
+  - "Behind the photo" in the same list changes only what is around the photo, from black to
+    white, whatever the skin.
+  - Curves and the histogram stay on dark in every skin, and so do full screen and the slideshow.
+    Your photos, edits and exports don't change.
+
 New in 1.22
   Keywords and stars from the camera and other programs
   - Keywords saved inside Canon CR3 files show in the Library and are found by its search.

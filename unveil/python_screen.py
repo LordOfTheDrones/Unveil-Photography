@@ -51,7 +51,8 @@ class PythonScreen(QtWidgets.QDialog):
         self.found, self.choice = found, STAY
         now = PY.called()
         self.setWindowTitle("Unveil")
-        self.setStyleSheet(STYLE)
+        # (opened from Settings it has the colours of the window)
+        self.setStyleSheet(STYLE if parent is None else "QLabel#title { font-size: 15pt; font-weight: 600; }")
         self.setFixedWidth(560)
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 22)
@@ -79,6 +80,7 @@ class PythonScreen(QtWidgets.QDialog):
         if button:
             self.go_btn = QtWidgets.QPushButton(button)
             self.go_btn.setObjectName("go")
+            self.go_btn.setProperty("accent", True)
             self.go_btn.clicked.connect(lambda: self._done(RESTART if found and found[2] else SET_UP))
             row.addWidget(self.go_btn)
         (self.go_btn or self.stay_btn).setDefault(True)

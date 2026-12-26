@@ -82,6 +82,7 @@ class MainWindow(QtWidgets.QMainWindow):
         from .self_test_notice import SelfTestNotice
         from .self_test_panel import FIRST_AFTER
         from .settings_tab import SettingsTab
+        from .widgets import guard_all, hbox, set_style
 
         self.tabs = ScrollTabs()
         self.tabs.setObjectName("main")
@@ -111,9 +112,13 @@ class MainWindow(QtWidgets.QMainWindow):
             self.tabs.setTabToolTip(self.tabs.count() - 1, TAB_TIPS[name])
             w.status.connect(self.show_status)
         # the tab in use may have buttons for the top bar (Develop: undo, redo, export)
-        self.tabs.setCornerWidget(self.develop.header, Qt.TopRightCorner)
+        from .skin_menu import SkinButton
+        self.skin_btn = SkinButton()
+        self.top_right = hbox(self.develop.header, self.skin_btn)
+        self.top_right.layout().setContentsMargins(0, 5, 12, 5)
+        self.skin_btn.setMinimumHeight(self.develop.header.sizeHint().height())     # the same place on every tab
+        self.tabs.setCornerWidget(self.top_right, Qt.TopRightCorner)
         self.tabs.currentChanged.connect(self._tab_shown)
-        from .widgets import guard_all
         guard_all(self)
         self.clean.cleaned.connect(self._after_clean)
         from .print_window import Printing
@@ -177,7 +182,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pending_close_btn = QtWidgets.QPushButton("Closing when finished \u2013 keep open")
         self.pending_close_btn.setToolTip(f"{core.APP_NAME} will close by itself when the work in progress "
                                           "has finished. Click to keep it open.")
-        self.pending_close_btn.setStyleSheet("QPushButton { color: #e0bb45; font-weight: bold; }")
+        set_style(self.pending_close_btn, "QPushButton { color: {gold}; font-weight: bold; }")
         self.pending_close_btn.clicked.connect(self._cancel_pending_close)
         self.pending_close_btn.hide()
         self.statusBar().addPermanentWidget(self.pending_close_btn)

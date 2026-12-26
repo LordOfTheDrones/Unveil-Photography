@@ -70,6 +70,12 @@ Not part of the parity goal. Kept here so they aren't lost; no order or date.
 - [x] HDR display and export
 - [x] Red-eye correction, also for pupils that glow in infrared (S)
 
+## Skins
+
+- [x] Skins: neutral greys from black to white besides Unveil's own colours, and what is behind the photo, in a list at the top right of the window (1.23)
+- [ ] Your own skin: choose the greys and the highlight colour yourself (S)
+- [ ] A key that goes through the colours behind the photo (S)
+
 ## start-up check and self-test
 
 Built in 1.21. Only Pythons the AI features can't run on get the warning; 3.11 to 3.14 start as usual.
@@ -101,6 +107,14 @@ For a pass over the wording of the whole program, by hand.
   - The changes go back into the code from a list that can be looked through first. Parts that are filled in, such as a number or a file name, must stay whole, and the page warns when one is missing.
   - Text that isn't only wording is left out or marked: names that are saved in edits and settings, such as looks and choices. The tests that look for a changed text have to change with it.
   - To be decided: keep the texts in the code, or move them to one file, which would also make translations possible.
+
+## Later: a performance sweep
+
+One pass over what feels slow in the whole program, measured on Windows before and after.
+
+- [ ] Changing the skin (M)
+  - 1.23.1 colours what is on screen first: 0.31 s became 0.13 s on Linux. On Windows 1.23.0 felt slow, and 1.23.1 has not been measured there.
+  - Nearly all that is left is Qt going over all of the window's 2,255 parts twice. Fewer parts would help, such as making a tab or a Develop panel only when it is first opened, which would also make Unveil start sooner.
 
 ## Look at later: AI features
 
