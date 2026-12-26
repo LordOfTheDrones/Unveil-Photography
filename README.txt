@@ -39,6 +39,9 @@ New in 1.21
     photos it makes are kept under Pictures there, for you to look at. Nothing leaves your
     computer.
   - The self-test no longer changes the GIMP plugin of the Unveil you use.
+  GIMP on Windows
+  - Unveil reads GIMP's version from its program file. It could fail to find it before, and then
+    said "GIMP not found" and couldn't install its plugin.
 
 New in 1.20
   Smart masks (Develop > Masks)

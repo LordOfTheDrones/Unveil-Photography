@@ -268,7 +268,7 @@ class SettingsTab(QtWidgets.QWidget):
             except OSError:
                 return ""
             k = known.get(exe)
-            if k and k[0] == stamp:
+            if k and k[0] == stamp and k[1]:
                 return k[1]
             v = ask(exe)
             known[exe] = [stamp, v]

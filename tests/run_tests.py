@@ -1238,6 +1238,26 @@ def _():
     return f"match {q:.2f}"
 
 
+@check("GIMP: its version is read from the Windows program, which can't be asked")
+def _():
+    import struct
+    from unveil import gimp as G
+    d = TMP / "gimpversion"
+    d.mkdir()
+    f = d / "gimp-3.2.exe"
+    asked, G._asked = G._asked, lambda exe: f"console {exe.name}"
+    try:
+        f.write_bytes(b"MZ" * 500 + b"\xbd\x04\xef\xfe" + struct.pack("<III", 0x10000, 3 << 16 | 2, 8 << 16) + b"\0" * 40)
+        assert G.version(f, True) == "3.2.8"
+        f.write_bytes(b"MZ" * 500)
+        assert G.version(f, True) == "3.2", "its name still tells which plugin folder it uses"
+        (d / "gimp-console-3.2.exe").write_bytes(b"")
+        assert G.version(f, True) == "console gimp-console-3.2.exe"
+        assert G.version(d / "gimp.exe", True) == "" and G.version(f, False) == "console gimp-3.2.exe"
+    finally:
+        G._asked = asked
+
+
 @check("GIMP plugin: compiles, never overwrites an earlier edit")
 def _():
     src = (PROG / "unveil" / "gimp_plugin_template.txt").read_text(encoding="utf-8")
@@ -10513,7 +10533,7 @@ def _own_photos():
     def go():
         got, ev = [], threading.Event()
         ST.Run(lambda k, n: None, lambda r: (got.append(r), ev.set()), ST.PHOTO_SCRIPT,
-               ["--photos", str(d), "--pictures", str(pics)], retry=False).start()
+               ["--photos", str(d), "--pictures", str(pics), "--no-programs"], retry=False).start()
         assert ev.wait(400), "never finished"
         return got[0]
     r = go()

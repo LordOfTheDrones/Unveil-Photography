@@ -8,6 +8,8 @@ The photos in FOLDER are only read, and nothing leaves this computer. What the t
 in the pictures folder, because how it looks is for a person to judge. AI models that aren't
 downloaded are skipped, never fetched.
 
+--no-programs leaves Darktable and GIMP out: the self-test uses it, because they aren't part of Unveil.
+
 Exit code 0 = nothing failed. unveil/self_test.py runs it hidden, as run_tests.py."""
 from __future__ import annotations
 
@@ -473,8 +475,14 @@ def _():
     return f"{len(todo)} photos, {pdf.stat().st_size / 1e6:.1f} MB"
 
 
+def need_programs():
+    if "--no-programs" in sys.argv:
+        raise Skip("left out in the self-test")
+
+
 @check("Darktable is found and develops a RAW file")
 def _():
+    need_programs()
     from unveil import darktable as DT
     from unveil.settings_tab import find_tool
     cli = find_tool("darktable_cli")
@@ -491,13 +499,14 @@ def _():
 
 @check("GIMP is found and answers")
 def _():
+    need_programs()
     from unveil import gimp as G
     from unveil.settings_tab import find_tool
     exe = find_tool("gimp")
     if not exe:
         raise Skip("GIMP wasn't found, and it is optional")
     v = G.version(exe)
-    assert v, f"{exe} doesn't say its version"
+    assert v, f"Unveil can't tell the version of {exe}, so it can't install its plugin there"
     return f"GIMP {v}"
 
 
