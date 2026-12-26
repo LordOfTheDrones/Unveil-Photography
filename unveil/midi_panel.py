@@ -8,7 +8,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from . import midi_map as MM
 from . import shortcuts as SC
 from .midi_control import action_list
-from .widgets import COLORS, accent, button, hbox, hint, wrap
+from .widgets import accent, button, hbox, hint, set_style, wrap
 
 Qt = QtCore.Qt
 ID = Qt.UserRole
@@ -187,8 +187,7 @@ class MidiDialog(QtWidgets.QDialog):
     # ---- changing one
     def _box(self, text, edge="border", colour="muted"):
         self.say.setText(text)
-        self.say.setStyleSheet(f"border: 1px solid {COLORS[edge]}; border-radius: 6px; padding: 6px 10px; "
-                               f"color: {COLORS[colour]};")
+        set_style(self.say, "border: 1px solid {%s}; border-radius: 6px; padding: 6px 10px; color: {%s};" % (edge, colour))
 
     def _stop(self, *_, text=""):
         """Not listening and nothing to answer."""

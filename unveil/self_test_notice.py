@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from PySide6 import QtCore, QtWidgets
 
-from .widgets import COLORS, button, hint
+from .widgets import button, hint, set_style
 
 Qt = QtCore.Qt
 WIDTH = 380
@@ -23,8 +23,8 @@ class SelfTestNotice(QtCore.QObject):
         self.box = QtWidgets.QFrame(tabs)
         self.box.setObjectName("testnotice")
         self.box.setAttribute(Qt.WA_StyledBackground, True)
-        self.box.setStyleSheet(f"QFrame#testnotice {{ background: {COLORS['panel']}; border: 1px solid {COLORS['line']}; "
-                               "border-radius: 6px; }")
+        set_style(self.box, "QFrame#testnotice { background: {panel}; border: 1px solid {line}; "
+                            "border-radius: 6px; }")
         self.box.setAccessibleName("Self-test")
         self.box.setFixedWidth(WIDTH)
         lay = QtWidgets.QVBoxLayout(self.box)
@@ -64,7 +64,7 @@ class SelfTestNotice(QtCore.QObject):
         self.text.setText("It checks in the background that everything works on this computer. You can go on working. "
                           "This happens once for each new version.")
         self.close_btn.setToolTip("Unveil tells you when it's finished")
-        self._look(COLORS["soft"])
+        self._look("soft")
         self.progress(0, 0)
         self.bar.show()
         self.hide_btn.show()
@@ -88,7 +88,7 @@ class SelfTestNotice(QtCore.QObject):
         self.bar.hide()
         self.hide_btn.hide()
         self.report_btn.show()
-        self._look(COLORS["ok"] if ok else COLORS["warn"])
+        self._look("ok" if ok else "warn")
         self.chip.setText("Self-test finished" if ok else "Self-test: problem found")
         self.chip.setToolTip(f"{line} Click for more")
         self.chip.setVisible(self.box.isHidden())
@@ -121,10 +121,10 @@ class SelfTestNotice(QtCore.QObject):
 
     # ------------------------------------------------------------ where it is
     def _look(self, colour):
-        self.chip.setStyleSheet(f"QPushButton#testchip {{ color: {colour}; background: {COLORS['field']}; border-radius: 4px; "
-                                "padding: 5px 10px; }"
-                                f"QPushButton#testchip:hover {{ background: {COLORS['hover']}; }}"
-                                f"QPushButton#testchip:focus {{ border: 1px solid {COLORS['gold']}; }}")
+        set_style(self.chip, "QPushButton#testchip { color: {%s}; background: {field}; border-radius: 4px; "
+                             "padding: 5px 10px; }"
+                             "QPushButton#testchip:hover { background: {hover}; }"
+                             "QPushButton#testchip:focus { border: 1px solid {gold}; }" % colour)
 
     def _place(self):
         tb = self.tabs.tabBar()

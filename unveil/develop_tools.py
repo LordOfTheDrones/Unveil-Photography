@@ -113,7 +113,7 @@ class SpotTool:
             X, Y = canvas.to_screen(x, y)
             R = max(3.0, r * z)
             sel = i == self.owner.selected_spot
-            color = COLORS.get("accent", "#4da3ff") if sel else "#ffffff"
+            color = COLORS["mark"] if sel else "#ffffff"
             _ring(p, X, Y, R, color, 2.0 if sel else 1.2)
             if sel and sx is not None:
                 SX, SY = canvas.to_screen(sx, sy)
@@ -387,7 +387,7 @@ class Histogram(QtWidgets.QWidget):
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
         full = self.rect().adjusted(1, 1, -1, -1)
         p.fillRect(QtCore.QRectF(full.left(), full.top(), full.width(), full.height() - p.fontMetrics().height() - 6),
-                   QtGui.QColor(COLORS["bg"]))
+                   QtGui.QColor(COLORS["dark"]))
         fm = p.fontMetrics()
         lab_h = fm.height() + 2
         r = QtCore.QRectF(full.left() + 2, full.top() + 6, full.width() - 4, full.height() - 8 - lab_h)
@@ -403,7 +403,7 @@ class Histogram(QtWidgets.QWidget):
             txt = SCOPE_LABELS[m]
             wtxt = fm.horizontalAdvance(txt)
             on = m == self.mode
-            p.setPen(QtGui.QColor(COLORS.get("accent", "#4da3ff") if on else COLORS["muted"]))
+            p.setPen(QtGui.QColor(COLORS["accent"] if on else COLORS["muted"]))
             p.drawText(QtCore.QPointF(x, y), txt)
             self._label_rects[m] = QtCore.QRectF(x - 3, y - fm.ascent() - 2, wtxt + 6, fm.height() + 4)
             x += wtxt + 14
@@ -411,7 +411,7 @@ class Histogram(QtWidgets.QWidget):
             lit = val > 0.0005
             col = QtGui.QColor("#ffffff" if lit else "#555a66")
             if self.show_clip:
-                col = QtGui.QColor(COLORS.get("accent", "#4da3ff"))
+                col = QtGui.QColor(COLORS["mark"])
             x = full.left() + 4 if left else full.right() - 4
             d = 1 if left else -1
             tri = QtGui.QPolygonF([QtCore.QPointF(x, full.top() + 4), QtCore.QPointF(x + d * 12, full.top() + 4),
@@ -569,7 +569,7 @@ class MaskTool:
         views = self._views()
         if self.new is not None:
             views.append((-1, self.new))
-        sel_color = COLORS.get("accent", "#4da3ff")
+        sel_color = COLORS["mark"]
         for i, v in views:
             pv = self.owner.preview_shape(i) if i >= 0 else None
             v = pv or v
@@ -664,7 +664,7 @@ class ObjectTool:
         for x, y, on in self.owner.object_points_view():
             X, Y = canvas.to_screen(x, y)
             p.setPen(_pen("#000000", 1.5))
-            p.setBrush(QtGui.QColor(COLORS.get("accent", "#4da3ff") if on else "#ff4040"))
+            p.setBrush(QtGui.QColor(COLORS["mark"] if on else "#ff4040"))
             p.drawEllipse(QtCore.QPointF(X, Y), self.R, self.R)
 
 

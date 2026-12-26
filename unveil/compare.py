@@ -14,7 +14,7 @@ from . import core
 from . import ir_thumbs as IT
 from . import shortcuts as SC
 from .widgets import (COLORS, ElideLabel, PhotoCanvas, WrapBar, accent, button, key_text, np_to_qimage, photo_hub,
-                      set_tip, tool_button)
+                      set_style, set_tip, tool_button)
 
 Qt = QtCore.Qt
 MOST = 6                          # photos side by side
@@ -82,7 +82,7 @@ class Pane(PhotoCanvas):
 
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
-        p.fillRect(self.rect(), QtGui.QColor(COLORS["bg"]))
+        p.fillRect(self.rect(), QtGui.QColor(COLORS["photo"]))
         img = self.full if self.full is not None and self._big_enough() else self.small
         if img is not None and self.size_img:
             w, h = self.size_img
@@ -103,7 +103,7 @@ class Pane(PhotoCanvas):
             p.drawImage(r, self.thumb, QtCore.QRectF(self.thumb.rect()))
             self._label(p, self.message, QtCore.QPointF(self.width() / 2, 12), 0.5)
         if self.message and (self.thumb is None or img is not None):
-            p.setPen(QtGui.QColor(COLORS["muted"]))
+            p.setPen(QtGui.QColor(COLORS["photo_text"]))
             p.drawText(self.rect(), Qt.AlignCenter | Qt.TextWordWrap, self.message)
         p.end()
 
@@ -141,7 +141,7 @@ class Card(QtWidgets.QFrame):
         self.stars = []
         if rate is not None:
             self.reject_lbl = QtWidgets.QLabel("Rejected")
-            self.reject_lbl.setStyleSheet(f"color: {COLORS['bad']}; padding-right: 6px;")
+            set_style(self.reject_lbl, "color: {bad}; padding-right: 6px;")
             foot.addWidget(self.reject_lbl)
             for n in range(1, 6):
                 b = QtWidgets.QToolButton()
@@ -162,8 +162,7 @@ class Card(QtWidgets.QFrame):
         self.show_rating()
 
     def set_active(self, on):
-        self.setStyleSheet(f"#card {{ border: 2px solid {COLORS['accent'] if on else COLORS['border']}; "
-                           f"background: {COLORS['panel']}; }}")
+        set_style(self, "#card { border: 2px solid " + ("{accent}" if on else "{border}") + "; background: {panel}; }")
 
     def show_rating(self):
         n = self.entry.get("rating") or 0
