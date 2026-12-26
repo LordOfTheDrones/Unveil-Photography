@@ -223,6 +223,7 @@ def main(argv=None):
         raise
     if argv[1:]:                              # a photo or folder given (e.g. from GIMP or "Open with")
         w.handle_paths(argv[1:])
+    w.open_work.start()                       # offers what was open if Unveil crashed
     code = app.exec()
     if w.start_next:                          # chosen in Settings: go on in another Python
         w.server.close()                      # (or the new Unveil would hand over to this one)

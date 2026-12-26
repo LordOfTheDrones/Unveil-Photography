@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import os
+import time
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -109,6 +110,7 @@ class EditsPart:
         else:                                   # changed outside Develop, such as by a paste in the Library
             self._undo = steps[:at + 1]
             self._committed = EH.Step(now, "Photo opened" if not saved else
+                                      "Recovered after a crash" if saved.get("recovered") else
                                       "Changed in the Library" if steps else "Edit so far")
         self._history_unsaved = False
         self._undo_buttons()
@@ -338,6 +340,29 @@ class EditsPart:
         self.autosave_timer.stop()
         self._commit_edit()
         self._autosave()
+
+    # ---- for restoring after a crash (restore_window.py)
+    def saving_name(self):
+        return Path(self._saving).name if self._saving else ""
+
+    def open_work(self):
+        """The open photo, and its edit if that isn't saved yet."""
+        if self.loading and not self._keep_view:
+            return {"path": self._loading_path, "loading": True}
+        if self.src is None or not self._settings_path:
+            return None
+        d = {"path": str(self.src_info.get("original") or self._settings_path)}
+        if self.loading:                            # read again with other settings
+            d["loading"] = True
+        if (self.autosave_timer.isActive() or self._remember_error) and not self._suspend_autosave \
+                and not self.provisional:
+            snap = self._snapshot()
+            if self._baseline is None or not DS.same(snap, self._baseline):
+                d.update(edit=snap, edit_of=self._settings_path, edit_at=time.time())
+        return d
+
+    def restore_work(self, d):
+        self.load(d["path"])
 
     def busy_tasks(self):
         out = []

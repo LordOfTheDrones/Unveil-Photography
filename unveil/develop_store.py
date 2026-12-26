@@ -33,6 +33,17 @@ def exists(path):
         return False
 
 
+def saved_at(path):
+    """When the photo's settings were last written (seconds, as time.time()); 0: there are none that
+    can be read."""
+    if get(path) is None:
+        return 0
+    try:
+        return _file(path).stat().st_mtime
+    except OSError:
+        return 0
+
+
 def get(path):
     try:
         d = read_json(_file(path), log=core.alog)

@@ -10990,6 +10990,240 @@ def _():
     return f"changing took {took:.2f} s"
 
 
+@check("Open work after a crash: what is kept, two crashes in a row, the last change to an edit, damaged files")
+def _open_work_file():
+    from unveil import develop_store as DS, open_work as OW
+    now, before = OW._now_path(), OW._before_path()
+    photo = TMP / "openwork" / "IR_0001.tif"
+    photo.parent.mkdir(exist_ok=True)
+    photo.write_bytes(b"x")
+
+    def wait(cond):
+        t = time.time()
+        while time.time() - t < 10 and not cond():
+            time.sleep(0.01)
+        return cond()
+    edit = {"params": dict(C.default_params(), exposure=0.5), "look": "", "steps": []}
+    try:
+        assert OW.left_over() is None, "nothing was open"
+        k = OW.Keeper()
+        k.keep({"Clean": {"files": [str(photo), str(photo) + "-gone"]}}, ["Printing 3 more photos"])
+        assert wait(now.exists)
+        k.end()
+        assert not now.exists() and OW.left_over() is None, "closed as it should be"
+        k.keep({"Clean": {"files": ["x"]}})
+        time.sleep(0.05)
+        assert not now.exists(), "written after the end"
+        # a crash, and another one before the user has decided
+        OW.write({"tabs": {"Clean": {"files": [str(photo), str(photo) + "-gone"], "running": {"mode": "fix", "done": 5, "total": 14}},
+                           "Develop": {"path": "old.tif"}, "Somewhere": {"a": 1}}, "running": ["Printing 3 more photos"]})
+        work = OW.left_over()
+        assert set(work["tabs"]) == {"Clean", "Develop"} and before.exists() and not now.exists()
+        assert OW.left_over()["running"] == ["Printing 3 more photos"], "asked again after a start that ended well"
+        OW.write({"tabs": {"Develop": {"path": str(photo), "loading": True}}, "running": []})
+        work = OW.left_over()
+        assert set(work["tabs"]) == {"Clean", "Develop"} and work["tabs"]["Develop"]["path"] == str(photo)
+        said = {tab: (text, tick) for tab, text, tick in OW.rows(OW.look(work))}
+        assert said["Develop"][1] is False and "just opening" in said["Develop"][0], "opening it may be what went wrong"
+        assert said["Clean"] == ("1 file picked, 1 file can't be found now, cleaning had got to 5 of 14", True), said
+        gone = OW.look({"tabs": {"Develop": {"path": "nowhere.tif"}}, "running": []})
+        assert OW.rows(gone)[0][2] is None
+        OW.forget()
+        assert OW.left_over() is None
+        # the last change to an edit: only if the photo's own settings are older
+        for at, saved, want in ((0, None, 0.5), (60, 0.1, 0.5), (-60, 0.1, 0.1)):
+            DS.forget(photo)
+            if saved is not None:
+                DS.put(photo, dict(edit, params=dict(edit["params"], exposure=saved)))
+            OW.write({"tabs": {"Develop": {"path": str(photo), "edit": edit, "edit_of": str(photo),
+                                           "edit_at": time.time() + at}}, "running": []})
+            OW.left_over()
+            assert DS.get(photo)["params"]["exposure"] == want, (at, saved)
+            assert bool(DS.get(photo).get("recovered")) == (want == 0.5)
+        OW.forget()
+        # files a power cut or another version left behind
+        for text in ("\0" * 300, "[1]", '{"tabs": 3, "running": 5, "when": "x"}', '{"tabs": {"Clean": 4}}'):
+            now.write_text(text)
+            assert OW.left_over() is None, text[:20]
+        OW.write({"tabs": {"Develop": {"path": 5, "edit": 1}, "Clean": {"files": 7}, "Review": {"at": 3}}, "running": []})
+        assert OW.left_over()["tabs"]
+        OW.rows(OW.left_over())
+        long = OW._short("C:\\Users\\Nobody\\" + "Infrared" * 20 + "\\Trip")
+        assert len(long) == 58 and long.startswith("C:") and long.endswith("Trip"), "it would be cut off in the window"
+        t = time.mktime((2026, 12, 26, 14, 5, 0, 0, 0, -1))
+        assert OW.when({"when": t}, t + 60) == "today at 14:05" and OW.when({"when": t}, t + 86400) == "yesterday at 14:05"
+        assert OW.when({"when": t}, t + 5 * 86400) == "on 26 December at 14:05" and OW.when({"when": 0}) == ""
+    finally:
+        DS.forget(photo)
+        for f in (now, before, now.with_name(now.name + ".bad")):
+            f.unlink(missing_ok=True)
+
+
+_CRASH = r'''
+import os, sys, time
+from pathlib import Path
+prog, data, photos = sys.argv[1], Path(sys.argv[2]), sys.argv[3:]
+sys.path[:0] = [prog, prog + "/engine"]
+import ir_hotpixel_fix as H
+H.app_data_dir = lambda: data
+from unveil import core
+core.data_dir = lambda: data
+from PySide6 import QtWidgets
+app = QtWidgets.QApplication([])
+from unveil.app import MainWindow
+w = MainWindow()
+w.server.close()
+w.show()
+def wait(cond, what, secs=40):
+    t = time.time()
+    while not cond():
+        app.processEvents()
+        time.sleep(0.01)
+        if time.time() - t > secs:
+            sys.exit("took too long: " + what)
+wait(lambda: w.review.recs is not None, "review")
+w.open_work.start()
+w.clean.add_paths(photos)
+w.combine.stack_list.addItems(photos)
+w.combine.edits["ir"].setText(photos[0])
+w.library.open_folder(Path(photos[0]).parent)
+wait(lambda: w.library.grid.count() == 3, "library")
+w.library._select_rows([0, 2])
+w.library.search.setText("IR")
+dv = w.develop
+dv.load(photos[1])
+wait(lambda: not dv.loading and dv.src is not None, "photo")
+dv.sliders["exposure"].set_value(0.7, quiet=False)
+dv.flush_settings()
+dv.autosave_timer.setInterval(10 ** 6)                 # the crash comes before the next change is saved
+dv.sliders["contrast"].set_value(33, quiet=False)
+w.open_work.look()
+wait(lambda: '"edit"' in (data / "open_work.json").read_text() if (data / "open_work.json").exists() else False, "file")
+print("crash", flush=True)
+os._exit(9)
+'''
+
+
+@check("Open work after a crash: a killed Unveil's tabs are offered and restored, closing leaves nothing (needs Qt)")
+def _open_work_crash():
+    import subprocess
+    try:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 is not installed in this Python")
+    from unveil import develop_store as DS, open_work as OW
+    from unveil.app import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def wait(cond, secs=40):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            if cond():
+                return True
+            time.sleep(0.01)
+        return False
+    d = TMP / "crashed"
+    d.mkdir(exist_ok=True)
+    photos = [d / f"IR_{i}.png" for i in range(3)]
+    for i, f in enumerate(photos):
+        cv2.imwrite(str(f), cv2.cvtColor(scene(600, 400, 40 + i), cv2.COLOR_RGB2BGR))
+    code = TMP / "crash_unveil.py"
+    code.write_text(_CRASH, encoding="utf-8")
+    was = {k: core.load_state().get(k) for k in ("combine", "library_folder", "library_album")}
+    core.flush_state()
+    core.save_state({"combine": {}})
+    r = subprocess.run([sys.executable, str(code), str(PROG), str(core.data_dir()), *map(str, photos)],
+                       capture_output=True, text=True, timeout=150, creationflags=0x08000000 if os.name == "nt" else 0)
+    assert r.returncode == 9 and "crash" in r.stdout, r.stdout[-500:] + r.stderr[-1500:]
+    assert (core.data_dir() / "open_work.lock").exists(), "the crash left its lock"
+
+    windows = []
+
+    def start():
+        w = MainWindow()
+        windows.append(w)
+        w.server.close()
+        w.show()
+        app.processEvents()
+        w.open_work.start()
+        return w
+    try:
+        w = start()
+        assert w.open_work.keeper is not None, "a crashed Unveil counts as running"
+        assert wait(lambda: w.open_work.dialog is not None)
+        q = w.open_work.dialog
+        assert set(q.checks) == {"Develop", "Clean", "Library", "Combine"} and len(q.chosen()) == 4, q.chosen()
+        assert w.develop.src is None and not w.clean.files, "nothing happens before the answer"
+        q.reject()                                               # ask next time
+        assert OW._before_path().exists()
+        w.close()
+        assert not OW._now_path().exists()
+        w = start()
+        assert wait(lambda: w.open_work.dialog is not None), "asked again"
+        q = w.open_work.dialog
+        for c in q.checks.values():
+            c.setChecked(False)
+        assert not q.go.isEnabled()
+        for c in q.checks.values():
+            c.setChecked(True)
+        q.go.click()
+        assert "Restored" in w.status_text() or w.develop.loading
+        assert OW._read(OW._now_path())["tabs"]["Develop"]["loading"], "not written down before the photo was opened"
+        dv = w.develop
+        assert wait(lambda: not dv.loading and dv.src is not None)
+        assert Path(dv.src_info["path"]) == photos[1]
+        assert dv.params["exposure"] == 0.7 and dv.params["contrast"] == 33, "the change that wasn't saved yet"
+        assert dv._committed.what == "Recovered after a crash", dv._committed.what
+        dv.undo()
+        assert dv.params["exposure"] == 0.7 and dv.params["contrast"] != 33, "undo goes back to what was saved"
+        assert [Path(f) for f in w.clean.files] == photos and w.clean.file_list.count() == 3
+        assert w.combine._stack_files() == list(map(str, photos)) and w.combine.edits["ir"].text() == str(photos[0])
+        assert wait(lambda: len(w.library._selected()) == 2), "selected in the Library"
+        assert {Path(e["path"]) for e in w.library._selected()} == {photos[0], photos[2]}
+        assert w.library.search.text() == "IR" and w.library.folder == d
+        w.open_work.look()
+        assert wait(lambda: len(OW._read(OW._now_path())["tabs"]) == 4), "what was restored is kept for a next crash"
+        # a second Unveil at the same time (the first didn't answer) leaves it all alone
+        other = start()
+        assert other.open_work.keeper is None and other.open_work.dialog is None and OW._now_path().exists()
+        other.close()
+        assert OW._now_path().exists()
+        w.close()
+        assert not OW._now_path().exists() and not OW._before_path().exists()
+        w = start()
+        assert not wait(lambda: w.open_work.dialog is not None, 0.5), "it was closed as it should be"
+        # cleaning that was cut off says how to go on, and starts nothing
+        w.clean.restore_work({"running": {"mode": "fix", "done": 5, "total": 14}})
+        assert w.clean.run_lbl.text().startswith("Cleaning had got to 5 of 14 when Unveil stopped. Click Clean")
+        assert not w.clean.runner.busy
+        # Review: only what differs from what it shows by itself is open work
+        assert "Review" not in OW._read(OW._now_path())["tabs"]
+        first = w.review.open_work()
+        w.review.restore_work(dict(first, folder=str(d), sort="File name"))
+        assert w.review.open_work() == dict(first, folder=str(d), sort="File name")
+        # only something to know: one button
+        from unveil.restore_window import RestoreDialog
+        q = RestoreDialog(w, {"tabs": {}, "running": ["Printing 3 more photos"], "when": 0})
+        assert q.go.isHidden() and q.no.text() == "OK"
+        q.no.click()
+        assert q.answer == "forget"
+        w.close()
+    finally:
+        for w in windows:
+            w.develop.flush_settings()
+            w.open_work.end()
+            w.close()
+            w.deleteLater()
+        for f in photos:
+            DS.forget(f)
+        for f in (OW._now_path(), OW._before_path()):
+            f.unlink(missing_ok=True)
+        core.save_state(was)
+        app.processEvents()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

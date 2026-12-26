@@ -142,6 +142,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         from .midi_control import MidiControl            # knobs and buttons of a MIDI controller
         self.midi = MidiControl(self)
+        from .restore_window import OpenWork             # what was open when Unveil crashed
+        self.open_work = OpenWork(self)
 
         step("gimp")
         # GIMP round trip: heartbeat so the plugin knows we're running; inbox for returned photos
@@ -444,6 +446,7 @@ class MainWindow(QtWidgets.QMainWindow):
         except Exception:
             pass
         core.flush_state()
+        self.open_work.end()                      # closed as it should be: nothing to restore
         core.alog(f"{core.APP_NAME} closed")
         super().closeEvent(e)
 

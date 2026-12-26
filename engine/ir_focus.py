@@ -38,7 +38,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from ir_files import read_json
+from ir_files import read_json, write_text
 
 VERSION = 4
 WORK_SIZE = 1000          # long side of the analysed copy, px
@@ -1360,9 +1360,7 @@ class FocusStore:
         self.data = {k: v for k, v in read_json(self.path).items() if isinstance(v, dict)}
 
     def save(self):
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, separators=(",", ":")), encoding="utf-8")
-        os.replace(tmp, self.path)
+        write_text(self.path, json.dumps(self.data, separators=(",", ":")))
 
     @staticmethod
     def key(src):

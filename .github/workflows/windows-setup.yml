@@ -48,6 +48,13 @@ jobs:
           echo ["Setup window: its parts fit together, what was ticked is what is installed, failures say what to do"]> "%RUNNER_TEMP%\only.json"
           set /p PY=<setup\python_path.txt
           "%PY%" tests\run_tests.py --only "%RUNNER_TEMP%\only.json"
+      - name: Open work after a crash (a real Unveil is killed and started again)
+        shell: cmd
+        working-directory: Unveil folder
+        run: |
+          echo ["Open work after a crash: what is kept, two crashes in a row, the last change to an edit, damaged files", "Open work after a crash: a killed Unveil's tabs are offered and restored, closing leaves nothing (needs Qt)"]> "%RUNNER_TEMP%\only.json"
+          set /p PY=<setup\python_path.txt
+          "%PY%" tests\run_tests.py --only "%RUNNER_TEMP%\only.json"
       - name: The pictures, as text in this log
         if: always()
         shell: powershell

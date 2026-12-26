@@ -56,6 +56,8 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [ ] Open HEIC and HIF photos: Unveil reads their keywords and stars, but can't show or develop them yet (M)
 - [x] Export: colour space, sharpening, watermark and metadata choices (M)
 - [x] Customisable shortcuts (S-M)
+- [x] After a crash of Unveil or the computer, offer to restore the open work in the tabs (M, 1.26)
+- [ ] Restore, later: windows that were open on top of the tabs (Print, Rename, People), the zoom, and going on by itself with cleaning or developing that was cut off (M)
 
 ## Optional extras
 
