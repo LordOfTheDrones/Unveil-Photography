@@ -126,6 +126,18 @@ def sharpen(img, target, strength="standard"):
         return img
     radius, amount = SHARPEN[target]
     amount *= STRENGTH[strength]
+    out = np.empty_like(img)
+    h, m = img.shape[0], 16                  # (the blur reaches 7 rows)
+
+    def band(y0):
+        a, b = max(0, y0 - m), min(h, y0 + 256 + m)
+        out[y0:y0 + 256] = _sharpen(img[a:b], radius, amount)[y0 - a:y0 - a + 256]
+    with ThreadPoolExecutor(4, thread_name_prefix="sharpen") as ex:
+        list(ex.map(band, range(0, h, 256)))
+    return out
+
+
+def _sharpen(img, radius, amount):
     y = C.luma(img)
     d = y - cv2.GaussianBlur(y, (0, 0), radius)
     a = np.abs(d)

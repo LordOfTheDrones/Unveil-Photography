@@ -36,7 +36,7 @@ def pack_ifd(entries, start):
     return head + struct.pack("<I", 0) + data
 
 
-def write_rgb16(path, rgb, level=4, workers=None, main_tags=(), exif_tags=()):
+def write_rgb16(path, rgb, level=2, workers=None, main_tags=(), exif_tags=()):
     """Write an (h, w, 3) uint16 RGB array (or (h, w) grey) as a little-endian TIFF.
     main_tags, exif_tags: more to put in the file (colour profile, camera, copyright...),
     as [(tag, type, count, value as little-endian bytes)]."""

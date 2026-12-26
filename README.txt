@@ -23,6 +23,13 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.27
+  Less memory, and quicker
+  - Cleaning and opening RAW photos needs less than half the memory, and saving from Develop
+    about a third less. Computers with little memory can clean more photos at once.
+  - Cleaning and saving take less time. How much depends on the computer.
+  - Your photos and saved edits come out the same as before.
+
 New in 1.25
   A tidier folder
   - The scripts are in engine\ and the .bat files for tracking down problems in tools\, so

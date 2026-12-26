@@ -4290,6 +4290,71 @@ def _():
     return "same result as the one-plane-at-a-time version"
 
 
+@check("less memory: working in strips gives the same photo as all at once, with a fraction of the memory")
+def _():
+    import tracemalloc
+    import types
+    import ir_export as X
+    rng = np.random.default_rng(12)
+    h, w = 1502, 1000
+    mosaic = np.clip(cv2.GaussianBlur(rng.normal(3000, 900, (h, w)), (0, 0), 2) + rng.normal(0, 60, (h, w)), 0,
+                     4095).astype(np.uint16)
+    mosaic[rng.integers(0, h, 400), rng.integers(0, w, 400)] = 4095
+    cols = np.tile(np.array([[0, 1], [3, 2]], np.uint8), (h // 2, w // 2))
+    raw = types.SimpleNamespace(
+        raw_image_visible=mosaic, raw_colors_visible=cols, black_level_per_channel=[100, 101, 99, 100], white_level=4095,
+        color_desc=b"RGBG", camera_whitebalance=[2.1, 1.0, 1.4, 1.0], sizes=types.SimpleNamespace(flip=6),
+        rgb_xyz_matrix=np.array([[0.8, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.1, 0.2, 0.7], [0, 0, 0]]))
+
+    def everything():
+        m = mosaic.copy()
+        H.clamp_impulses(m)
+        photo = H.render_bayer(raw, 16, headroom=2.0, soft_gamut=True)
+        out = {"spikes": m, "colour": photo, "8 bit": H.render_bayer(raw, 8, auto_bright=True, bright=1.2),
+               "grey": H.render_mono(raw, 16), "noise": H.denoise(photo), "noise, 8 bit": H.denoise(C.to_u8(photo)),
+               "high quality": H.denoise_hq(photo[:600, :800])}
+        assert out["colour"].shape == (w, h, 3), "turned upright"
+        return out
+    strips = everything()
+    keep = H.in_strips
+    try:
+        H.in_strips = lambda fn, n, *a, **k: fn(0, n)           # the whole photo at once
+        whole = everything()
+    finally:
+        H.in_strips = keep
+    for k, v in whole.items():
+        assert np.array_equal(v, strips[k]), k
+    # odd sizes: the pyramid's levels don't halve evenly
+    odd = strips["colour"][:701, :555].copy()
+    got = H.denoise(odd)
+    try:
+        H.in_strips = lambda fn, n, *a, **k: fn(0, n)
+        assert np.array_equal(got, H.denoise(odd))
+    finally:
+        H.in_strips = keep
+    f = strips["colour"].astype(np.float32) / 65535
+    assert np.array_equal(X.sharpen(f, "matte"), X._sharpen(f, *X.SHARPEN["matte"]))
+    assert np.array_equal(C.to_u8(f), (f * 255 + 0.5).astype(np.uint8))
+    # the lookup, with and without OpenCV 5's quicker one
+    table = np.arange(65536, dtype=np.float32) / 7
+    had = H._LUT.get("cv")
+    try:
+        quick = H.look_up(strips["colour"], table)
+        H._LUT["cv"] = False
+        assert np.array_equal(quick, H.look_up(strips["colour"], table))
+    finally:
+        H._LUT["cv"] = had
+    big = np.repeat(np.repeat(strips["colour"], 2, 0), 2, 1)
+    tracemalloc.start()
+    try:
+        H.denoise(big, threads=4)
+        used = tracemalloc.get_traced_memory()[1] / (4 * h * w)
+    finally:
+        tracemalloc.stop()
+    assert used < 45, used                               # (all at once: 74)
+    return f"noise reduction: {used:.0f} bytes a pixel"
+
+
 @check("CPU cores: shared between photos and threads; noise reduction the same on any number of cores")
 def _():
     import os as _os
@@ -4305,8 +4370,8 @@ def _():
         assert H.plan_cores(raws[:1], cpu_cores=4) == (1, 4)
         assert H.plan_cores(raws, workers=2, cpu_cores=8) == (2, 4)
         assert H.plan_cores(raws, cpu_cores=99) == (16, 1)
-        H.available_memory_gb = lambda: 5.0                      # memory for 2 RAWs at once
-        assert H.plan_cores(raws) == (2, 7), H.plan_cores(raws)
+        H.available_memory_gb = lambda: 5.0                      # memory for 3 RAWs at once
+        assert H.plan_cores(raws) == (3, 5), H.plan_cores(raws)
     finally:
         _os.cpu_count, H.available_memory_gb = real_cpu, real_mem
     rng = np.random.default_rng(4)

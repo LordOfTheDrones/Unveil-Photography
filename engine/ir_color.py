@@ -42,7 +42,8 @@ def _lut(img, table):
     # NaN -> 0, above 1 -> the last entry: the table is padded to 65536)
     a = np.asarray(img, np.float32)
     idx = cv2.multiply(a.reshape(-1, 1) if a.ndim < 2 else a, float(_N - 1), dtype=cv2.CV_16U)
-    return table.take(idx).reshape(a.shape)
+    import ir_hotpixel_fix as H
+    return H.look_up(idx, table).reshape(a.shape)
 
 
 def to_linear(img):
@@ -237,6 +238,18 @@ def to_u16(img):
             list(ex.map(band, range(0, h, 256)))
     else:
         band(0) if h <= 256 else [band(y) for y in range(0, h, 256)]
+    return out
+
+
+def to_u8(img, rows=256):
+    """The photo in 8 bits, rounded, in bands (no big temporaries). uint8 comes back as it is."""
+    if img.dtype == np.uint8:
+        return img
+    out = np.empty(img.shape, np.uint8)
+    for y in range(0, img.shape[0], rows):
+        part = img[y:y + rows]
+        out[y:y + rows] = (part.astype(np.uint32) + 128) // 257 if img.dtype == np.uint16 else \
+            np.clip(part, 0, 1) * 255 + 0.5
     return out
 
 
@@ -1629,10 +1642,11 @@ def measured_part(steps):
     return out
 
 
-RENDER_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 1))   # strips coloured at once (memory: ~0.5 GB each)
+RENDER_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 1))   # strips coloured at once
 
 
-BAND_PIXELS = 14_000_000           # pixels worked on at once per band (~65 bytes each while a step runs)
+BAND_PIXELS = 14_000_000           # most pixels worked on at once per band (~65 bytes each while a step runs)
+STRIP_PIXELS = 2_000_000           # as few as this where the step's margin is small (~130 MB)
 
 
 def render_full(src_u, steps, ctx, rows=None, progress=None, workers=None):
@@ -1663,6 +1677,12 @@ def run_steps_banded(img, steps, ctx, lo=0, hi=None, workers=None):
     return _run_banded(np.ascontiguousarray(img, np.float32), steps, c, lo, hi, None, None, workers)
 
 
+def _has_glow(s):
+    """Glow's blur is worked out on a smaller copy of each band, so other bands change its last
+    decimals: saved edits keep the bands they were made with."""
+    return s.get("op") == "glow" or any(_has_glow(t) for t in s.get("steps") or [])
+
+
 def _run_banded(cur, steps, c, lo_all, hi_all, rows, progress, workers):
     h, w = cur.shape[:2]
     full_w = c.get("full_width", w)
@@ -1682,6 +1702,7 @@ def _run_banded(cur, steps, c, lo_all, hi_all, rows, progress, workers):
         i = j
     if not units:
         return cur
+    own = False
     pool = None
     if workers > 1 and h >= 512:
         from concurrent.futures import ThreadPoolExecutor
@@ -1700,6 +1721,8 @@ def _run_banded(cur, steps, c, lo_all, hi_all, rows, progress, workers):
                     nb += 1
                 if pool is not None and nb < workers and h // workers >= max(256, m):
                     nb = workers
+                if not rows and not _has_glow(s0):   # smaller still, as long as the margins stay a small part
+                    nb = max(nb, h // max(256, 4 * m, STRIP_PIXELS // max(w, 1)))
                 step_rows = -(-h // nb)
                 bands = [(y0, min(h, y0 + step_rows)) for y0 in range(0, h, step_rows)]
             if len(bands) == 1:
@@ -1707,7 +1730,9 @@ def _run_banded(cur, steps, c, lo_all, hi_all, rows, progress, workers):
                 if progress:
                     progress((k + 1) / len(units))
                 continue
-            nxt = np.empty((h, w, 3), np.float32)
+            # steps that look at each pixel alone can write over the photo, once it is a copy of its own
+            nxt = cur if own and m == 0 else np.empty((h, w, 3), np.float32)
+            own = True
 
             def band(b, lo=lo, hi=hi, m=m, src=cur, dst=nxt):
                 y0, y1 = b
@@ -1756,11 +1781,7 @@ def save_result(path, img, src_path=None, quality=95, icc=b"", tags=None, keep_t
         data = to_u16(img)
         ok = write_picture(tmp, cv2.cvtColor(data, cv2.COLOR_RGB2BGR))
     else:
-        if img.dtype == np.uint16:
-            data = ((img.astype(np.uint32) + 128) // 257).astype(np.uint8)
-        else:
-            data = (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)
-        ok = write_picture(tmp, cv2.cvtColor(data, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
+        ok = write_picture(tmp, cv2.cvtColor(to_u8(img), cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
     if ok and (icc or tags or xmp) and ext not in (".tif", ".tiff"):
         import ir_export
         ir_export.embed(tmp, icc, ir_export.exif_block(*tags) if tags else b"", xmp)
