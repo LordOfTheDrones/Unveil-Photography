@@ -80,6 +80,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from ir_datadir import app_data_dir
 from ir_files import plain_reason, write_picture
 
 RGB_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
@@ -1419,20 +1420,6 @@ def type_label(f):
 
 def file_kind(f):
     return "video" if is_video(f) else "raw" if is_raw(f) else "image"
-
-
-def app_data_dir():
-    """Where settings, logs and learned speeds live:
-    Windows %APPDATA%\\IR Hotpixel Cleaner, Linux ~/.config/ir-hotpixel-cleaner
-    (or $XDG_CONFIG_HOME), macOS ~/Library/Application Support/IR Hotpixel Cleaner."""
-    if os.environ.get("APPDATA"):
-        return Path(os.environ["APPDATA"]) / "IR Hotpixel Cleaner"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "IR Hotpixel Cleaner"
-    if sys.platform.startswith("linux"):
-        base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-        return Path(base) / "ir-hotpixel-cleaner"
-    return Path.home() / "IR Hotpixel Cleaner"
 
 
 def speed_path():

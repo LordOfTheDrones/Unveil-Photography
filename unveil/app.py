@@ -65,6 +65,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, progress=None):
         super().__init__()
         step = progress or (lambda key, text=None: None)       # start-up splash (boot.py)
+        self.start_next = None                                 # (what, which Python) once this window has closed
         self.setWindowTitle(core.APP_NAME)
         self.setAcceptDrops(True)
         for name in ("unveil.ico", "unveil.png", "icon.png"):
@@ -78,6 +79,8 @@ class MainWindow(QtWidgets.QMainWindow):
         from .clean_tab import CleanTab
         from .review_tab import ReviewTab
         from .develop_tab import DevelopTab
+        from .self_test_notice import SelfTestNotice
+        from .self_test_panel import FIRST_AFTER
         from .settings_tab import SettingsTab
         from .widgets import guard_all, hbox, set_style
 
@@ -168,6 +171,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.busy_lbl = QtWidgets.QLabel("")
         self.statusBar().addPermanentWidget(self.busy_lbl)
         self.statusBar().addPermanentWidget(self.printing.stop_btn)
+        test = self.settings_tab.self_test
+        self.test_notice = SelfTestNotice(self.tabs)
+        self.test_notice.reportWanted.connect(test.show_report)
+        test.began.connect(self.test_notice.begin)
+        test.progressed.connect(self.test_notice.progress)
+        test.stopped.connect(self.test_notice.stop)
+        test.ended.connect(self._self_test_ended)
+        QtCore.QTimer.singleShot(FIRST_AFTER * 1000, self._self_test_first)
         self.pending_close_btn = QtWidgets.QPushButton("Closing when finished \u2013 keep open")
         self.pending_close_btn.setToolTip(f"{core.APP_NAME} will close by itself when the work in progress "
                                           "has finished. Click to keep it open.")
@@ -200,6 +211,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def status_text(self):
         return self.status_lbl.text()
+
+    def _self_test_first(self):
+        if self.isVisible():
+            self.settings_tab.self_test.first_time()
+
+    def _self_test_ended(self, ok, line, secs):
+        self.test_notice.end(ok, line)
+        self.notifier.finished("Self-test finished" if ok else "The self-test found a problem", line, secs, warn=not ok)
 
     def set_busy(self, on):
         self.busy_lbl.setText("Cleaning..." if on else "")
@@ -344,6 +363,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return "now" if clicked is now else "later" if (later is not None and clicked is later) else "keep"
 
     def _cancel_pending_close(self):
+        self.start_next = None
         if hasattr(self, "idle_timer"):
             self.idle_timer.stop()
         self.pending_close_btn.hide()
@@ -388,6 +408,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 choice = self._ask_close(tasks)
                 core.alog(f"Close asked while busy ({'; '.join(t for t, _ in tasks)}): {choice}")
                 if choice == "keep":
+                    self.start_next = None
                     if hasattr(self, "idle_timer"):
                         self.idle_timer.stop()
                     self.pending_close_btn.hide()
@@ -410,6 +431,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.settings_tab.maplearn.stop.set()
                 if self.develop._video_stop is not None:
                     self.develop._video_stop.set()
+        self.settings_tab.self_test.stop()
         self.midi.stop()
         self._upgrade_stop.set()                  # the quiet blur-check update picks up next time
         core.save_state({"geometry": bytes(self.saveGeometry().toBase64()).decode()})

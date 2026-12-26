@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -47,15 +48,44 @@ def clear_heartbeat():
         pass
 
 
-def version(exe):
-    """'3.2.8' (or '' if GIMP doesn't answer)."""
+def version(exe, windows=os.name == "nt"):
+    """'3.2.8' ('3.2' if only its name tells, '' if nothing does). On Windows gimp-3.exe has a window and
+    no output, so it can't be asked: its version is read from the file, or its console twin answers."""
+    exe = Path(exe)
+    if not windows:
+        return _asked(exe)
+    v = _in_file(exe)
+    if not v:
+        twin = exe.with_name(re.sub(r"^gimp(?!-console)", "gimp-console", exe.name, flags=re.I))
+        v = _asked(twin) if twin.is_file() else ""
+    if not v:
+        m = re.search(r"gimp(?:-console)?-(\d+\.\d+)", exe.name, re.I)
+        v = m.group(1) if m else ""
+    return v
+
+
+def _asked(exe):
+    """What the program itself says."""
     try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=90,
+        out = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL,
                              creationflags=0x08000000 if os.name == "nt" else 0).stdout
         m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", out)
         return m.group(0) if m else ""
     except Exception:
         return ""
+
+
+def _in_file(exe):
+    """The version in a Windows program file (its VS_FIXEDFILEINFO: a signature, then the numbers)."""
+    try:
+        data = exe.read_bytes()
+    except OSError:
+        return ""
+    at = data.find(b"\xbd\x04\xef\xfe\x00\x00\x01\x00")
+    if at < 0 or len(data) < at + 16:
+        return ""
+    high, low = struct.unpack_from("<II", data, at + 8)
+    return f"{high >> 16}.{high & 0xFFFF}.{low >> 16}" if high >> 16 else ""
 
 
 def config_dirs(ver):

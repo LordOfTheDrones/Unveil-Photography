@@ -30,7 +30,8 @@ class ModelDialog(QtWidgets.QDialog):
         lay.setSpacing(10)
         lay.addWidget(hint((why + " " if why else "") + f"{pack.label}: a download of about "
                            f"{mb(pack.missing_bytes())}, once."))
-        lay.addWidget(hint("Everything runs on this computer. Your photos aren't sent anywhere."))
+        lay.addWidget(hint("This is optional: you don't have to install or use it, and the rest of Unveil works without it. "
+                           "It runs on this computer, and your photos aren't sent anywhere."))
         lay.addWidget(hint(pack.about()))
         self.bar = QtWidgets.QProgressBar()
         self.bar.setRange(0, 1000)
@@ -98,6 +99,9 @@ class ModelDialog(QtWidgets.QDialog):
 
 def ensure(parent, pack, why=""):
     """Whether a pack can be used, after offering to download it. why: a sentence shown first."""
+    if not pack.works_here:
+        QtWidgets.QMessageBox.information(parent, pack.label, models.not_here())
+        return False
     return pack.ready() or ModelDialog(parent, pack, why).exec() == QtWidgets.QDialog.Accepted
 
 
@@ -129,8 +133,11 @@ class ModelList(QtWidgets.QWidget):
             lbl, btn = self.rows[name]
             on = pack.ready()
             size = sum(f.size for f in pack.files if f.url)
-            lbl.setText(f"Downloaded ({mb(size)})" if on else f"Not downloaded ({mb(pack.missing_bytes())})")
-            btn.setText("Remove" if on else "Download...")
+            here = any(models.have(f) for f in pack.files if f.url)
+            lbl.setText(f"Off with {models.PY.called()}" if not pack.works_here else
+                        f"Downloaded ({mb(size)})" if on else f"Not downloaded ({mb(pack.missing_bytes())})")
+            btn.setText("Remove" if on or not pack.works_here and here else "Download...")
+            btn.setEnabled(pack.works_here or here)
             btn.setAccessibleName(f"{btn.text().rstrip('.')} {pack.label}")
             lbl.setToolTip(pack.about())
         n = models.Missing().missing_bytes()
@@ -142,7 +149,7 @@ class ModelList(QtWidgets.QWidget):
         self.refresh()
 
     def _press(self, pack):
-        if not pack.ready():
+        if not pack.ready() and pack.works_here:
             ModelDialog(self, pack).exec()
         elif QtWidgets.QMessageBox.question(self, pack.label, f"Remove the files of {pack.label}? You can "
                                             "download them again later.") \

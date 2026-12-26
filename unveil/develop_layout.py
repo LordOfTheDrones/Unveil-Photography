@@ -10,6 +10,7 @@ from . import export_opts as EO
 from . import library as LB
 from . import develop_tools as DTL
 from . import batch as BT
+from . import smart_masks as SM
 from .core import C
 from .develop_panels import Filmstrip, LookBrowser, ToolStrip
 from .export_panel import ExportChoices
@@ -527,12 +528,17 @@ class LayoutPart:
             ("Brush", "brush", "New adjustment: paint where it applies"),
             ("Range", None, "New adjustment chosen only by colour or brightness (e.g. the sky's blue channel)"))]))
         s.form.itemAtPosition(s.form.rowCount() - 1, 0).widget().setStyleSheet("QPushButton { padding: 6px 2px; }")
-        s.row(even(4, *[button(t, lambda _=False, k=k: self.add_smart(k), tip) for t, k, tip in (
+        self.smart_btns = [button(t, lambda _=False, k=k: self.add_smart(k), tip) for t, k, tip in (
             ("Sky", "sky", "New adjustment on the sky, found for you"),
             ("Subject", "subject", "New adjustment on what the photo is of, found for you"),
             ("Background", "background", "New adjustment on everything but the subject"),
-            ("Object", "object", "New adjustment on one thing: drag a box around it, or click it"))]))
+            ("Object", "object", "New adjustment on one thing: drag a box around it, or click it"))]
+        s.row(even(4, *self.smart_btns))
         s.form.itemAtPosition(s.form.rowCount() - 1, 0).widget().setStyleSheet("QPushButton { padding: 6px 2px; }")
+        if not SM.PACK.works_here:
+            for b in self.smart_btns:
+                b.setEnabled(False)
+                set_tip(b, SM.models.not_here())
         self.adj_list = QtWidgets.QListWidget()
         self.adj_list.setFixedHeight(96)
         self.adj_list.setAccessibleName("Adjustments")

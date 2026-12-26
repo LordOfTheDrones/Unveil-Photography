@@ -594,12 +594,13 @@ class LibraryTab(QtWidgets.QWidget):
                 outs = LB.cleaned_outputs_of(main, cleaned) + (LB.cleaned_outputs_of(twin, cleaned) if twin else [])
                 both = [main, twin] if twin else [main]
                 KW.note_cleaned(outs, both)
-                text = LB.sidecar_text(main)
-                rating, labels = LB.parse_sidecar(text)
+                texts = [LB.sidecar_text(f) for f in both]
+                labels = LB.parse_sidecar(texts[0])[1]
                 entries.append({"path": main, "twin": twin, "rec": rec, "status": status, "outputs": outs,
-                                "edited": sorted(edited.get(main.stem.lower(), [])), "rating": rating,
+                                "edited": sorted(edited.get(main.stem.lower(), [])),
+                                "rating": KW.rating(both, texts),
                                 "labels": labels,
-                                "keywords": KW.of_photo(both, [text] + ([LB.sidecar_text(twin)] if twin else [])),
+                                "keywords": KW.of_photo(both, texts),
                                 "people": people(both), "tag": LB.tags().get(main),
                                 # Develop settings may be on the photo, its JPEG twin or a cleaned copy
                                 "dev": any(os.path.normcase(os.path.abspath(str(f))) in remembered

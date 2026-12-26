@@ -11,7 +11,7 @@ from PySide6 import QtCore, QtWidgets
 from ir_files import plain_reason
 
 from . import ai_noise as NR
-from . import core
+from . import core, models
 from .core import H
 from .model_download import ensure
 from .widgets import hint
@@ -38,6 +38,10 @@ class NoisePart:
             "High quality: keeps more texture, takes a few seconds longer.\n"
             "AI (NIND): the cleanest at high ISO. It is a download, runs on this computer only and takes minutes for "
             "a photo, once: the result is kept. It runs again when the RAW white balance changes.")
+        if not NR.PACK.works_here:
+            ai = self.noise_box.model().item(self.noise_box.findData("nind"))
+            ai.setEnabled(False)
+            ai.setToolTip(models.not_here())
         self.noise_box.activated.connect(lambda _: self._noise_picked())
         s.row(self.noise_box, label="RAW noise")
         self.noise_state = hint("")
@@ -162,6 +166,7 @@ class NoisePart:
                     "when you leave Crop." if self.crop_mode else "in a moment.")
             elif self._noise_wanted() is not None and not self.loading:
                 text = "High quality is used: " + (
+                    models.not_here() if not NR.PACK.works_here else
                     "the AI model isn't on this computer. Choose AI (NIND) again to download it." if not NR.PACK.ready()
                     else "the AI didn't work on this photo. Choose AI (NIND) again to retry.")
         self.noise_state.setText(text)

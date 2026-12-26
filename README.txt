@@ -19,7 +19,7 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
-New in 1.22
+New in 1.23
   Skins
   - "Skin" at the top right of the window changes the colours of Unveil: Unveil (as before),
     Black, Charcoal, Grey, Middle grey, Light grey and White. It changes at once, and is
@@ -31,6 +31,41 @@ New in 1.22
     white, whatever the skin.
   - Curves and the histogram stay on dark in every skin, and so do full screen and the slideshow.
     Your photos, edits and exports don't change.
+
+New in 1.22
+  Keywords and stars from the camera and other programs
+  - Keywords saved inside Canon CR3 files show in the Library and are found by its search.
+  - Stars show too: those you give on a Canon camera, and those other programs saved inside a
+    photo or in a DSC_0001.xmp file. Unveil only reads them there.
+  - Stars you give or take away in Unveil count before those. They are saved in Unveil's own
+    .xmp file, and the photo and the other program's file stay as they are.
+  - A photo that already has Unveil's .xmp file without stars, such as one with keywords, now
+    shows its stars from the camera or other program.
+  - A photo's stars come from its RAW, or from the JPEG shot with it if the RAW has none.
+
+New in 1.21
+  The AI features are optional
+  - Setup, the start-up screen, each download and Settings now say so: you don't have to
+    install or use any AI, and the rest of Unveil works without it.
+  - Smart masks and AI noise reduction need Python 3.11 to 3.14. On another Python, Unveil asks
+    when it starts: restart in Python 3.13, set it up if it isn't there yet, or go on with those
+    features switched off. It can remember the answer; Settings > AI models opens the screen again.
+  Self-test
+  - Runs by itself, out of sight, the first time you open a new version. It has the lowest
+    priority, takes a few minutes and stops when you close Unveil. A check that failed because
+    the computer was busy is tried once more on its own.
+  - A small pop-up shows how far it is. Hide moves that next to the Settings tab, Close puts it
+    away. When it's done the pop-up says so, or a note next to the Settings tab if you hid or
+    closed it, and there is a desktop notification.
+  - Settings > Self-test > Test with my photos: choose a folder with about 10 photos (Settings
+    lists which kinds) and Unveil tries RAW noise reduction, masks, faces, copying edits, HDR,
+    renaming, places, printing to a PDF, Darktable and GIMP on copies of them. The masks and
+    photos it makes are kept under Pictures there, for you to look at. Nothing leaves your
+    computer.
+  - The self-test no longer changes the GIMP plugin of the Unveil you use.
+  GIMP on Windows
+  - Unveil reads GIMP's version from its program file. It could fail to find it before, and then
+    said "GIMP not found" and couldn't install its plugin.
 
 New in 1.20
   Smart masks (Develop > Masks)
@@ -102,7 +137,7 @@ New in 1.19
   - The .xmp file next to a photo is renamed with it, so Darktable finds its edits there, but
     photos already in Darktable's own library must be imported there again.
   - Keywords from other programs show in the Library and are found by its search: those
-    saved inside a JPEG, PNG, TIFF, DNG or RAW file (not CR3 or HEIC), and those in a
+    saved inside a JPEG, PNG, TIFF, DNG or RAW file (CR3 since 1.22), and those in a
     DSC_0001.xmp file from Lightroom, Bridge and others. Unveil only reads them there. If
     you remove one, that is noted in Unveil's own .xmp file, and the photo and the other
     program's file stay as they are.
@@ -466,7 +501,7 @@ What's in this folder
   Install.bat           Windows setup (see above)          install.sh / uninstall.sh  Linux
   Start_Unveil.bat      start Unveil (no console window)
   Run_Unveil_debug.bat  start Unveil with a console log (unveil_console.log) for problems
-  Run_tests.bat         self-test (about a minute; photos and settings untouched)
+  Run_tests.bat         self-test (a few minutes; photos and settings untouched)
   Unveil.pyw            the program            unveil\  its windows and tabs
   ir_hotpixel_fix.py    hot-pixel cleaning engine (also works from the command line)
   ir_color.py           colour engine: looks, Aerochrome film map, Photoshop actions
@@ -474,7 +509,7 @@ What's in this folder
   ir_ndvi.py            NDVI plant-health maps
   ir_redeye.py          red-eye correction
   ir_hdr.py             HDR: what gets brighter than white, and HDR JPEG files
-  ir_xmp.py             keywords inside photo files
+  ir_xmp.py             keywords and stars inside photo files
   ir_film.py            film looks: colour shifts, grain, halation
   ir_focus.py           blur check and per-camera blur models
   hotpixels_D90.npz     the D90's hot-pixel map
@@ -503,7 +538,7 @@ Tabs (hover over a tab for a reminder)
             save full size; Send to GIMP and back
   Combine   blend two shots (UV + visible, IR + visible), lined up automatically
   Settings  outside programs (Darktable, GIMP, ffmpeg), GIMP plugin, data and logs,
-            Run self-test (checks Unveil works on this computer)
+            Self-test (checks Unveil works on this computer, also with your own photos)
 
 Camera profiles (Develop) - any camera, e.g. Nikon D90, Canon EOS R6 Mark II (CR3)
   Lens correction and noise profiles come from darktable's install (lensfun database

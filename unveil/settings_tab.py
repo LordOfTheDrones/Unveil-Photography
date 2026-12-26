@@ -11,6 +11,7 @@ from PySide6 import QtCore, QtWidgets
 
 from . import core, models, programs
 from .model_download import ModelList
+from .self_test_panel import SelfTestPanel
 from .widgets import Bridge, Section, button, hint, path_row
 
 Qt = QtCore.Qt
@@ -82,7 +83,6 @@ class SettingsTab(QtWidgets.QWidget):
         self.bridge = Bridge()
         self.bridge.message.connect(lambda kind, v: kind == "tools" and (self.dt_lbl.setText(v[0]),
                                                                          self.gimp_lbl.setText(v[1])))
-        self.bridge.message.connect(lambda kind, v: kind == "selftest" and self._self_test_done(*v))
         page = QtWidgets.QHBoxLayout(self)        # one column of readable width, in the middle
         page.setContentsMargins(0, 0, 0, 0)
         col = QtWidgets.QWidget()
@@ -166,11 +166,12 @@ class SettingsTab(QtWidgets.QWidget):
         s.row(button("Open folder", lambda: (prof.mkdir(parents=True, exist_ok=True), open_folder(prof))), None,
               label="Camera profiles")
         s.row(self.prof_lbl)
-        self.test_btn = button("Run self-test", self.run_self_test,
-                               "Check that Unveil works on this computer: every engine and tab is tried on "
-                               "made-up test pictures (about a minute). Your photos and settings aren't touched.")
-        self.test_lbl = hint("", wrap=True)
-        s.row(self.test_btn, self.test_lbl, None, label="Self-test")
+        lay.addWidget(s)
+
+        s = Section("Self-test", key="settings:selftest")
+        self.self_test = SelfTestPanel()
+        self.self_test.status.connect(self.status)
+        s.row(self.self_test)
         lay.addWidget(s)
 
         from .notify import NotifySection
@@ -205,7 +206,13 @@ class SettingsTab(QtWidgets.QWidget):
         s = Section("AI models", key="settings:models")
         self.model_list = ModelList()
         s.row(self.model_list)
-        s.row(hint("Optional. They run on this computer, and your photos aren't sent anywhere."))
+        if not models.supported():
+            self.python_btn = button("Turn on the AI features...", self._other_python,
+                                     "Restart Unveil in a Python they work with, or see how to get one")
+            s.row(hint(f"{models.PY.FEATURES} don't work with {models.PY.called()}, so they are switched off."))
+            s.row(self.python_btn, None)
+        s.row(hint("All of these are optional: you don't have to install or use them, and the rest of Unveil works "
+                   "without them. They run on this computer, and your photos aren't sent anywhere."))
         s.setVisible(bool(models.PACKS))
         lay.addWidget(s)
 
@@ -223,12 +230,25 @@ class SettingsTab(QtWidgets.QWidget):
         from .shortcut_panel import ShortcutDialog
         ShortcutDialog(self.window()).exec()
 
+    def _other_python(self, *_):
+        """The screen from start-up again (python_screen.py)."""
+        from . import python_screen as PS
+        QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)       # (a second: it asks each Python)
+        try:
+            found = models.PY.best()
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        choice = PS.ask(found, core.data_dir(), self.window())
+        if choice != PS.STAY:
+            self.main.start_next = (choice, found)
+            self.main.close()
+
     def show_midi(self, *_):
         from .midi_panel import MidiDialog
         MidiDialog(self.main.midi, self.window()).exec()
 
     def busy_tasks(self):
-        return self.maplearn.busy_tasks()
+        return self.maplearn.busy_tasks() + self.self_test.busy_tasks()
 
     def _check_tools(self):
         """Ask both programs for their version (in the background)."""
@@ -248,7 +268,7 @@ class SettingsTab(QtWidgets.QWidget):
             except OSError:
                 return ""
             k = known.get(exe)
-            if k and k[0] == stamp:
+            if k and k[0] == stamp and k[1]:
                 return k[1]
             v = ask(exe)
             known[exe] = [stamp, v]
@@ -263,44 +283,6 @@ class SettingsTab(QtWidgets.QWidget):
             fv = ver(ff, _ffmpeg_version) if ff and Path(ff).exists() else "not found"
             self.bridge.message.emit("tools", (f"{dv}   |   GIMP {gv or 'not found'}   |   ffmpeg {fv}", plug))
         threading.Thread(target=work, daemon=True).start()
-
-    def run_self_test(self, *_):
-        """tests/run_tests.py in a separate Python (no window), results shown when done."""
-        import threading
-        script = core.HERE / "tests" / "run_tests.py"
-        if not script.is_file():
-            QtWidgets.QMessageBox.information(self, "Self-test", f"The self-test isn't here: {script}")
-            return
-        exe = Path(sys.executable)
-        if exe.name.lower() == "pythonw.exe" and exe.with_name("python.exe").is_file():
-            exe = exe.with_name("python.exe")
-        self.test_btn.setEnabled(False)
-        self.test_lbl.setText("Running... (about a minute)")
-        core.alog("Settings: self-test started")
-
-        def work():
-            try:
-                kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
-                r = subprocess.run([str(exe), "-u", str(script)], capture_output=True, text=True, timeout=1800,
-                                   cwd=str(core.HERE), encoding="utf-8", errors="replace", **kw)
-                out = (r.stdout or "") + (("\n" + r.stderr[-3000:]) if r.returncode and r.stderr else "")
-                self.bridge.message.emit("selftest", (r.returncode, out))
-            except Exception as e:
-                self.bridge.message.emit("selftest", (-1, str(e)))
-        threading.Thread(target=work, daemon=True).start()
-
-    def _self_test_done(self, code, text):
-        self.test_btn.setEnabled(True)
-        last = [ln for ln in text.strip().splitlines() if ln.strip()][-1:] or ["no output"]
-        self.test_lbl.setText(("All passed: " if code == 0 else "Problems found: ") + last[0])
-        core.alog(f"Settings: self-test finished ({code}): {last[0]}")
-        box = QtWidgets.QMessageBox(self)
-        box.setWindowTitle("Self-test")
-        box.setText(("Everything works." if code == 0 else "Some checks failed - details below.") +
-                    "\n" + last[0])
-        box.setDetailedText(text)
-        box.setIcon(QtWidgets.QMessageBox.Information if code == 0 else QtWidgets.QMessageBox.Warning)
-        box.show()
 
     def _install_plugin(self):
         from . import gimp as G

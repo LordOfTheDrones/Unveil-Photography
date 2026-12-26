@@ -67,12 +67,9 @@ def runs_models(python):
 
 def other_pythons():
     """Pythons on this computer that are a little older, the likeliest first."""
-    base = Path(os.environ.get("LOCALAPPDATA") or "?")
-    return [p for v in (13, 14, 12, 11)
-            for d in (base / "Programs" / "Python", base / "Python", Path(os.environ.get("ProgramFiles") or "?"))
-            if d.is_dir()
-            for name in (f"Python3{v}*", f"pythoncore-3.{v}-*")
-            for p in sorted(d.glob(f"{name}/python.exe"))]
+    sys.path.insert(0, str(HERE))
+    from unveil import pythons
+    return pythons.others()
 
 
 def better_python():
@@ -81,8 +78,9 @@ def better_python():
         return None
     ver = f"{sys.version_info[0]}.{sys.version_info[1]}"
     say("Python")
-    print(f"   Unveil's optional AI models (smart masks, AI noise reduction) don't work with\n"
-          f"   Python {ver} yet. Everything else does.")
+    print(f"   Unveil's AI features (smart masks, AI noise reduction) don't work with Python {ver} yet.\n"
+          f"   They are optional: you don't have to install or use them, and everything else in\n"
+          f"   Unveil works without them. If you don't want them, answer n.")
     good = next((p for p in other_pythons() if runs_models(p)), None)
     if good:
         return good if ask(f"Use {good} for Unveil instead?") else None
@@ -236,7 +234,7 @@ def self_check():
                         "print(f'   Unveil {c.VERSION} loads; settings in {c.data_dir()}')", str(HERE)],
                        capture_output=True, text=True)
     print(r.stdout.rstrip() or f"!! Unveil didn't load: {r.stderr.strip()[-600:]}")
-    if r.returncode == 0 and ask("Run the self-test now (about a minute)?", default=False):
+    if r.returncode == 0 and ask("Run the self-test now (a few minutes)? It also runs by itself later", default=False):
         run([sys.executable, str(HERE / "tests" / "run_tests.py")])
 
 
@@ -254,6 +252,10 @@ def main():
     optional_programs()
     shortcuts()
     self_check()
+    say("AI features (optional)")
+    print("   You don't have to install or use any AI in Unveil. Setup hasn't downloaded any AI model.\n"
+          "   Unveil asks before it does, the first time you click something that needs one, and\n"
+          "   everything else works without them. They run on this computer: no photo is sent anywhere.")
     say("Done")
     print("   Start Unveil from the Start menu or desktop (Unveil), or double-click Start_Unveil.bat.\n"
           "   If you just installed ffmpeg, Darktable or GIMP, Unveil finds them on its next start\n"
