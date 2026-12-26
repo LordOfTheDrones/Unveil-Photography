@@ -113,7 +113,7 @@ For a pass over the wording of the whole program, by hand.
 One pass over what feels slow in the whole program, measured on Windows before and after.
 
 - [ ] Changing the skin (M)
-  - 1.23.1 colours what is on screen first: 0.31 s became 0.13 s on Linux. Nemo found 1.23.0 slow on Windows, where 1.23.1 hasn't been measured.
+  - 1.23.1 colours what is on screen first: 0.31 s became 0.13 s on Linux. On Windows 1.23.0 felt slow, and 1.23.1 has not been measured there.
   - Nearly all that is left is Qt going over all of the window's 2,255 parts twice. Fewer parts would help, such as making a tab or a Develop panel only when it is first opened, which would also make Unveil start sooner.
 
 ## Look at later: AI features
