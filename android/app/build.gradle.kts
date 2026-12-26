@@ -43,7 +43,8 @@ val data by tasks.registering(Sync::class) {
     from(rootDir.resolve("LICENCES.txt"))
     into(made.resolve("assets"))
 }
-tasks.named("preBuild") { dependsOn(libraw, engine, pictures, data) }
+val prepared = listOf(libraw, engine, pictures, data)
+tasks.configureEach { if (name !in setOf("libraw", "engine", "pictures", "data", "clean")) dependsOn(prepared) }
 
 android {
     namespace = "trial"
