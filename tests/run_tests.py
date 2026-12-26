@@ -10142,7 +10142,7 @@ def _models_all():
         app.processEvents()
 
 
-@check("Optional models: a Python that ONNX Runtime doesn't have yet: said plainly, the rest still comes, Install.bat offers another")
+@check("Optional models: a Python that ONNX Runtime doesn't have yet: said plainly, the rest still comes, Install_Unveil.bat offers another")
 def _models_new_python():
     import hashlib
     import importlib.util
@@ -10222,6 +10222,87 @@ def _models_new_python():
         sys.executable, PY._registered = exe, registered
         os.environ.clear()
         os.environ.update(env)
+
+
+@check("Setup window: its parts fit together, what was ticked is what is installed, failures say what to do")
+def _setup_window():
+    import importlib.util
+    import io
+    import re
+    import subprocess
+    import xml.etree.ElementTree as ET
+    from contextlib import redirect_stdout
+    folder = PROG / "setup"
+    if not (folder / "installer.ps1").is_file():
+        raise _Skip("no Windows setup in this folder")
+    ps, xaml = (folder / "installer.ps1").read_bytes(), (folder / "window.xaml").read_bytes()
+    assert ps.isascii() and xaml.isascii(), "Windows PowerShell reads anything else wrongly"
+    ps = ps.decode()
+    x = "{http://schemas.microsoft.com/winfx/2006/xaml}Name"
+    names = {e.get(x) for e in ET.fromstring(xaml).iter() if e.get(x)}
+    listed = set(re.findall(r"'(\w+)'", ps[ps.index("$script:names ="):ps.index("$script:marks =")]))
+    used = set(re.findall(r"\$(?:u|script:ui)\.(\w+)", ps))
+    assert listed <= names and used <= listed, (listed - names, used - listed)
+    bat = (PROG / "Install_Unveil.bat").read_bytes()
+    assert bat.count(b"\n") == bat.count(b"\r\n") and b"installer.ps1" in bat
+    if os.name == "nt":
+        r = subprocess.run(["powershell", "-NoProfile", "-Sta", "-ExecutionPolicy", "Bypass", "-File",
+                            str(folder / "installer.ps1"), "-Check"], capture_output=True, text=True, errors="replace",
+                           timeout=120, creationflags=0x08000000)
+        assert r.returncode == 0, r.stdout + r.stderr
+    spec = importlib.util.spec_from_file_location("install_unveil", folder / "install_unveil.py")
+    S = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(S)
+    out, ran, state = io.StringIO(), [], {"pip": 0, "there": set()}
+
+    def follow(cmd, heard=lambda line: False):
+        ran.append([str(c) for c in cmd])
+        if "--version" in cmd:
+            return 0, "pip 25.0 from somewhere"
+        if "winget" in cmd[0] and "GIMP" not in " ".join(cmd):
+            state["there"].add("ffmpeg")
+        if "-r" in cmd:
+            for line in ("Downloading pyside6_addons-6.9-cp39-abi3-win_amd64.whl (160 MB)", "Progress 80000000 of 160000000",
+                         "Progress 160000000 of 160000000", "Installing collected packages: numpy"):
+                heard(line)
+            return state["pip"], "ERROR: [WinError 32] The process cannot access the file" if state["pip"] else ""
+        return 0, ""
+    S.follow, S.winget, S.found = follow, lambda: "winget", lambda kind: kind if kind in state["there"] else None
+    S.check_libraries, S.remember_python = lambda: True, lambda: None
+    S.subprocess = None                                     # (nothing else may be started)
+    S.shortcuts, S.self_check = lambda: S.tell("shortcuts", "done"), lambda: S.tell("check", "done") or True
+    S.ask = None                                            # the window has asked already
+    S.HERE = TMP / "setup window"
+    S.HERE.mkdir()
+    old = S.HERE / "Install.bat"
+    old.write_text("@echo off\ntitle Something else\n")
+    assert S.old_installer() is None, "somebody else's file"
+    old.write_text("@echo off\ntitle Unveil setup\n")
+
+    def go(*ticked):
+        out.seek(0)
+        out.truncate()
+        ran.clear()
+        err = sys.stderr
+        try:
+            with redirect_stdout(out):
+                code = S.main(["--window", *ticked])
+        finally:
+            sys.stderr = err
+        return code, [json.loads(x[2:]) for x in out.getvalue().splitlines() if x.startswith("@@")]
+    code, told = go("ffmpeg", "gimp")
+    end = {t["step"]: t["state"] for t in told}
+    assert code == 0 and end == {"libraries": "done", "ffmpeg": "done", "gimp": "note", "shortcuts": "done", "check": "done"}, end
+    assert set(end) | {"python", "darktable"} == set(re.findall(r"(\w+) = \d+", ps[ps.index("$script:share ="):].splitlines()[0]))
+    how_far = [t["at"] for t in told if t["step"] == "libraries" and t["at"] is not None]
+    assert how_far == sorted(how_far) and how_far[-1] == 0.85, how_far
+    assert any("80 of 160 MB" in t["text"] for t in told) and old.exists(), "not ticked, so it stays"
+    assert go("ffmpeg", "old")[0] == 0 and not old.exists() and not any("winget" in c[0] for c in ran), "ffmpeg is there by now"
+    state["pip"] = 1
+    code, told = go()
+    assert code == 1 and told[-1]["state"] == "fail" and "Close Unveil" in told[-1]["text"], told[-1]
+    assert "internet" in S.why_not("WARNING: Retrying (Retry(total=4))\nERROR: No matching distribution found for numpy")
+    assert "3.13" in S.why_not("ERROR: No matching distribution found for rawpy") and "room" in S.why_not("[Errno 28] No space left")
 
 
 # ================================================================ 1.20: the three new parts with each other and the rest

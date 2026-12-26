@@ -1,0 +1,47 @@
+# Runs Unveil's setup on a clean Windows computer: the window, driven by tests/setup_window.ps1,
+# and the version without it. Uses no photos. The screenshots are kept with the run for a week.
+name: Windows setup
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['setup/**', 'Install_Unveil.bat', 'requirements.txt', 'tests/setup_window.ps1', '.github/workflows/windows-setup.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  setup:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: 'Unveil folder'}
+      - name: The window, on Windows' own PowerShell
+        shell: cmd
+        working-directory: Unveil folder
+        run: powershell -NoProfile -Sta -ExecutionPolicy Bypass -File tests\setup_window.ps1 "%RUNNER_TEMP%\shots"
+      - name: Opened as a user would
+        shell: cmd
+        working-directory: Unveil folder
+        run: powershell -NoProfile -Sta -ExecutionPolicy Bypass -File tests\setup_window.ps1 "%RUNNER_TEMP%\shots" -Bat
+      - name: Without the window or questions
+        shell: cmd
+        working-directory: Unveil folder
+        run: call Install_Unveil.bat /yes
+      - name: The self-test of the setup
+        shell: cmd
+        working-directory: Unveil folder
+        run: |
+          echo ["Setup window: its parts fit together, what was ticked is what is installed, failures say what to do"]> "%RUNNER_TEMP%\only.json"
+          python tests\run_tests.py --only "%RUNNER_TEMP%\only.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: setup-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/shots
+            Unveil folder/setup/last_setup.txt
+          retention-days: 7

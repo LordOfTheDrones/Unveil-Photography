@@ -317,7 +317,7 @@ def _why_not(text):
         return "ONNX Runtime, which runs the models, couldn't be downloaded. Check the internet connection and try again."
     if "No matching distribution" in text:                 # pip was online, and there is none: a very new Python
         return (f"ONNX Runtime, which runs the models, doesn't work with Python {sys.version_info[0]}.{sys.version_info[1]} "
-                "yet. " + ("Close Unveil and run Install.bat in its folder: it offers to set up a Python that works."
+                "yet. " + ("Close Unveil and run Install_Unveil.bat in its folder: it offers to set up a Python that works."
                            if os.name == "nt" else "Install Unveil again with an older Python, for example: "
                                                    "PYTHON=python3.13 bash install.sh"))
     last = next((x for x in reversed(text.splitlines()) if x.startswith("ERROR:")), "")

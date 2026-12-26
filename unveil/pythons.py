@@ -148,8 +148,8 @@ def restart(python, args=()):
 
 
 def installer():
-    """Install.bat, where it can be used."""
-    f = HERE / "Install.bat"
+    """Install_Unveil.bat, where it can be used."""
+    f = HERE / "Install_Unveil.bat"
     return f if os.name == "nt" and f.is_file() else None
 
 
