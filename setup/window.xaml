@@ -148,7 +148,7 @@
                 <TextBlock x:Name="GimpWhy" Style="{StaticResource why}" Text="Send a photo to GIMP for detailed editing, and back."/></StackPanel>
             </CheckBox>
             <CheckBox x:Name="Desktop" IsChecked="True" Content="Unveil shortcut on the desktop"/>
-            <CheckBox x:Name="Old" IsChecked="True" Visibility="Collapsed" Content="Remove the old Install.bat, which this setup replaces"/>
+            <CheckBox x:Name="Old" IsChecked="True" Visibility="Collapsed" Content="Remove files of an older Unveil that aren't used any more"/>
           </StackPanel>
           <TextBlock Style="{StaticResource why}" Margin="0,4,0,0"
                      Text="You don't have to install or use any AI in Unveil. Setup downloads no AI model, and everything else works without them. Your photos and settings are not touched."/>

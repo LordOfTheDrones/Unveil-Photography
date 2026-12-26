@@ -437,7 +437,7 @@ def log_environment(settings):
     import platform
     import hashlib
     alog(f"Program start: Python {sys.version.split()[0]} ({sys.executable}), {platform.platform()}")
-    for name in ("Unveil.pyw", "ir_hotpixel_fix.py", "ir_color.py", "ir_focus.py"):
+    for name in ("Unveil.pyw", "engine/ir_hotpixel_fix.py", "engine/ir_color.py", "engine/ir_focus.py"):
         try:
             alog(f"{name} md5 {hashlib.md5((HERE / name).read_bytes()).hexdigest()}")
         except Exception:

@@ -23,13 +23,20 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.25
+  A tidier folder
+  - The scripts are in engine\ and the .bat files for tracking down problems in tools\, so
+    that the folder shows mainly Install_Unveil.bat and Start_Unveil.bat.
+  - Shortcuts, the GIMP plugin, your settings and your edits stay as they are. If you unpack
+    this version over an older one, the old files aren't used, and setup offers to remove them.
+  - On the command line, ir_hotpixel_fix.py is now engine\ir_hotpixel_fix.py.
+
 New in 1.24
   Setup on Windows has a window of its own
   - Install.bat is now called Install_Unveil.bat, and opens a window instead of a command
     prompt: tick what you want, see how far it is, and start Unveil from it at the end.
   - If something fails it says what to do about it, and Try again goes on from there. Show
     details has everything it did; that is also kept in setup\last_setup.txt.
-  - It offers to remove the old Install.bat if you unpacked this version over an older one.
 
 New in 1.23
   Skins
@@ -512,18 +519,19 @@ New in 1.4
 What's in this folder
   Install_Unveil.bat    Windows setup (see above)          install.sh / uninstall.sh  Linux
   Start_Unveil.bat      start Unveil (no console window)
-  Run_Unveil_debug.bat  start Unveil with a console log (unveil_console.log) for problems
-  Run_tests.bat         self-test (a few minutes; photos and settings untouched)
   Unveil.pyw            the program            unveil\  its windows and tabs
-  ir_hotpixel_fix.py    hot-pixel cleaning engine (also works from the command line)
-  ir_color.py           colour engine: looks, Aerochrome film map, Photoshop actions
-  ir_astro.py           night sky: star alignment, stacking, astro Develop steps
-  ir_ndvi.py            NDVI plant-health maps
-  ir_redeye.py          red-eye correction
-  ir_hdr.py             HDR: what gets brighter than white, and HDR JPEG files
-  ir_xmp.py             keywords and stars inside photo files
-  ir_film.py            film looks: colour shifts, grain, halation
-  ir_focus.py           blur check and per-camera blur models
+  tools\Run_Unveil_debug.bat  start Unveil with a console log (unveil_console.log) for problems
+  tools\Run_tests.bat         self-test (a few minutes; photos and settings untouched)
+  engine\               the image processing:
+    ir_hotpixel_fix.py    hot-pixel cleaning engine (also works from the command line)
+    ir_color.py           colour engine: looks, Aerochrome film map, Photoshop actions
+    ir_astro.py           night sky: star alignment, stacking, astro Develop steps
+    ir_ndvi.py            NDVI plant-health maps
+    ir_redeye.py          red-eye correction
+    ir_hdr.py             HDR: what gets brighter than white, and HDR JPEG files
+    ir_xmp.py             keywords and stars inside photo files
+    ir_film.py            film looks: colour shifts, grain, halation
+    ir_focus.py           blur check and per-camera blur models
   hotpixels_D90.npz     the D90's hot-pixel map
   Models\               face model (blur check) and starting blur models (Models\blur)
   Actions\              free Photoshop action packs (Kolari, Rob Shea) for Develop

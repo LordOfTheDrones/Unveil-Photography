@@ -129,8 +129,8 @@ def _no_memory():
     import os
     global _NO_MEMORY
     if _NO_MEMORY is None:
-        _NO_MEMORY = np.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), "Models",
-                                          "sam2.1_tiny_no_memory.npy")).reshape(1, 256, 1, 1)
+        _NO_MEMORY = np.load(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                          "Models", "sam2.1_tiny_no_memory.npy")).reshape(1, 256, 1, 1)
     return _NO_MEMORY
 
 

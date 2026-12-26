@@ -24,10 +24,10 @@ Unveil is a desktop program for cleaning, reviewing, developing and colouring **
 ## Files
 
 - `Unveil.pyw`: starts the program. `unveil/` holds the windows and tabs.
-- `ir_*.py`: the engines (hot-pixel cleaning, colour, blur check, burst merge, lens, noise, tone, astro, NDVI, film, map training, ...). `ir_hotpixel_fix.py` also works from the command line.
+- `engine/ir_*.py`: the engines (hot-pixel cleaning, colour, blur check, burst merge, lens, noise, tone, astro, NDVI, film, map training, ...). `ir_hotpixel_fix.py` also works from the command line.
 - `hotpixels_D90.npz`: the D90's hot-pixel map.
 - `Models/`: the face model used by the blur check, Find blemishes and People, and starting blur models.
-- `tests/run_tests.py`: the self-test (`Run_tests.bat`). It doesn't touch your photos or settings. `tests/photo_test.py` tries the program on copies of your own photos (Settings > Self-test).
+- `tests/run_tests.py`: the self-test (`tools/Run_tests.bat`). It doesn't touch your photos or settings. `tests/photo_test.py` tries the program on copies of your own photos (Settings > Self-test).
 
 Your settings, looks, queue, blur models and remembered edits live in `%APPDATA%\IR Hotpixel Cleaner` (Linux: `~/.config/ir-hotpixel-cleaner`), not in this folder. No photos are stored in this repository.
 

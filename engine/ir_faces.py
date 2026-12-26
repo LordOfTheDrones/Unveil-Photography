@@ -38,7 +38,7 @@ _LOCK = threading.Lock()
 def _detector():
     if not _DET["tried"]:
         _DET["tried"] = True
-        f = next((d / MODEL for d in (Path(__file__).resolve().parent / n for n in ("Models", "models"))
+        f = next((d / MODEL for d in (Path(__file__).resolve().parent.parent / n for n in ("Models", "models"))
                   if (d / MODEL).is_file()), None)
         if f is not None and hasattr(cv2, "FaceDetectorYN"):
             # (from memory: OpenCV can't open a path with other alphabets on Windows)

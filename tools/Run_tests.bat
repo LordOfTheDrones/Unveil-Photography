@@ -1,8 +1,11 @@
 @echo off
-rem Starts Unveil with its console output saved to unveil_console.log (for tracking down problems).
-cd /d "%~dp0"
+cd /d "%~dp0.."
+echo Running the Unveil self-test (your photos and settings are not touched)...
 call :find_python
-%PY% Unveil.pyw %* > unveil_console.log 2>&1
+%PY% tests\run_tests.py %*
+echo.
+echo Results are also in tests\last_results.txt
+pause
 exit /b
 
 :find_python
