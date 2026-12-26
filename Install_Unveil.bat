@@ -45,7 +45,7 @@ if defined UNVEIL_YES goto :install_python
 choice /c YN /m "Install Python 3.13 now (with winget, for your user only)"
 if errorlevel 2 goto :end
 :install_python
-winget install -e --id Python.Python.3.13 --scope user --silent --accept-package-agreements --accept-source-agreements
+winget install -e --id Python.Python.3.13 --source winget --scope user --silent --accept-package-agreements --accept-source-agreements
 rem the new Python isn't on this window's PATH yet: look where it was installed
 for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if not defined PY call :try_python "%%~D\python.exe"
 if not defined PY call :try_python py -3

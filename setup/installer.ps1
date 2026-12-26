@@ -316,9 +316,9 @@ function Start-Work {
 
 function Install-Python {
     Set-Step 'python' 'now' 'Downloading and installing it. This can take a few minutes'
-    Start-Job1 'winget' @('install', '-e', '--id', 'Python.Python.3.13', '--scope', 'user', '--silent',
+    Start-Job1 'winget' @('install', '-e', '--id', 'Python.Python.3.13', '--source', 'winget', '--scope', 'user', '--silent',
         '--accept-package-agreements', '--accept-source-agreements') {
-        param($line) if ($line -match '\w\w') { Add-Log $line.Trim() }
+        param($line) if ($line -match '\w\w' -and $line -notmatch '[\u2580-\u259F]') { Add-Log $line.Trim() }
     } {
         param($code)
         Find-Python { Set-Step 'python' 'done'; Start-Engine } {

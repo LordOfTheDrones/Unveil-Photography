@@ -81,7 +81,7 @@ def follow(cmd, heard=lambda line: False):
                           text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW) as p:
         for line in p.stdout:
             line = line.rstrip()
-            if not heard(line) and re.search(r"\w\w", line):       # (not winget's turning line and bars)
+            if not heard(line) and re.search(r"\w\w", line) and not re.search("[\u2580-\u259f]", line):       # (not winget's turning line and bars)
                 out.append(line)
                 print("   " + line, flush=True)
     return p.returncode, "\n".join(out)
@@ -172,7 +172,7 @@ def better_python():
         return None
     tell("python", "now", "Downloading and installing it. This can take a few minutes")
     if wg:
-        (follow if WINDOW else run)([wg, "install", "-e", "--id", "Python.Python.3.13", "--scope", "user", "--silent",
+        (follow if WINDOW else run)([wg, "install", "-e", "--id", "Python.Python.3.13", "--source", "winget", "--scope", "user", "--silent",
                                      "--accept-package-agreements", "--accept-source-agreements"])
     good = next((p for p in other_pythons() if runs_models(p)), None)
     if not good:
@@ -269,7 +269,7 @@ def programs_for_window():
             continue
         tell(kind, "now", "Downloading and installing it. Windows may ask for permission")
         if wg:
-            follow([wg, "install", "-e", "--id", wid, "--accept-package-agreements", "--accept-source-agreements"])
+            follow([wg, "install", "-e", "--id", wid, "--source", "winget", "--accept-package-agreements", "--accept-source-agreements"])
         if found(kind):
             tell(kind, "done")
         else:
@@ -293,7 +293,7 @@ def optional_programs():
                   f"               'App Installer', or install {name} yourself)")
             continue
         if ask(f"Install {name} now with winget?", default=(kind == "ffmpeg")):
-            run([wg, "install", "-e", "--id", wid, "--accept-package-agreements",
+            run([wg, "install", "-e", "--id", wid, "--source", "winget", "--accept-package-agreements",
                  "--accept-source-agreements"])
             have = found(kind)
             print(f"   {name:10} found: {have}" if have else
