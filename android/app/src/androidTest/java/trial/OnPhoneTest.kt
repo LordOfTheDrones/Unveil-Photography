@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.chaquo.python.Python
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -46,6 +47,7 @@ class OnPhoneTest {
     @Test
     fun sameColoursAsOnAComputer() {
         val engine = Engine(app)
+        for (part in listOf("PIL._imaging", "PIL._imagingft")) Python.getInstance().getModule(part)
         val cases = JSONArray(String(asset("cases.json")))
         for (i in 0 until cases.length()) {
             val c = cases.getJSONObject(i)
@@ -71,11 +73,11 @@ class OnPhoneTest {
             s.onActivity { it.save() }
             settle(s, "saved")
             s.onActivity { it.open(Uri.fromFile(File(app.cacheDir, "nothing.nef"))) }
-            settle(s, "problem")
+            settle(s, "problem", works = false)
         }
     }
 
-    private fun settle(s: ActivityScenario<MainActivity>, name: String) {
+    private fun settle(s: ActivityScenario<MainActivity>, name: String, works: Boolean = true) {
         val until = System.currentTimeMillis() + 180_000
         var left = 1
         while (left > 0) {
@@ -84,6 +86,7 @@ class OnPhoneTest {
             s.onActivity { left = it.jobs }
         }
         Thread.sleep(700)
+        s.onActivity { assertEquals(name, works, it.problem == null) }
         inst.uiAutomation.takeScreenshot().let { b ->
             File(shots, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }

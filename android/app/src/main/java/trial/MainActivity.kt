@@ -50,6 +50,7 @@ class MainActivity : Activity() {
     private lateinit var exposureText: TextView
     private lateinit var results: TextView
 
+    @Volatile
     private var photo: File? = null
     private var plain: Bitmap? = null                    // without a look, shown while the picture is held
     private var shown: Bitmap? = null
@@ -63,6 +64,9 @@ class MainActivity : Activity() {
 
     @Volatile
     var jobs = 0                                         // still running (the tests wait for 0)
+        private set
+
+    var problem: String? = null                          // the last thing that went wrong with this photo
         private set
 
     override fun onCreate(state: Bundle?) {
@@ -213,7 +217,7 @@ class MainActivity : Activity() {
         status.text = "$what..."
         enable()
         worker.execute {
-            val problem = try {
+            val wrong = try {
                 work()
                 null
             } catch (e: Throwable) {
@@ -222,11 +226,12 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 jobs--
-                if (problem != null) {
-                    status.text = "$what didn't work: ${problem.lineSequence().first()}"
-                    notes["Problem"] = "$what: $problem"
+                if (wrong != null) {
+                    problem = wrong
+                    status.text = "$what didn't work: ${wrong.lineSequence().first()}"
+                    notes["Problem"] = "$what: $wrong"
                     names()
-                } else if (jobs == 0) status.text = if (ready) "Hold the photo to see it without the look" else "Open a RAW photo or a JPEG"
+                } else if (jobs == 0 && problem == null) status.text = if (ready) "Hold the photo to see it without the look" else "Open a RAW photo or a JPEG"
                 enable()
             }
         }
@@ -243,6 +248,8 @@ class MainActivity : Activity() {
     /** Copy the photo into the app (the engine reads files), then load it. */
     fun open(uri: Uri) {
         ready = false
+        photo = null
+        problem = null
         job("Copying the photo") {
             val folder = File(cacheDir, "photo").apply { deleteRecursively(); mkdirs() }
             val copy = File(folder, nameOf(uri).replace(Regex("[^A-Za-z0-9._-]"), "_"))
@@ -265,7 +272,7 @@ class MainActivity : Activity() {
         ready = false
         val (withClean, wb) = clean to balance
         job(if (withClean) "Opening and cleaning" else "Opening") {
-            val file = photo ?: return@job
+            val file = photo ?: return@job                   // it couldn't be copied
             val t = engine.open(file, withClean, wb)
             val first = decode(engine.preview(engine.looks.first(), 0.0, false).first)
             runOnUiThread {

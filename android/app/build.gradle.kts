@@ -43,8 +43,32 @@ val data by tasks.registering(Sync::class) {
     from(rootDir.resolve("LICENCES.txt"))
     into(made.resolve("assets"))
 }
-val prepared = listOf(libraw, engine, pictures, data)
-tasks.configureEach { if (name !in setOf("libraw", "engine", "pictures", "data", "clean")) dependsOn(prepared) }
+// The Flet project's libraries that NumPy, OpenCV and Pillow need (C++, JPEG, TIFF...). They come in packages
+// of their own, and Android only finds them among the app's own libraries.
+val abis = (findProperty("abi") as String? ?: "arm64-v8a").split(",")
+val libraries by tasks.registering {
+    val to = made.resolve("jni")
+    inputs.property("abis", abis)
+    outputs.dir(to)
+    doLast {
+        for (abi in abis) {
+            val wheels = temporaryDir.resolve(abi).apply { deleteRecursively(); mkdirs() }
+            val pip = ProcessBuilder("python3.13", "-m", "pip", "download", "--quiet", "--no-deps", "--only-binary=:all:",
+                "--python-version", "3.13", "--platform", "android_24_" + abi.replace("-", "_"), "--dest", wheels.path,
+                "--extra-index-url", "https://pypi.flet.dev", "flet-libcpp-shared==27.3.13750724", "flet-libjpeg==3.2.1",
+                "flet-libfreetype==2.15.0", "flet-libwebp==1.6.0", "flet-libtiff==4.7.2").inheritIO().start()
+            check(pip.waitFor() == 0) { "The libraries for $abi can't be downloaded" }
+            copy {
+                wheels.listFiles()!!.forEach { from(zipTree(it)) { include("**/*.so") } }
+                eachFile { path = name }
+                includeEmptyDirs = false
+                into(to.resolve(abi))
+            }
+        }
+    }
+}
+val prepared = listOf(libraw, engine, pictures, data, libraries)
+tasks.configureEach { if (name !in setOf("libraw", "engine", "pictures", "data", "libraries", "clean")) dependsOn(prepared) }
 
 android {
     namespace = "trial"
@@ -56,7 +80,7 @@ android {
         versionCode = 1
         versionName = "0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk { abiFilters += (findProperty("abi") as String? ?: "arm64-v8a").split(",") }
+        ndk { abiFilters += abis }
         externalNativeBuild {
             cmake {
                 arguments("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release",
@@ -68,6 +92,7 @@ android {
     sourceSets.getByName("main") {
         res.srcDir(made.resolve("res"))
         assets.srcDir(made.resolve("assets"))
+        jniLibs.srcDir(made.resolve("jni"))
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
