@@ -7891,7 +7891,8 @@ def _():
         page.net_chk.click()
         wait(lambda: len(seen) >= len(m._in_view()) and not m.tiles.asked)
         n = len(seen)
-        assert len({p for p, _h in seen}) == n and n <= len(m._in_view()), "asked for more than is in view"
+        assert len({p for p, _h in seen}) == n and n <= len(m._in_view()), \
+            f"asked for more than is in view: {[p for p, _h in seen]}, in view {m._in_view()} at zoom {m.zoom}, {m.size()}"
         assert all(h["User-Agent"].startswith("Unveil/") and "Referer" not in h for _p, h in seen), seen[0]
         m.tiles.got.clear()                                                # kept on disk: not asked for again
         m.changed()
@@ -10781,6 +10782,26 @@ def _():
         cv = dv.canvas
         cv.img, cv.message, cv.img_pos = img, "", W.QtCore.QPoint(100, 100)
         assert look(cv, 5, 5) == SK.UNVEIL["bg"]
+
+        def shots():
+            """The colours each widget draws with: Qt keeps them, so one that is left out keeps the old ones."""
+            for tab in (w.settings_tab, w.clean, w.combine, w.library, w.develop):
+                w.tabs.setCurrentWidget(tab)
+                app.processEvents()
+            P = QtGui.QPalette
+            roles = (P.WindowText, P.ButtonText, P.Text, P.Window, P.Base, P.Button)
+            return {x: [x.palette().color(g, r).name() for g in (P.Active, P.Disabled) for r in roles]
+                    for tab in (w.settings_tab, w.clean, w.combine, w.library, w.develop)
+                    for x in tab.findChildren(QtWidgets.QWidget)}
+        whole = {}                                       # each skin put on in one go
+        for k in ("white", "unveil"):
+            SK.choose(k)
+            W.apply_theme(app)
+            for x in app.allWidgets():
+                W._dress(x)
+            W.photo_hub().skinChanged.emit()
+            whole[k] = shots()
+        w.tabs.setCurrentWidget(dv)
         arrow = lambda: dv.undo_btn.icon().pixmap(20, 20, QtGui.QIcon.Disabled).toImage()
         before, ph = arrow(), w.library.thumbs.placeholder()
         fg = w.library.label_btns["yellow"].styleSheet()
@@ -10818,6 +10839,24 @@ def _():
         b.skins[k].trigger()
         core.flush_state()
         assert json.loads(core.state_path().read_text(encoding="utf-8"))["skin"] == k
+        # what is hidden gets its colours a moment later, or when it is shown: just as if done all at once
+        change = W.skin_change()
+        w.tabs.setCurrentWidget(w.library)
+        for one, two in (("charcoal", "white"), ("light", "unveil")):
+            for wait in (True, False):
+                b.skins[one].trigger()
+                assert change.left, "everything was done at once"
+                b.skins[two].trigger()                   # (while the first is still being finished)
+                if wait:
+                    change.finish()
+                    assert not change.left
+                quick = shots()
+                change.finish()
+                assert all(x.testAttribute(change.MARK) for x in w.develop.findChildren(QtWidgets.QLabel))
+                new = set(SK.colours(two).values())
+                wrong = [x for x, cols in quick.items() if not new.union(whole[two].get(x, ())).issuperset(cols)]
+                assert not wrong, f"{two}: {len(wrong)} widgets keep colours of the skin before, such as {wrong[0]}"
+                w.tabs.setCurrentWidget(w.library)
         b.skins["unveil"].trigger()
         assert arrow() == before and w.library.label_btns["yellow"].styleSheet() == fg
         assert {n: W.COLORS[n] for n in SK.UNVEIL} == SK.UNVEIL

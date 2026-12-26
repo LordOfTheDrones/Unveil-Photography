@@ -8,9 +8,11 @@ import os
 import queue
 import re
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
+import shiboken6
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
@@ -79,40 +81,145 @@ def set_style(w, style):
     w.setStyleSheet(SK.fill(style, COLORS))
 
 
+def _dress(w):
+    """The skin's colours for a widget with a style (set_style) or an icon (set_icon) of its own."""
+    if w.property("skinStyle"):
+        w.setStyleSheet(SK.fill(w.property("skinStyle"), COLORS))
+    if w.property("skinIcon"):
+        name, how = w.property("skinIcon")
+        w.setIcon(icon(name, **how))
+
+
+class _SkinChange(QtCore.QObject):
+    """Puts another style sheet to work, on what can be seen first.
+
+    Qt goes over every widget of the window twice for that, and nearly all of the time goes into
+    telling each one about it (StyleChange), although only about one in twenty is on screen. So the
+    hidden ones are left out at first, by taking away Qt's mark that they have a style, and get it in
+    short turns afterwards, or when they are shown before their turn."""
+
+    MARK, TURN = Qt.WA_WState_Polished, 0.008          # seconds at a time
+
+    def __init__(self):
+        super().__init__()
+        self.left, self.changing, self.emptied = [], False, False
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self.turn)
+
+    def take_off(self, app):
+        """The old sheet goes. Nobody is told yet."""
+        self.back()
+        # (one with a style sheet of its own passes the new colours on to what is in it)
+        self.finish_later([w for w in app.allWidgets()
+                           if not w.isVisible() and not w.styleSheet() and w.testAttribute(self.MARK)])
+        for w in self.left:
+            w.setAttribute(self.MARK, False)
+        self.changing = self.emptied = True
+        app.installEventFilter(self)
+        try:
+            app.setStyleSheet("")
+        finally:
+            self.emptied = False
+
+    def put_on(self, app, sheet):
+        try:
+            app.setStyleSheet(sheet)
+        finally:
+            self.changing = False
+            for w in app.allWidgets():
+                if w.isVisible() or w.styleSheet():
+                    _dress(w)
+
+    def back(self):
+        """Those still waiting from the change before: they count as hidden ones again."""
+        for w in self.left:
+            if shiboken6.isValid(w):
+                w.setAttribute(self.MARK, True)
+
+    def finish_later(self, widgets):
+        self.left = widgets
+        app = QtWidgets.QApplication.instance()
+        if widgets:
+            self.timer.start(0)
+        else:
+            self.timer.stop()
+            app.removeEventFilter(self)
+
+    def eventFilter(self, w, e):
+        if self.changing:                              # (only news of colours and styles comes now)
+            return w.isWidgetType() and (not w.testAttribute(self.MARK)
+                                         or self.emptied and e.type() == QtCore.QEvent.StyleChange)
+        if e.type() == QtCore.QEvent.Show and w.isWidgetType():
+            self.do(w)
+        return False
+
+    def do(self, w):
+        if w.testAttribute(self.MARK):
+            return
+        w.setAttribute(self.MARK, True)
+        w.style().polish(w)
+        QtCore.QCoreApplication.sendEvent(w, QtCore.QEvent(QtCore.QEvent.StyleChange))
+        _dress(w)
+
+    def turn(self, secs=TURN):
+        end = time.perf_counter() + secs
+        while self.left and time.perf_counter() < end:
+            w = self.left.pop()
+            if shiboken6.isValid(w):
+                self.do(w)
+        if not self.left:
+            self.finish_later([])
+
+    def finish(self):
+        self.turn(math.inf)
+
+
+_SKIN_CHANGE = None
+
+
+def skin_change():
+    global _SKIN_CHANGE
+    if _SKIN_CHANGE is None:
+        _SKIN_CHANGE = _SkinChange()
+    return _SKIN_CHANGE
+
+
 def change_skin(skin=None, behind=None):
     """Choose another skin, another colour behind the photo, or both, for the whole program."""
     was = dict(COLORS)
     SK.choose(skin, behind)
-    if SK.colours(*SK.chosen()) == was:
+    now = SK.colours(*SK.chosen())
+    if now == was:
         return
     app = QtWidgets.QApplication.instance()
     QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
     try:
-        around = {"photo", "photo_text"}
-        if {k for k, v in SK.colours(*SK.chosen()).items() if v != was[k]} <= around:
-            COLORS.update(SK.colours(*SK.chosen()))          # nothing else changes: at once
+        if {k for k, v in now.items() if v != was[k]} <= {"photo", "photo_text"}:
+            COLORS.update(now)                               # nothing else changes
+            for w in app.allWidgets():
+                _dress(w)
         else:
-            apply_theme(app)
-        for w in app.allWidgets():
-            if w.property("skinStyle"):
-                w.setStyleSheet(SK.fill(w.property("skinStyle"), COLORS))
-            if w.property("skinIcon"):
-                name, how = w.property("skinIcon")
-                w.setIcon(icon(name, **how))
-            w.update()
+            apply_theme(app, skin_change())
         photo_hub().skinChanged.emit()
+        for w in app.allWidgets():
+            if w.isVisible():
+                w.update()
     finally:
         QtWidgets.QApplication.restoreOverrideCursor()
 
 
-def apply_theme(app):
-    """The chosen skin for everything that doesn't have a style of its own."""
+def apply_theme(app, change=None):
+    """The chosen skin for everything that doesn't have a style of its own. change: the _SkinChange
+    that does it for what can be seen first; without it, everything is done at once."""
     if not app.property("unveilStyle"):
         app.setProperty("unveilStyle", True)
         app.setStyle("Fusion")
     COLORS.update(SK.colours(*SK.chosen()))
     c = COLORS
-    app.setStyleSheet("")                     # (replacing one sheet by another takes Qt six times as long)
+    if change:                                 # (replacing one sheet by another takes Qt far longer)
+        change.take_off(app)
+    else:
+        app.setStyleSheet("")
     pal = QtGui.QPalette()
     for role, col in ((QtGui.QPalette.Window, c["bg"]), (QtGui.QPalette.WindowText, c["fg"]),
                       (QtGui.QPalette.Base, c["bg"]), (QtGui.QPalette.AlternateBase, c["strip"]),
@@ -129,7 +236,7 @@ def apply_theme(app):
     drawn = {n: "_dark" if SK.light_of(c["fg"]) < 0.18 else "" for n in ("down", "up")}
     drawn |= {n: "_light" if SK.light_of(c["on_accent"]) > 0.5 else "" for n in ("check", "dot")}
     ic = {n: (ICON_DIR / f"{n}{which}.svg").as_posix() for n, which in drawn.items()}
-    app.setStyleSheet(f"""
+    sheet = f"""
         QWidget {{ font-size: 10pt; }}
         QToolTip {{ background: {c['field']}; color: {c['fg']}; border: 1px solid {c['pressed']}; padding: 5px; }}
 
@@ -268,7 +375,11 @@ def apply_theme(app):
         QScrollBar::handle:hover {{ background: {c['line']}; }}
         QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{
             background: transparent; border: none; width: 0; height: 0; }}
-    """)
+    """
+    if change:
+        change.put_on(app, sheet)
+    else:
+        app.setStyleSheet(sheet)
 
 
 apply_dark_theme = apply_theme                 # its name before there were skins

@@ -14,6 +14,7 @@ look. The names that need explaining:
 Nothing here needs a window."""
 from __future__ import annotations
 
+import functools
 import re
 
 from . import core
@@ -98,6 +99,7 @@ def contrast(a, b):
     return (y + 0.05) / (x + 0.05)
 
 
+@functools.lru_cache(maxsize=None)
 def readable(colour, back, least=3.0):
     """The colour, made darker or lighter as far as it takes to be read on back."""
     to = 0 if light_of(back) > 0.18 else 255
