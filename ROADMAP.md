@@ -90,7 +90,7 @@ Built in 1.21. Only Pythons the AI features can't run on get the warning; 3.11 t
 On a branch of its own, once the open pull requests are merged, because it moves files that they change.
 
 - [x] Rename `Install.bat` to `Install_Unveil.bat` (S)
-- [ ] Put the Python scripts (`ir_*.py`) in a sub-folder, so that the folder shows mainly what the user needs (M)
+- [x] Put the Python scripts (`ir_*.py`) in a sub-folder, `engine`, so that the folder shows mainly what the user needs (M)
   - Shortcuts, `Start_Unveil.bat`, the GIMP plugin and `install.sh` must keep working, and so must saved settings and edits.
   - Someone who unpacks an update over an old folder keeps the old scripts: those mustn't be used by mistake, and setup should offer to clear them away, as it does with the old `Install.bat`.
 - [x] An installer with a window of its own instead of a command prompt: what it will do, choices to tick (Python 3.13, ffmpeg, Darktable, GIMP, shortcuts), progress, and a Start Unveil button at the end (L). Made with PowerShell and WPF, which every Windows 10 and 11 has.

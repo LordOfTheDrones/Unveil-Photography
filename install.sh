@@ -25,7 +25,7 @@ warn() { printf '\033[1;31m!! %s\033[0m\n' "$*"; }
 command -v "$PY" >/dev/null || { warn "$PY not found. Install Python 3 first (sudo dnf install python3)."; exit 1; }
 "$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' \
     || { warn "Unveil needs Python 3.9 or newer."; exit 1; }
-for f in Unveil.pyw ir_hotpixel_fix.py ir_color.py ir_focus.py ir_retouch.py ir_redeye.py ir_tone.py ir_grade.py ir_tiff.py ir_files.py \
+for f in Unveil.pyw engine/ir_hotpixel_fix.py engine/ir_color.py engine/ir_focus.py engine/ir_retouch.py engine/ir_redeye.py engine/ir_tone.py engine/ir_grade.py engine/ir_tiff.py engine/ir_files.py \
          hotpixels_D90.npz icon.png unveil/app.py unveil/core.py unveil/cleaner_logic.py; do
     [[ -f "$SRC/$f" ]] || { warn "Missing $f next to install.sh - copy the whole folder."; exit 1; }
 done
@@ -69,8 +69,10 @@ fi
 rm -rf "$APP/unveil"                  # replace the package wholesale (no stale modules)
 cp -rf "$SRC/unveil" "$APP/"
 find "$APP/unveil" -name '__pycache__' -prune -exec rm -rf {} +
-rm -f "$APP"/ir_*.py                  # engines: all of them (old ones that were renamed don't linger)
-cp -f "$SRC/Unveil.pyw" "$SRC"/ir_*.py "$SRC/hotpixels_D90.npz" "$SRC/icon.png" "$APP/"
+rm -f "$APP"/ir_*.py                  # (where they were before 1.25)
+rm -rf "$APP/engine"
+mkdir -p "$APP/engine" && cp -f "$SRC"/engine/ir_*.py "$APP/engine/"
+cp -f "$SRC/Unveil.pyw" "$SRC/hotpixels_D90.npz" "$SRC/icon.png" "$APP/"
 [[ -f "$SRC/README-Linux.md" ]] && cp -f "$SRC/README-Linux.md" "$APP/"
 mkdir -p "$APP/Models"                # optional face model files go here (kept on reinstall)
 [[ -f "$SRC/Models/README.txt" ]] && cp -f "$SRC/Models/README.txt" "$APP/Models/"
@@ -122,7 +124,7 @@ EOF
 cat > "$BIN/ir-hotpixel-fix" <<EOF
 #!/usr/bin/env bash
 # command-line cleaner, e.g.:  ir-hotpixel-fix fix ~/Pictures/D90 --out ~/Pictures/D90-clean --map "$APP/hotpixels_D90.npz"
-exec "$VPY" "$APP/ir_hotpixel_fix.py" "\$@"
+exec "$VPY" "$APP/engine/ir_hotpixel_fix.py" "\$@"
 EOF
 cat > "$BIN/unveil-self-test" <<EOF
 #!/usr/bin/env bash

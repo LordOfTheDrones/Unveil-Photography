@@ -10,6 +10,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
+import unveil  # noqa: E402,F401  (it knows where the ir_ modules are)
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import ir_color as C  # noqa: E402

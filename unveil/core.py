@@ -1,6 +1,6 @@
 """Shared, GUI-free parts of Unveil.
 
-The image engines are the modules next to this package (ir_hotpixel_fix.py,
+The image engines are the modules in engine/ (ir_hotpixel_fix.py,
 ir_color.py, ir_focus.py); the cleaning job logic (settings, queue, Runner) is
 in cleaner_logic.py. Settings, queue, looks and models live in the shared data
 folder (%APPDATA%\\IR Hotpixel Cleaner). Nothing here imports a GUI toolkit.
@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 
 APP_NAME = "Unveil"
-VERSION = "1.24.0"
+VERSION = "1.25.0"
 HERE = Path(__file__).resolve().parent.parent          # the program folder
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))

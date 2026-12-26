@@ -29,6 +29,9 @@ OPTIONAL = [   # (name, winget id, why, how to tell it's there)
 ]
 
 
+OLD_BATS = {"Install.bat": "title Unveil setup", "Run_tests.bat": "Running the Unveil self-test",
+            "Run_Unveil_debug.bat": "Starts Unveil with its console output", "Light_probe.bat": "Light check: reads"}
+
 WINDOW = False                     # started by the setup window, which draws what tell() says
 TICKED = set()                     # what was ticked there: python313, ffmpeg, darktable, gimp, desktop, old
 DOWNLOADS = 330e6                  # about what the libraries weigh, to move the bar evenly
@@ -362,24 +365,30 @@ def shortcuts():
         tell("shortcuts", "done")
 
 
-def old_installer():
-    """The Install.bat of an Unveil before 1.24, left when a new one was unpacked over it; else None."""
-    f = HERE / "Install.bat"
-    try:
-        return f if "title Unveil setup" in f.read_text(encoding="utf-8", errors="replace") else None
-    except OSError:
-        return None
-
-
-def remove_old_installer():
-    # not when that file started this: Windows still reads it
-    f = old_installer() if WINDOW or os.environ.get("UNVEIL_SETUP") else None
-    if f and wanted("old", "Remove the old Install.bat? Install_Unveil.bat replaces it"):
+def leftovers():
+    """Files of an Unveil before 1.25 that a new one, unpacked over it, has in another place. Unveil
+    doesn't use them any more. Only its own: the scripts by name, the .bat files by what is in them.
+    installer.ps1 looks for the same ones."""
+    out = [HERE / f.name for f in sorted((HERE / "engine").glob("ir_*.py")) if (HERE / f.name).is_file()]
+    for name, inside in OLD_BATS.items():
         try:
-            f.unlink()
-            print(f"   removed: {f}")
-        except OSError as e:
-            print(f"   couldn't remove {f} ({e})")
+            if inside in (HERE / name).read_text(encoding="utf-8", errors="replace"):
+                out.append(HERE / name)
+        except OSError:
+            pass
+    return out
+
+
+def remove_leftovers():
+    # not when the old Install.bat started this: Windows still reads it
+    old = leftovers() if WINDOW or os.environ.get("UNVEIL_SETUP") else []
+    if old and wanted("old", f"Remove {len(old)} files of an older Unveil that aren't used any more?"):
+        for f in old:
+            try:
+                f.unlink()
+                print(f"   removed: {f}")
+            except OSError as e:
+                print(f"   couldn't remove {f} ({e})")
 
 
 def remember_python():
@@ -441,7 +450,7 @@ def main(args=()):
     tell("libraries", "done")
     optional_programs()
     shortcuts()
-    remove_old_installer()
+    remove_leftovers()
     ok = self_check()
     if WINDOW:
         return 0 if ok else 1

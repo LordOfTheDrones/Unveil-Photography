@@ -190,10 +190,19 @@ function Test-NextPython {
     } 20
 }
 
-# The Install.bat of an Unveil before 1.24, left when this one was unpacked over it.
-function Test-OldInstaller {
-    $f = Join-Path $script:here 'Install.bat'
-    return (Test-Path -LiteralPath $f) -and [bool](Select-String -LiteralPath $f -SimpleMatch 'title Unveil setup' -Quiet)
+# Files of an Unveil before 1.25, left when this one was unpacked over it: see leftovers() in install_unveil.py.
+$script:oldBats = @{ 'Install.bat' = 'title Unveil setup'; 'Run_tests.bat' = 'Running the Unveil self-test'
+    'Run_Unveil_debug.bat' = 'Starts Unveil with its console output'; 'Light_probe.bat' = 'Light check: reads' }
+
+function Test-Leftovers {
+    foreach ($f in Get-ChildItem -Path (Join-Path $script:here 'engine') -Filter 'ir_*.py' -ErrorAction SilentlyContinue) {
+        if (Test-Path -LiteralPath (Join-Path $script:here $f.Name)) { return $true }
+    }
+    foreach ($n in $script:oldBats.Keys) {
+        $f = Join-Path $script:here $n
+        if ((Test-Path -LiteralPath $f) -and (Select-String -LiteralPath $f -SimpleMatch $script:oldBats[$n] -Quiet)) { return $true }
+    }
+    return $false
 }
 
 function Get-Winget { return [bool](Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue) }
@@ -255,7 +264,7 @@ function Show-Choices {
             $u[$n + 'Why'].Text = "Setup can't install it on this computer: Windows' App Installer is missing. You can install it yourself."
         }
     }
-    if (Test-OldInstaller) { $u.Old.Visibility = 'Visible' }
+    if (Test-Leftovers) { $u.Old.Visibility = 'Visible' }
 }
 
 function Push-Go {

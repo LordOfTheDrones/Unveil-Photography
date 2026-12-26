@@ -881,7 +881,7 @@ class ModelRegistry:
     def _seed_from_program(self):
         """A new computer starts with the models shipped in the program folder
         (Models/blur/*.json); a camera's model already here is never replaced."""
-        src = Path(__file__).resolve().parent / "Models" / "blur"
+        src = Path(__file__).resolve().parent.parent / "Models" / "blur"
         try:
             for f in src.glob("*.json"):
                 dst = self.folder / f.name
@@ -1177,7 +1177,7 @@ _FACE = {"det": None, "kind": None, "tried": False, "path": None}
 
 
 def face_model_dirs():
-    here = Path(__file__).resolve().parent
+    here = Path(__file__).resolve().parent.parent
     return [here / "Models", here / "models"]
 
 

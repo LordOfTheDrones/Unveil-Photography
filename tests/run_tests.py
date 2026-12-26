@@ -2,7 +2,7 @@
 images in a temporary folder. Your photos, settings and models are never touched
 (Unveil's data folder is redirected to the temporary folder while it runs).
 
-    python tests/run_tests.py            (or double-click Run_tests.bat)
+    python tests/run_tests.py            (or double-click tools\\Run_tests.bat)
     python tests/run_tests.py --raw PHOTO.NEF   also develop one RAW with Darktable (read only)
 
 Writes tests/last_results.txt. Exit code 0 = everything passed.
@@ -28,6 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PROG = HERE.parent
 sys.path.insert(0, str(PROG))
+import unveil  # noqa: E402,F401  (it knows where the ir_ modules are)
 
 
 
@@ -10225,6 +10226,33 @@ def _models_new_python():
         os.environ.update(env)
 
 
+@check("Program folder: the scripts come from engine, also when old copies are still next to Unveil.pyw")
+def _engine_folder():
+    import re
+    import subprocess
+    for f in PROG.glob("engine/ir_*.py"):
+        assert Path(sys.modules[f.stem].__file__).resolve() == f.resolve() if f.stem in sys.modules else True, f.stem
+    old = TMP / "updated"                                   # a new version unpacked over an old one
+    for name in ("unveil", "engine"):
+        shutil.copytree(PROG / name, old / name, ignore=shutil.ignore_patterns("__pycache__"))
+    for f in PROG.glob("engine/ir_*.py"):
+        (old / f.name).write_text("raise RuntimeError('an old copy was used')\n")
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import unveil.boot, unveil.core, unveil.cleaner_logic, unveil.batch; "
+            "from pathlib import Path; "
+            "print({Path(m.__file__).parent.name for n, m in sys.modules.items() if n.startswith('ir_')})")
+    r = subprocess.run([sys.executable, "-c", code, str(old)], capture_output=True, text=True, timeout=120, cwd=str(old),
+                       creationflags=0x08000000 if os.name == "nt" else 0)
+    assert r.stdout.strip() == "{'engine'}", r.stdout + r.stderr
+    from unveil import models as MD
+    import ir_faces
+    import ir_smart
+    assert ir_faces._detector() is not None and ir_smart._no_memory().shape == (1, 256, 1, 1), "they find Models"
+    assert any((d / "blur").is_dir() for d in F.face_model_dirs()) and MD.SHIPPED.is_dir()
+    sh = PROG / "install.sh"
+    if sh.is_file():
+        assert all((PROG / f).is_file() for f in re.findall(r"[\w/]+\.(?:pyw?|npz|png)", sh.read_text().split("for f in ")[1].split("; do")[0]))
+
+
 @check("Setup window: its parts fit together, what was ticked is what is installed, failures say what to do")
 def _setup_window():
     import importlib.util
@@ -10277,8 +10305,17 @@ def _setup_window():
     S.HERE.mkdir()
     old = S.HERE / "Install.bat"
     old.write_text("@echo off\ntitle Something else\n")
-    assert S.old_installer() is None, "somebody else's file"
+    (S.HERE / "engine").mkdir()
+    (S.HERE / "engine" / "ir_color.py").write_text("")
+    script, mine = S.HERE / "ir_color.py", S.HERE / "ir_mine.py"
+    script.write_text("")
+    mine.write_text("")
+    assert S.leftovers() == [script], "somebody else's files"
     old.write_text("@echo off\ntitle Unveil setup\n")
+    for name, inside in S.OLD_BATS.items():
+        assert f"'{name}' = '{inside}'" in ps, "the window looks for the same files"
+        now = PROG / ("Install_Unveil.bat" if name == "Install.bat" else f"tools/{name}")
+        assert inside in now.read_text(), f"{now.name} has changed"
 
     def go(*ticked):
         out.seek(0)
@@ -10297,8 +10334,8 @@ def _setup_window():
     assert set(end) | {"python", "darktable"} == set(re.findall(r"(\w+) = \d+", ps[ps.index("$script:share ="):].splitlines()[0]))
     how_far = [t["at"] for t in told if t["step"] == "libraries" and t["at"] is not None]
     assert how_far == sorted(how_far) and how_far[-1] == 0.85, how_far
-    assert any("80 of 160 MB" in t["text"] for t in told) and old.exists(), "not ticked, so it stays"
-    assert go("ffmpeg", "old")[0] == 0 and not old.exists() and not any("winget" in c[0] for c in ran), "ffmpeg is there by now"
+    assert any("80 of 160 MB" in t["text"] for t in told) and old.exists(), "not ticked, so they stay"
+    assert go("ffmpeg", "old")[0] == 0 and not old.exists() and not script.exists() and mine.exists() and not any("winget" in c[0] for c in ran), "ffmpeg is there by now"
     state["pip"] = 1
     code, told = go()
     assert code == 1 and told[-1]["state"] == "fail" and "Close Unveil" in told[-1]["text"], told[-1]

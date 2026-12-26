@@ -178,7 +178,6 @@ def main(argv=None):
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Unveil.App")
         except Exception:
             pass
-    sys.path.insert(0, str(HERE))
     from ir_datadir import app_data_dir
     from .python_screen import at_start, carry_out
     if not at_start(app_data_dir(), argv[1:]):         # the AI features need another Python, and the user wants that

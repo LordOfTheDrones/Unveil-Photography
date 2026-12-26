@@ -28,6 +28,8 @@ if ($Bat) {
 
 . (Join-Path $unveil 'setup\installer.ps1') -Load
 Set-Content (Join-Path $unveil 'Install.bat') "@echo off`r`ntitle Unveil setup"      # as left by an older Unveil
+Set-Content (Join-Path $unveil 'ir_color.py') 'raise SystemExit("an old script was used")'
+Set-Content (Join-Path $unveil 'ir_mine.py') '# not one of Unveil'
 New-SetupWindow
 function Confirm-Stop { return $true }
 function Save-Picture([string]$name) {
@@ -76,7 +78,8 @@ $driver.Start()
 Get-Content $script:logFile | Out-Host
 if ($script:problem) { throw $script:problem }
 if ($script:result -ne 'Unveil is ready') { throw "ended with: $($script:result)" }
-if (Test-Path (Join-Path $unveil 'Install.bat')) { throw 'the old Install.bat is still there' }
+foreach ($n in 'Install.bat', 'ir_color.py') { if (Test-Path (Join-Path $unveil $n)) { throw "the old $n is still there" } }
+if (-not (Test-Path (Join-Path $unveil 'ir_mine.py'))) { throw "a file that isn't Unveil's was removed" }
 $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Unveil.lnk'
 if (-not (Test-Path $lnk)) { throw 'no shortcut on the desktop' }
 "ready in $([int]((Get-Date) - $script:from).TotalSeconds) s"
