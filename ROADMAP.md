@@ -52,7 +52,8 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [x] Albums (M)
 - [x] Batch rename (M)
 - [x] Keywords that other programs saved inside a JPEG or in `DSC_0001.xmp`, and keywords in exported files (S-M)
-- [ ] Keywords inside CR3 and HEIC files, and star ratings that other programs saved inside a photo or in `DSC_0001.xmp` (S)
+- [x] Keywords inside CR3 and HEIC files, and star ratings that other programs saved inside a photo or in `DSC_0001.xmp` (S)
+- [ ] Open HEIC and HIF photos: Unveil reads their keywords and stars, but can't show or develop them yet (M)
 - [x] Export: colour space, sharpening, watermark and metadata choices (M)
 - [x] Customisable shortcuts (S-M)
 

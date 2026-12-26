@@ -338,6 +338,7 @@ def sidecar(path):
 
 
 _RATING = re.compile(r'xmp:Rating\s*=\s*"(-?\d+)"|<xmp:Rating>(-?\d+)</xmp:Rating>')
+_UNVEIL_NS = ' xmlns:unveil="https://github.com/LordOfTheDrones/Unveil-Photography/xmp/1.0/"'
 _LABELS = re.compile(r"<darktable:colorlabels>.*?</darktable:colorlabels>", re.S)
 
 
@@ -377,8 +378,27 @@ def _labels_xml(labels):
     return f"<darktable:colorlabels><rdf:Seq>{lis}</rdf:Seq></darktable:colorlabels>"
 
 
-def new_sidecar(path, rating=0, labels=()):
-    """The text of a sidecar for a photo that has none."""
+def rating_decided(t):
+    """Whether no stars in this sidecar means that someone took them away. Without that, stars that
+    the camera or another program gave the photo still count."""
+    return "unveil:noRating=" in t or "darktable:xmp_version" in t
+
+
+def _say_no_stars(t):
+    """The sidecar's text with a note that the photo is meant to have no stars."""
+    m = re.search(r"""(<rdf:Description\b)(?:[^>"']|"[^"]*"|'[^']*')*""", t)
+    if not m or "unveil:noRating=" in t:
+        return t
+    known = "xmlns:unveil=" in t[:m.end()]
+    return t[:m.end(1)] + ("" if known else _UNVEIL_NS) + ' unveil:noRating="True"' + t[m.end(1):]
+
+
+def new_sidecar(path, rating=None, labels=()):
+    """The text of a sidecar for a photo that has none. Without a rating it gets the one other
+    programs gave the photo, because Darktable takes the sidecar's word for it."""
+    if rating is None:
+        from . import keywords
+        rating = keywords.outside_rating(path)
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 4.4.0-Exiv2">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
@@ -435,14 +455,15 @@ def _write_sidecar(path, rating, labels):
                 t = head + "<rdf:Description" + tail
             if 'xmlns:darktable="' not in t:
                 t = t.replace("<rdf:Description ", '<rdf:Description xmlns:darktable="http://darktable.sf.net/" ', 1)
+        if rating == 0:
+            t = _say_no_stars(t)
         now = parse_sidecar(t)
         if (rating is not None and now[0] != rating) or (labels is not None and set(now[1]) != set(labels)):
             raise ValueError(f"{sc.name} is damaged or isn't an XMP file, so nothing can be saved in it")
     else:
-        r0, l0 = (0, [])
-        rating = r0 if rating is None else rating
-        labels = l0 if labels is None else labels
-        t = new_sidecar(path, rating, labels)
+        t = new_sidecar(path, rating, labels or [])
+        if rating == 0:
+            t = _say_no_stars(t)
     tmp = sc.with_name(sc.name + ".tmp")
     tmp.write_text(t, encoding="utf-8")
     tmp.replace(sc)

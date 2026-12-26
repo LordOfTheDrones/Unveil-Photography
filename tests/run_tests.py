@@ -391,6 +391,140 @@ def _():
     assert all(p.read_bytes() == b for p, b in keep.items()), "a photo was changed"
 
 
+@check("keywords and stars inside CR3 and HEIC, and stars from other programs; taking them away sticks and changes no photo")
+def _():
+    import struct
+    import xml.etree.ElementTree as ET
+    import ir_export as E
+    import ir_xmp as X
+    from ir_meta import CANON_UUID
+    from unveil import keywords as KW
+    from unveil import library as LB
+    d = TMP / "kwboxes"
+    d.mkdir()
+
+    def xmp(inner="", attrs="", words=()):
+        lis = "".join(f"<rdf:li>{w}</rdf:li>" for w in words)
+        return ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+                '<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
+                f'xmlns:dc="http://purl.org/dc/elements/1.1/"{attrs}>{inner}<dc:subject><rdf:Bag>{lis}</rdf:Bag>'
+                '</dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>')
+
+    def star(n):
+        return f"<xmp:Rating>{n}</xmp:Rating>"
+
+    def box(kind, *parts, long=False):
+        b = b"".join(parts)
+        return struct.pack(">I4sQ", 1, kind, len(b) + 16) + b if long else struct.pack(">I4s", len(b) + 8, kind) + b
+    win = "lake;two words\0".encode("utf-16-le")
+    tiff = E.exif_block([(0x4749, 3, 1, struct.pack("<H", 75)), (0x9C9E, 1, len(win), win)], [])
+    tiff = tiff[tiff.index(b"II*\0"):]
+
+    def cr3(text, long=False, tags=b""):
+        return (box(b"ftyp", b"crx \0\0\0\1crx isom") +
+                box(b"moov", box(b"uuid", CANON_UUID, box(b"CNCV", b"x" * 30), box(b"CMT1", tags or b"II*\0" + bytes(8)))) +
+                box(b"uuid", X._XMP_UUID, text.encode(), b" " * 500) + box(b"mdat", bytes(4000), long=long))
+    # as the camera writes it
+    raw = d / "R.CR3"
+    raw.write_bytes(cr3(xmp(star(0))))
+    assert KW.inside(raw) == [] and KW.outside_rating(raw) == 0 and KW.rating([raw], [""]) == 0
+    raw.write_bytes(cr3(xmp(star(4), words=("R&amp;D", "\u6d77")), long=True))
+    assert KW.inside(raw) == ["R&D", "\u6d77"] and KW.outside_rating(raw) == 4
+    tagged = d / "T.CR3"
+    tagged.write_bytes(cr3("", tags=tiff))
+    assert KW.inside(tagged) == ["lake", "two words"] and KW.outside_rating(tagged) == 4
+
+    # HEIC: the items' places in the file, or in a box of their own
+    def heic(text, how=0, ver=1):
+        num = lambda n: struct.pack(">I" if ver == 2 else ">H", n)
+        text = text.encode()
+        half, exif = len(text) // 2, struct.pack(">I", 6) + b"Exif\0\0" + tiff
+        infe = lambda i, kind, rest: box(b"infe", bytes([3 if ver == 2 else 2, 0, 0, 0]), num(i), b"\0\0", kind, rest)
+        names = box(b"iinf", bytes(4), struct.pack(">H", 3), infe(1, b"hvc1", b"\0"), infe(2, b"Exif", b"\0"),
+                    infe(3, b"mime", b"\0application/rdf+xml\0"))
+        start = 0
+        for _ in range(2):                                 # (the second time with the right places)
+            def item(i, *bits):
+                return (num(i) + (struct.pack(">H", how) if ver else b"") + b"\0\0" + struct.pack(">IH", start, len(bits)) +
+                        b"".join(struct.pack(">II", *b) for b in bits))
+            places = box(b"iloc", bytes([ver, 0, 0, 0, 0x44, 0x40]), num(3), item(1, (0, 5)), item(2, (0, len(exif))),
+                         item(3, (len(exif), half), (len(exif) + half, len(text) - half)))
+            top = box(b"ftyp", b"heic\0\0\0\0mif1heic")
+            inner = box(b"meta", bytes(4), box(b"hdlr", bytes(24)), names, *((box(b"idat", exif, text),) if how else ()), places)
+            start = 0 if how else len(top + inner) + 8
+        return top + inner + box(b"mdat", exif, text)
+    h = d / "p.heic"
+    for how, ver in ((0, 0), (0, 1), (1, 1), (0, 2)):
+        h.write_bytes(heic(xmp(star(2), words=("sea",)), how, ver))
+        got = X.read(h)
+        assert KW.read(got["xmp"]) == ["sea"] and got["windows"] == ["lake", "two words"] and got["rating"] == 4, (how, ver, got)
+        assert KW.outside_rating(h) == 2, "the XMP counts first"
+        h.unlink()
+        KW._SEEN.clear()
+    # cut off or damaged: no error, and no endless reading
+    for whole in (cr3(xmp(star(4))), heic(xmp(star(4))), heic(xmp(star(4)), 1)):
+        rng = np.random.default_rng(2)
+        q = d / "cut.CR3"
+        for n in range(0, 1200, 9):
+            q.write_bytes(whole[:n])
+            X.read(q)
+            bad = bytearray(whole)
+            for i in rng.integers(0, min(1200, len(bad)), 5):
+                bad[i] = rng.integers(0, 256)
+            q.write_bytes(bad)
+            X.read(q)
+        q.unlink()
+
+    # every way of writing stars
+    for text, n in ((xmp(star(5)), 5), (xmp(attrs=' xmp:Rating="3"'), 3), (xmp(attrs=" xmp:Rating='-1'"), -1),
+                    ('<a xap:Rating="2"/>', 2), (xmp(star(9)), 5), (xmp(), None), ("", None),
+                    ("<MicrosoftPhoto:Rating>99</MicrosoftPhoto:Rating>", 5), ('<a MicrosoftPhoto:Rating="25"/>', 2)):
+        assert KW.stars(text) == n, (text, KW.stars(text))
+    assert [X.stars(p) for p in (0, 1, 25, 50, 75, 99)] == [0, 1, 2, 3, 4, 5]
+    jpg = d / "R.JPG"
+    jpg.write_bytes(cv2.imencode(".jpg", scene(60, 40, 3))[1].tobytes())
+    E.embed(jpg, exif=E.exif_block([(0x4746, 3, 1, struct.pack("<H", 2)), (0x4749, 3, 1, struct.pack("<H", 99))], []))
+    assert KW.outside_rating(jpg) == 2
+
+    # which one counts: Unveil's, Adobe's, the one inside; the RAW's before its JPEG's
+    def shown(*files):
+        return KW.rating(files, [LB.sidecar_text(f) for f in files])
+    before = {p: p.read_bytes() for p in (raw, jpg)}
+    adobe = d / "R.xmp"
+    assert shown(raw, jpg) == 4 and shown(jpg) == 2
+    adobe.write_text(xmp(star(3)))
+    assert shown(raw, jpg) == 3 and shown(jpg) == 2
+    adobe.write_text(xmp(star(0)))
+    assert KW.outside_rating(raw) == 0 and shown(raw, jpg) == 2, "taken away in Lightroom"
+    adobe.write_text(xmp())
+    assert shown(raw) == 4, "Adobe's file says nothing about stars"
+    adobe.unlink()
+    KW.edit(raw, ["night"])                                # a new sidecar doesn't hide them, for Darktable either
+    assert LB.read_sidecar(raw)[0] == 4 == shown(raw)
+    LB.write_sidecar(jpg, labels=["red"])
+    assert LB.read_sidecar(jpg) == (2, ["red"])
+    LB.write_sidecar(raw, rating=1)
+    assert shown(raw, jpg) == 1
+    LB.write_sidecar(raw, rating=0)
+    assert shown(raw, jpg) == 0, "stars taken away came back"
+    KW.edit(raw, (), ["R&D"])                              # both notes in one file
+    ET.fromstring(LB.sidecar(raw).read_bytes())
+    assert shown(raw) == 0 and "R&D" not in KW.of_photo([raw])
+    LB.write_sidecar(raw, rating=5)
+    LB.write_sidecar(raw, rating=0)
+    assert LB.sidecar_text(raw).count("noRating") == 1 and shown(raw) == 0
+    LB.sidecar(raw).unlink()
+    LB.write_sidecar(raw, rating=0)
+    ET.fromstring(LB.sidecar(raw).read_bytes())
+    assert shown(raw) == 0
+    # a sidecar an earlier Unveil made for a keyword says 0 without meaning it; Darktable means it
+    LB.sidecar(raw).write_text(LB.new_sidecar(raw, 0))
+    assert shown(raw) == 4
+    LB.sidecar(raw).write_text(LB.new_sidecar(raw, 0).replace("xmpMM:Der", 'darktable:xmp_version="5" xmpMM:Der'))
+    assert shown(raw) == 0
+    assert all(p.read_bytes() == b for p, b in before.items()), "a photo was changed"
+
+
 @check("keywords in saved photos: JPEG, PNG and TIFF, only when wanted; nothing changes for a photo without any")
 def _():
     from unveil import batch as BT, export_opts as EO, keywords as KW
@@ -568,6 +702,17 @@ def _():
         lib.keywords.menu.close()
         assert lib.search.text() == '"river 3"' and lib.grid.count() == 2
         lib.search.clear()
+        # stars from another program show, and stay away once taken off
+        (d / "P3.xmp").write_text('<rdf:Description xmp:Rating="4"/>')
+        for want in (4, 0):
+            old = lib.entries
+            lib.load_folder()
+            wait(lambda: lib.entries is not old and not lib.busy_tasks(), "read again")
+            wait(lambda: lib.grid.count() == 4, "shown")
+            assert [e["rating"] for e in lib.entries if Path(e["path"]).name == "P3.jpg"] == [want]
+            select("P3")
+            lib.rate(0)
+        (d / "P3.xmp").unlink()
         # a sidecar that can't be changed is reported
         LB.sidecar(d / "P3.jpg").write_text("something else")
         wait(lambda: lib.grid.count() == 4, "search cleared")

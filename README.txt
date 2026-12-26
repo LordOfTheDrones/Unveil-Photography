@@ -19,6 +19,17 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.22
+  Keywords and stars from the camera and other programs
+  - Keywords saved inside Canon CR3 files show in the Library and are found by its search.
+  - Stars show too: those you give on a Canon camera, and those other programs saved inside a
+    photo or in a DSC_0001.xmp file. Unveil only reads them there.
+  - Stars you give or take away in Unveil count before those. They are saved in Unveil's own
+    .xmp file, and the photo and the other program's file stay as they are.
+  - A photo that already has Unveil's .xmp file without stars, such as one with keywords, now
+    shows its stars from the camera or other program.
+  - A photo's stars come from its RAW, or from the JPEG shot with it if the RAW has none.
+
 New in 1.21
   The AI features are optional
   - Setup, the start-up screen, each download and Settings now say so: you don't have to
@@ -113,7 +124,7 @@ New in 1.19
   - The .xmp file next to a photo is renamed with it, so Darktable finds its edits there, but
     photos already in Darktable's own library must be imported there again.
   - Keywords from other programs show in the Library and are found by its search: those
-    saved inside a JPEG, PNG, TIFF, DNG or RAW file (not CR3 or HEIC), and those in a
+    saved inside a JPEG, PNG, TIFF, DNG or RAW file (CR3 since 1.22), and those in a
     DSC_0001.xmp file from Lightroom, Bridge and others. Unveil only reads them there. If
     you remove one, that is noted in Unveil's own .xmp file, and the photo and the other
     program's file stay as they are.
@@ -485,7 +496,7 @@ What's in this folder
   ir_ndvi.py            NDVI plant-health maps
   ir_redeye.py          red-eye correction
   ir_hdr.py             HDR: what gets brighter than white, and HDR JPEG files
-  ir_xmp.py             keywords inside photo files
+  ir_xmp.py             keywords and stars inside photo files
   ir_film.py            film looks: colour shifts, grain, halation
   ir_focus.py           blur check and per-camera blur models
   hotpixels_D90.npz     the D90's hot-pixel map
