@@ -4,14 +4,28 @@ at a time, and the app calls from one background thread."""
 import copy
 import json
 import os
+import pkgutil
+import sys
 import threading
 import time
 from pathlib import Path
 
-import cv2
-import unveil  # noqa: F401  (finds the engine)
-import ir_color as C
-from unveil import batch as B, core, export_opts as EO
+
+def _unpack_opencv():
+    """Chaquopy unpacks a library from the app when Python imports it, but the Flet project's OpenCV
+    loads its own by path, before that: unpack it first. Nothing to do on a computer."""
+    for finder in map(pkgutil.get_importer, sys.path):
+        if hasattr(finder, "extract_if_changed") and finder.isdir("cv2"):
+            for name in finder.listdir("cv2"):
+                if name.endswith(".so"):
+                    finder.extract_if_changed(f"cv2/{name}")
+
+
+_unpack_opencv()
+import cv2  # noqa: E402
+import unveil  # noqa: E402,F401  (finds the engine)
+import ir_color as C  # noqa: E402
+from unveil import batch as B, core, export_opts as EO  # noqa: E402
 
 PREVIEW = 2000                         # long edge of the picture on the screen, in pixels
 _open = {}                             # path, img, small, headroom, info
