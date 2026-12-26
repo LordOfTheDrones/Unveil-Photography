@@ -59,6 +59,15 @@ function Invoke-Safely([scriptblock]$what) {
     }
 }
 
+# So that the taskbar shows Unveil's icon and not PowerShell's. Only looks: it may fail.
+function Set-TaskbarIcon {
+    try {
+        $t = Add-Type -PassThru -Namespace Unveil -Name Shell -MemberDefinition ('[DllImport("shell32.dll")] public static extern ' +
+            'int SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string id);')
+        [void]$t::SetCurrentProcessExplicitAppUserModelID('Unveil.Setup')
+    } catch { }
+}
+
 function Confirm-Stop {
     $a = [Windows.MessageBox]::Show($script:window, "Setup isn't finished yet. Stop it?`n`nYou can run it again at any time.",
         'Unveil setup', 'YesNo', 'Question', 'No')
@@ -80,6 +89,7 @@ function Add-Log([string]$line) {
 function Set-Details([bool]$show) {
     $script:ui.Log.Visibility = $(if ($show) { 'Visible' } else { 'Collapsed' })
     $script:ui.Details.Content = $(if ($show) { 'Hide details' } else { 'Show details' })
+    if ($show) { $script:window.UpdateLayout(); $script:ui.Log.ScrollToEnd() }
 }
 
 # ---------------------------------------------------- programs in the background
@@ -156,6 +166,8 @@ $script:isPython = 'import sys; print(sys.executable); sys.exit(0 if sys.version
 # Looks for a Python that is new enough, one candidate after the other; then runs $found, or $none.
 function Find-Python([scriptblock]$found, [scriptblock]$none) {
     $script:candidates = New-Object Collections.Queue
+    $last = Join-Path $PSScriptRoot 'python_path.txt'            # the one Unveil runs in now, if any
+    if (Test-Path -LiteralPath $last) { $script:candidates.Enqueue(@(@(Get-Content -LiteralPath $last -Encoding UTF8)[0])) }
     $script:candidates.Enqueue(@('py', '-3'))
     $script:candidates.Enqueue(@('python'))
     if ($env:LOCALAPPDATA) {
@@ -176,6 +188,12 @@ function Test-NextPython {
         param($code)
         if ($code -eq 0 -and $script:said) { $script:python = $script:said; & $script:onFound } else { Test-NextPython }
     } 20
+}
+
+# The Install.bat of an Unveil before 1.24, left when this one was unpacked over it.
+function Test-OldInstaller {
+    $f = Join-Path $script:here 'Install.bat'
+    return (Test-Path -LiteralPath $f) -and [bool](Select-String -LiteralPath $f -SimpleMatch 'title Unveil setup' -Quiet)
 }
 
 function Get-Winget { return [bool](Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue) }
@@ -237,7 +255,7 @@ function Show-Choices {
             $u[$n + 'Why'].Text = "Setup can't install it on this computer: Windows' App Installer is missing. You can install it yourself."
         }
     }
-    if ($f -and $f.old) { $u.Old.Visibility = 'Visible' }
+    if (Test-OldInstaller) { $u.Old.Visibility = 'Visible' }
 }
 
 function Push-Go {
@@ -276,7 +294,7 @@ function Start-Work {
     if ($script:ticked -contains 'darktable') { $list += , @('darktable', 'Darktable') }
     if ($script:ticked -contains 'gimp') { $list += , @('gimp', 'GIMP') }
     $list += , @('shortcuts', 'Shortcuts')
-    $list += , @('check', 'See that Unveil starts')
+    $list += , @('check', 'Check that Unveil starts')
     $script:steps = @($list | ForEach-Object {
         [pscustomobject]@{ id = $_[0]; name = $_[1]; state = 'wait'; mark = $script:marks.wait; note = ''; at = 0.0; measured = $false; began = $null }
     })
@@ -380,7 +398,7 @@ function Show-End([string]$title, [string]$text) {
 function Show-Ready {
     $script:page = 'end'; $script:goes = 'start'
     $where = $(if ($script:ticked -contains 'desktop') { 'on the desktop and in the Start menu' } else { 'in the Start menu' })
-    Show-End 'Unveil is ready' ("You find it $where. Keep this folder: Unveil runs from it.`n`n" +
+    Show-End 'Unveil is ready' ("Unveil is $where. Keep this folder: Unveil runs from it.`n`n" +
         'The AI features are optional. Unveil asks before it downloads anything for them.')
     $script:ui.Go.Content = 'Start Unveil'
 }
@@ -424,6 +442,7 @@ if ($Open -or $Check) {
     }
 }
 try {
+    Set-TaskbarIcon
     New-SetupWindow
     $first = $false
     $script:alone = New-Object Threading.Mutex($true, 'UnveilSetup', [ref]$first)

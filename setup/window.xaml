@@ -1,7 +1,7 @@
 <!-- The setup window. installer.ps1 fills it. Colours are those of Unveil's start-up window. -->
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Unveil setup" Width="640" Height="640" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+        Title="Unveil setup" Width="680" Height="660" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
         Background="#1e1f22" Foreground="#d8dadf" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
   <Window.Resources>
     <Style TargetType="Button">
@@ -49,7 +49,7 @@
     </Style>
     <Style TargetType="CheckBox">
       <Setter Property="Foreground" Value="#d8dadf"/>
-      <Setter Property="Margin" Value="0,0,0,12"/>
+      <Setter Property="Margin" Value="0,0,0,8"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="CheckBox">
@@ -73,10 +73,30 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+              <Track.Thumb>
+                <Thumb>
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb"><Border Background="#4a4c53" CornerRadius="4" Margin="4"/></ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Orientation" Value="Horizontal"><Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="head" TargetType="TextBlock">
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Foreground" Value="#f0f1f3"/>
-      <Setter Property="Margin" Value="0,0,0,10"/>
+      <Setter Property="Margin" Value="0,0,0,6"/>
     </Style>
     <Style x:Key="why" TargetType="TextBlock">
       <Setter Property="Foreground" Value="#9a9ea7"/>
@@ -85,14 +105,14 @@
     </Style>
   </Window.Resources>
   <DockPanel>
-    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="28,22,28,18">
+    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="28,18,28,14">
       <Image x:Name="Icon" Width="56" Height="56" Margin="0,0,18,0" RenderOptions.BitmapScalingMode="HighQuality"/>
       <StackPanel VerticalAlignment="Center">
         <TextBlock x:Name="Title" Text="Set up Unveil" FontSize="24" FontWeight="SemiBold" Foreground="#f0f1f3"/>
         <TextBlock x:Name="Sub" Foreground="#9a9ea7"/>
       </StackPanel>
     </StackPanel>
-    <Border DockPanel.Dock="Bottom" Background="#26272b" Padding="28,14">
+    <Border DockPanel.Dock="Bottom" Background="#26272b" Padding="28,12">
       <DockPanel LastChildFill="False">
         <Button x:Name="Details" Style="{StaticResource link}" Content="Show details" DockPanel.Dock="Left" Margin="0"
                 VerticalAlignment="Center" Visibility="Collapsed"/>
@@ -105,9 +125,9 @@
         <StackPanel>
           <TextBlock Style="{StaticResource head}" Text="What Unveil needs"/>
           <TextBlock x:Name="PythonText" Text="Looking at what is on this computer..." TextWrapping="Wrap"/>
-          <TextBlock x:Name="PythonWhy" Style="{StaticResource why}" Margin="0,0,0,8"/>
+          <TextBlock x:Name="PythonWhy" Style="{StaticResource why}" Margin="0,0,0,4"/>
           <TextBlock x:Name="LibrariesText" Text="Its libraries, for showing and editing photos" TextWrapping="Wrap"/>
-          <TextBlock x:Name="LibrariesWhy" Style="{StaticResource why}" Margin="0,0,0,18"
+          <TextBlock x:Name="LibrariesWhy" Style="{StaticResource why}" Margin="0,0,0,12"
                      Text="Up to about 330 MB to download. What is up to date is skipped."/>
           <StackPanel x:Name="Extras" IsEnabled="False">
             <TextBlock Style="{StaticResource head}" Text="Optional"/>
@@ -165,7 +185,7 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
         <TextBox x:Name="Log" Visibility="Collapsed" IsReadOnly="True" Background="#17181a" Foreground="#b9bcc3" BorderBrush="#383a40"
-                 FontFamily="Consolas" FontSize="12" Padding="6" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+                 FontFamily="Consolas" FontSize="12" Padding="6" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
       </DockPanel>
     </Grid>
   </DockPanel>

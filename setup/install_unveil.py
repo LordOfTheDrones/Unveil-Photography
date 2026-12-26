@@ -413,7 +413,7 @@ def look():
     other = None if ai else next(iter(pythons.others()), None)
     print("@@" + json.dumps({
         "python": f"{sys.version_info[0]}.{sys.version_info[1]}", "ai": ai, "other": str(other or ""),
-        "again": (HERE / "setup" / "python_path.txt").is_file(), "old": old_installer() is not None,
+        "again": (HERE / "setup" / "python_path.txt").is_file(),
         **{kind: there(kind) for *_x, kind in OPTIONAL}}), flush=True)
     return 0
 
