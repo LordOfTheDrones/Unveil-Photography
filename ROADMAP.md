@@ -108,6 +108,14 @@ For a pass over the wording of the whole program, by hand.
   - Text that isn't only wording is left out or marked: names that are saved in edits and settings, such as looks and choices. The tests that look for a changed text have to change with it.
   - To be decided: keep the texts in the code, or move them to one file, which would also make translations possible.
 
+## Later: a performance sweep
+
+One pass over what feels slow in the whole program, measured on Windows before and after.
+
+- [ ] Changing the skin (M)
+  - 1.23.1 colours what is on screen first: 0.31 s became 0.13 s on Linux. Nemo found 1.23.0 slow on Windows, where 1.23.1 hasn't been measured.
+  - Nearly all that is left is Qt going over all of the window's 2,255 parts twice. Fewer parts would help, such as making a tab or a Develop panel only when it is first opened, which would also make Unveil start sooner.
+
 ## Look at later: AI features
 
 Lightcraft IR does these with AI models. To be decided separately: model size, licences and speed.
