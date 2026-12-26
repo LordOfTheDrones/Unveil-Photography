@@ -120,7 +120,7 @@ One pass over what feels slow in the whole program, measured on Windows before a
 
 ## Look at later: Android
 
-- [ ] A small trial app: open a RAW photo, use a look, save a JPEG, and show the time and memory on the phone (M)
+- [x] A small trial app: open a RAW photo, use a look, save a JPEG, and show the time and memory on the phone (M)
   - Unveil's engine in Python inside an Android app with an interface of its own. RAW files need a small replacement for rawpy, which has no Android build.
   - Built in the folder `android`, made and tested by GitHub on an emulator. Waiting for the first try on a real phone.
 - [ ] If cleaning is too slow or heavy on a phone: a first version with only colour and channel swapping
