@@ -89,14 +89,14 @@ Built in 1.21. Only Pythons the AI features can't run on get the warning; 3.11 t
 
 On a branch of its own, once the open pull requests are merged, because it moves files that they change.
 
-- [ ] Put the Python scripts (`ir_*.py`) in a sub-folder and rename `Install.bat` to `Install_Unveil.bat`, so that the folder shows mainly what the user needs (M)
+- [x] Rename `Install.bat` to `Install_Unveil.bat` (S)
+- [ ] Put the Python scripts (`ir_*.py`) in a sub-folder, so that the folder shows mainly what the user needs (M)
   - Shortcuts, `Start_Unveil.bat`, the GIMP plugin and `install.sh` must keep working, and so must saved settings and edits.
-  - Someone who unpacks an update over an old folder keeps the old scripts and the old `Install.bat`: those mustn't be used by mistake, and setup should offer to clear them away.
-  - The name `Install.bat` is also used in the program's own texts, the start-up check, the read-me files and the tests.
-- [ ] An installer with a window of its own instead of a command prompt: what it will do, choices to tick (Python 3.13, ffmpeg, Darktable, GIMP, shortcuts), progress, and a Start Unveil button at the end (L)
-  - Its window has to show before Python or PySide6 is there, so it can't rely on either. To be decided: a window made with what Windows has (PowerShell and Windows Forms), or a built setup program (such as Inno Setup), which Windows may warn about unless it is signed.
+  - Someone who unpacks an update over an old folder keeps the old scripts: those mustn't be used by mistake, and setup should offer to clear them away, as it does with the old `Install.bat`.
+- [x] An installer with a window of its own instead of a command prompt: what it will do, choices to tick (Python 3.13, ffmpeg, Darktable, GIMP, shortcuts), progress, and a Start Unveil button at the end (L). Made with PowerShell and WPF, which every Windows 10 and 11 has.
+- [ ] Setup, later: offer to put Unveil in a folder of its own, so that it doesn't stay in Downloads, and an uninstaller in Windows' list of programs (M)
+- [ ] A signed setup program, put off for now (M)
   - Signing: Windows already warns about the unsigned `Install.bat`. Batch files can't be signed, a built setup program can. SignPath Foundation signs open-source projects for free if they accept them (needs a release, a signing policy on the project page, an uninstaller, and only open-source parts); Azure Artifact Signing is about $10 a month, for individuals only in the USA and Canada. Either way the warnings can go on until enough people have installed it. Only the Microsoft Store has none from the start. (Checked December 2026.)
-  - It keeps saying that the AI features are optional, shows plainly what went wrong if a step fails, and can be run again safely. `Install.bat /yes` (no questions) keeps working.
 
 ## Later: a tool to edit all the wording
 

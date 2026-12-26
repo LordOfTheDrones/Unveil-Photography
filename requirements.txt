@@ -1,4 +1,4 @@
-# Python libraries Unveil needs (Install.bat / install.sh install these)
+# Python libraries Unveil needs (Install_Unveil.bat / install.sh install these)
 PySide6>=6.6
 numpy>=1.24
 opencv-python>=4.8

@@ -5,19 +5,31 @@ TIFF and video files).
 
 Setting up on a computer (Windows 10/11)
   1. Copy this whole Unveil folder anywhere you like (e.g. Documents\Unveil).
-  2. Double-click Install.bat. It:
-       - finds Python 3.10+ or offers to install Python 3.13 (with winget); also when
-         yours is too new for the optional AI models (such as 3.15),
+     In a downloaded zip: right-click it, choose Extract All, and use the new folder.
+  2. Double-click Install_Unveil.bat. A window opens that shows what is on this computer
+     already and lets you tick the rest. It:
+       - finds Python 3.10+ or installs Python 3.13 (with winget), which it also offers
+         when yours is too new for the optional AI models (such as 3.15),
        - installs the libraries Unveil needs (requirements.txt),
        - offers ffmpeg (videos with sound), Darktable and GIMP (all optional),
        - makes Start menu / desktop shortcuts called Unveil,
        - checks that everything loads.
+     Without the window: Install_Unveil.bat /text asks the same as text, and
+     Install_Unveil.bat /yes takes the usual answers without asking.
   3. Start Unveil from the shortcut, or double-click Start_Unveil.bat.
-  Run Install.bat again whenever you like (after moving the folder, to update
+  Run Install_Unveil.bat again whenever you like (after moving the folder, to update
   the libraries, or to add the optional programs later).
 
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
+
+New in 1.24
+  Setup on Windows has a window of its own
+  - Install.bat is now called Install_Unveil.bat, and opens a window instead of a command
+    prompt: tick what you want, see how far it is, and start Unveil from it at the end.
+  - If something fails it says what to do about it, and Try again goes on from there. Show
+    details has everything it did; that is also kept in setup\last_setup.txt.
+  - It offers to remove the old Install.bat if you unpacked this version over an older one.
 
 New in 1.23
   Skins
@@ -498,7 +510,7 @@ New in 1.4
     H-alpha, dual-band.
 
 What's in this folder
-  Install.bat           Windows setup (see above)          install.sh / uninstall.sh  Linux
+  Install_Unveil.bat    Windows setup (see above)          install.sh / uninstall.sh  Linux
   Start_Unveil.bat      start Unveil (no console window)
   Run_Unveil_debug.bat  start Unveil with a console log (unveil_console.log) for problems
   Run_tests.bat         self-test (a few minutes; photos and settings untouched)
@@ -515,7 +527,8 @@ What's in this folder
   hotpixels_D90.npz     the D90's hot-pixel map
   Models\               face model (blur check) and starting blur models (Models\blur)
   Actions\              free Photoshop action packs (Kolari, Rob Shea) for Develop
-  setup\                the installer's helper (install_unveil.py)
+  setup\                the setup window (installer.ps1, window.xaml) and what does the
+                        work behind it (install_unveil.py)
   requirements.txt      the Python libraries
 
 Your settings and data

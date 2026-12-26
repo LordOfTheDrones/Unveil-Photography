@@ -1,0 +1,192 @@
+<!-- The setup window. installer.ps1 fills it. Colours are those of Unveil's start-up window. -->
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Unveil setup" Width="680" Height="660" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+        Background="#1e1f22" Foreground="#d8dadf" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="#323339"/>
+      <Setter Property="Foreground" Value="#e8e8ea"/>
+      <Setter Property="BorderBrush" Value="#383a40"/>
+      <Setter Property="Padding" Value="18,8"/>
+      <Setter Property="Margin" Value="10,0,0,0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="box" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="5" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="Opacity" Value="0.85"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="#f0f1f3"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="box" Property="Opacity" Value="0.4"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="go" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#d4ac35"/>
+      <Setter Property="Foreground" Value="#17181a"/>
+      <Setter Property="BorderBrush" Value="#d4ac35"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style x:Key="link" TargetType="Button">
+      <Setter Property="Foreground" Value="#b9bcc3"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <TextBlock x:Name="t" Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"/>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="t" Property="TextDecorations" Value="Underline"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="t" Property="TextDecorations" Value="Underline"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="#d8dadf"/>
+      <Setter Property="Margin" Value="0,0,0,8"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <DockPanel x:Name="all" Background="Transparent">
+              <Border x:Name="box" DockPanel.Dock="Left" Width="18" Height="18" CornerRadius="3" BorderThickness="1"
+                      BorderBrush="#6b6e76" Background="#2a2b2f" VerticalAlignment="Top" Margin="0,2,12,0">
+                <Path x:Name="tick" Data="M 3,8 L 6.5,11.5 L 13,4.5" Stroke="#17181a" StrokeThickness="2" Visibility="Hidden"/>
+              </Border>
+              <ContentPresenter/>
+            </DockPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="tick" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="box" Property="Background" Value="#d4ac35"/>
+                <Setter TargetName="box" Property="BorderBrush" Value="#d4ac35"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="#f0f1f3"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="all" Property="Opacity" Value="0.55"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+              <Track.Thumb>
+                <Thumb>
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb"><Border Background="#4a4c53" CornerRadius="4" Margin="4"/></ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Orientation" Value="Horizontal"><Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="head" TargetType="TextBlock">
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="#f0f1f3"/>
+      <Setter Property="Margin" Value="0,0,0,6"/>
+    </Style>
+    <Style x:Key="why" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#9a9ea7"/>
+      <Setter Property="FontSize" Value="12.5"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+  </Window.Resources>
+  <DockPanel>
+    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="28,18,28,14">
+      <Image x:Name="Icon" Width="56" Height="56" Margin="0,0,18,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+      <StackPanel VerticalAlignment="Center">
+        <TextBlock x:Name="Title" Text="Set up Unveil" FontSize="24" FontWeight="SemiBold" Foreground="#f0f1f3"/>
+        <TextBlock x:Name="Sub" Foreground="#9a9ea7"/>
+      </StackPanel>
+    </StackPanel>
+    <Border DockPanel.Dock="Bottom" Background="#26272b" Padding="28,12">
+      <DockPanel LastChildFill="False">
+        <Button x:Name="Details" Style="{StaticResource link}" Content="Show details" DockPanel.Dock="Left" Margin="0"
+                VerticalAlignment="Center" Visibility="Collapsed"/>
+        <Button x:Name="Go" Style="{StaticResource go}" Content="Install" DockPanel.Dock="Right" IsDefault="True" IsEnabled="False"/>
+        <Button x:Name="Quit" Content="Cancel" DockPanel.Dock="Right"/>
+      </DockPanel>
+    </Border>
+    <Grid Margin="28,0,28,12">
+      <ScrollViewer x:Name="ChoicePage" VerticalScrollBarVisibility="Auto">
+        <StackPanel>
+          <TextBlock Style="{StaticResource head}" Text="What Unveil needs"/>
+          <TextBlock x:Name="PythonText" Text="Looking at what is on this computer..." TextWrapping="Wrap"/>
+          <TextBlock x:Name="PythonWhy" Style="{StaticResource why}" Margin="0,0,0,4"/>
+          <TextBlock x:Name="LibrariesText" Text="Its libraries, for showing and editing photos" TextWrapping="Wrap"/>
+          <TextBlock x:Name="LibrariesWhy" Style="{StaticResource why}" Margin="0,0,0,12"
+                     Text="Up to about 330 MB to download. What is up to date is skipped."/>
+          <StackPanel x:Name="Extras" IsEnabled="False">
+            <TextBlock Style="{StaticResource head}" Text="Optional"/>
+            <CheckBox x:Name="Python313" Visibility="Collapsed">
+              <StackPanel><TextBlock Text="Python 3.13, for the AI features"/>
+                <TextBlock x:Name="Python313Why" Style="{StaticResource why}"/></StackPanel>
+            </CheckBox>
+            <CheckBox x:Name="Ffmpeg" IsChecked="True">
+              <StackPanel><TextBlock Text="ffmpeg"/>
+                <TextBlock x:Name="FfmpegWhy" Style="{StaticResource why}" Text="Cleaned videos keep their sound and are saved as MP4."/></StackPanel>
+            </CheckBox>
+            <CheckBox x:Name="Darktable">
+              <StackPanel><TextBlock Text="Darktable"/>
+                <TextBlock x:Name="DarktableWhy" Style="{StaticResource why}" Text="A second way to develop RAW photos."/></StackPanel>
+            </CheckBox>
+            <CheckBox x:Name="Gimp">
+              <StackPanel><TextBlock Text="GIMP"/>
+                <TextBlock x:Name="GimpWhy" Style="{StaticResource why}" Text="Send a photo to GIMP for detailed editing, and back."/></StackPanel>
+            </CheckBox>
+            <CheckBox x:Name="Desktop" IsChecked="True" Content="Unveil shortcut on the desktop"/>
+            <CheckBox x:Name="Old" IsChecked="True" Visibility="Collapsed" Content="Remove the old Install.bat, which this setup replaces"/>
+          </StackPanel>
+          <TextBlock Style="{StaticResource why}" Margin="0,4,0,0"
+                     Text="You don't have to install or use any AI in Unveil. Setup downloads no AI model, and everything else works without them. Your photos and settings are not touched."/>
+        </StackPanel>
+      </ScrollViewer>
+      <DockPanel x:Name="WorkPage" Visibility="Collapsed">
+        <TextBlock x:Name="Result" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,16" Visibility="Collapsed"/>
+        <ProgressBar x:Name="Bar" DockPanel.Dock="Top" Height="8" Maximum="1000" Background="#323339" Foreground="#d4ac35"
+                     BorderThickness="0" Margin="0,2,0,8"/>
+        <TextBlock x:Name="Doing" DockPanel.Dock="Top" Style="{StaticResource why}" Margin="0,0,0,18" MinHeight="18"/>
+        <ItemsControl x:Name="Steps" DockPanel.Dock="Top" Focusable="False">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <DockPanel Margin="0,0,0,10">
+                <TextBlock x:Name="mark" DockPanel.Dock="Left" Width="28" Text="{Binding mark}" FontFamily="Segoe UI Symbol"
+                           Foreground="#6b6e76"/>
+                <StackPanel>
+                  <TextBlock x:Name="name" Text="{Binding name}" Foreground="#9a9ea7"/>
+                  <TextBlock x:Name="note" Style="{StaticResource why}" Text="{Binding note}"/>
+                </StackPanel>
+              </DockPanel>
+              <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding note}" Value=""><Setter TargetName="note" Property="Visibility" Value="Collapsed"/></DataTrigger>
+                <DataTrigger Binding="{Binding state}" Value="now"><Setter TargetName="mark" Property="Foreground" Value="#d4ac35"/>
+                  <Setter TargetName="name" Property="Foreground" Value="#f0f1f3"/></DataTrigger>
+                <DataTrigger Binding="{Binding state}" Value="done"><Setter TargetName="mark" Property="Foreground" Value="#7fbf7f"/>
+                  <Setter TargetName="name" Property="Foreground" Value="#d8dadf"/></DataTrigger>
+                <DataTrigger Binding="{Binding state}" Value="note"><Setter TargetName="mark" Property="Foreground" Value="#d4ac35"/>
+                  <Setter TargetName="name" Property="Foreground" Value="#d8dadf"/></DataTrigger>
+                <DataTrigger Binding="{Binding state}" Value="fail"><Setter TargetName="mark" Property="Foreground" Value="#e07a6a"/>
+                  <Setter TargetName="name" Property="Foreground" Value="#f0f1f3"/></DataTrigger>
+              </DataTemplate.Triggers>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <TextBox x:Name="Log" Visibility="Collapsed" IsReadOnly="True" Background="#17181a" Foreground="#b9bcc3" BorderBrush="#383a40"
+                 FontFamily="Consolas" FontSize="12" Padding="6" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
+      </DockPanel>
+    </Grid>
+  </DockPanel>
+</Window>

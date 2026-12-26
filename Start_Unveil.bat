@@ -11,5 +11,5 @@ if defined PYW if exist "%PYW%" (
 )
 where pyw >nul 2>&1 && (start "" pyw -3 "%~dp0Unveil.pyw" %* & exit /b)
 where pythonw >nul 2>&1 && (start "" pythonw "%~dp0Unveil.pyw" %* & exit /b)
-echo Python wasn't found - double-click Install.bat first.
+echo Python wasn't found - double-click Install_Unveil.bat first.
 pause

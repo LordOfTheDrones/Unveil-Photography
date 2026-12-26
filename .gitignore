@@ -10,6 +10,7 @@ tests/map_refine/
 # light check contact sheets show your photos
 tests/light_probe/
 setup/python_path.txt
+setup/last_setup.txt
 unveil_console.log
 # Photoshop action packs are other people's work: add your own copies locally
 Actions/*.zip

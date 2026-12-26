@@ -15,7 +15,7 @@ Unveil is a desktop program for cleaning, reviewing, developing and colouring **
 
 ## Install
 
-**Windows:** download the repository (Code > Download ZIP), unzip it anywhere, and double-click `Install.bat`. It finds or installs Python, installs the libraries in `requirements.txt`, offers ffmpeg, Darktable and GIMP (all optional), and makes Start menu and desktop shortcuts. Then start Unveil from the shortcut or `Start_Unveil.bat`.
+**Windows:** download the repository (Code > Download ZIP), unzip it anywhere, and double-click `Install_Unveil.bat`. A setup window opens: it finds or installs Python, installs the libraries in `requirements.txt`, offers ffmpeg, Darktable and GIMP (all optional), and makes Start menu and desktop shortcuts. Then start Unveil from the shortcut or `Start_Unveil.bat`.
 
 **Linux:** in a terminal in this folder, run `bash install.sh` (see [README-Linux.md](README-Linux.md)).
 
