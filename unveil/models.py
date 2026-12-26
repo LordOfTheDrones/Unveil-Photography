@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import core
+from . import pythons as PY
 
 RUNTIME = "onnxruntime"
 RUNTIME_BYTES = 17_000_000                 # the Windows download (more once unpacked)
@@ -84,6 +85,11 @@ class Pack:
         """Whether this can be used now: every file is here, and so is what runs it."""
         return all(have(f) for f in self.files) and not self._needs_runtime()
 
+    @property
+    def works_here(self):
+        """Whether it can be used on this Python at all, once downloaded."""
+        return not self.runtime or supported()
+
     def _needs_runtime(self):
         return self.runtime and not runtime_ready()
 
@@ -94,6 +100,8 @@ class Pack:
     def download(self, progress=None, stop=None):
         """Fetch what is missing. progress(bytes done, bytes in all). Raises Stopped, or an
         error whose text can be shown. Call it from a background thread."""
+        if not self.works_here:
+            raise RuntimeError(not_here())
         with _downloading:
             todo, total, done = [f for f in self.files if not have(f)], self.missing_bytes(), 0
             if self._needs_runtime():                      # (first: without it the files are no use)
@@ -130,7 +138,7 @@ class Missing:
 
     @staticmethod
     def packs():
-        return [p for p in PACKS.values() if not p.ready()]
+        return [p for p in PACKS.values() if not p.ready() and p.works_here]
 
     def ready(self):
         return not self.packs()
@@ -253,6 +261,16 @@ def _write_note(pack):
 
 
 # ---------------------------------------------------------------- running them
+def supported():
+    """Whether ONNX Runtime, and with it most AI features, can run on this Python."""
+    return PY.runs_ai()
+
+
+def not_here():
+    """What to tell the user where it can't."""
+    return f"{PY.FEATURES} don't work with {PY.called()}. Settings > AI models says what you can do."
+
+
 def _runtime_dir():
     return core.data_dir() / "models" / "runtime"
 
@@ -270,7 +288,19 @@ def runtime_ready():
     """Whether ONNX Runtime is installed. (Quick: it is only loaded with the first model.)"""
     if RUNTIME in sys.modules:
         return True
-    return (_runtime_dir() / RUNTIME / "__init__.py").is_file() or importlib.util.find_spec(RUNTIME) is not None
+    if (_runtime_dir() / RUNTIME / "__init__.py").is_file():
+        return _made_for_this_python()
+    return importlib.util.find_spec(RUNTIME) is not None
+
+
+def _made_for_this_python():
+    """The downloaded one only works on the version of Python that downloaded it, which its WHEEL file tells."""
+    try:
+        text = next(_runtime_dir().glob(f"{RUNTIME}-*.dist-info/WHEEL")).read_text(encoding="utf-8")
+    except (StopIteration, OSError):
+        return True                                        # it doesn't say
+    tags = [x.split(":", 1)[1].strip().split("-")[0] for x in text.splitlines() if x.startswith("Tag:")]
+    return not tags or any(t in (f"cp{sys.version_info[0]}{sys.version_info[1]}", "py3") for t in tags)
 
 
 def _python():

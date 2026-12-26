@@ -80,7 +80,7 @@ if [[ -d "$SRC/Models/blur" ]]; then       # starting blur models (copied into y
     mkdir -p "$APP/Models/blur" && cp -f "$SRC"/Models/blur/*.json "$APP/Models/blur/" 2>/dev/null || true
 fi
 if [[ -d "$SRC/tests" ]]; then
-    mkdir -p "$APP/tests" && cp -f "$SRC"/tests/run_tests.py "$APP/tests/"
+    mkdir -p "$APP/tests" && cp -f "$SRC"/tests/run_tests.py "$SRC"/tests/photo_test.py "$APP/tests/"
 fi
 if [[ -d "$SRC/Actions" ]]; then
     mkdir -p "$APP/Actions"
@@ -89,6 +89,11 @@ fi
 
 # ------------------------------------------------------ private Python setup
 say "Python environment (PySide6/Qt, numpy, OpenCV, rawpy, Pillow) - first time takes a few minutes"
+pyver() { "$1" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true; }
+if [[ -n "${PYTHON:-}" && -x "$APP/venv/bin/python" && "$(pyver "$PY")" != "$(pyver "$APP/venv/bin/python")" ]]; then
+    echo "Changing to Python $(pyver "$PY")"      # asked for with PYTHON=: the old environment is made again
+    rm -rf "$APP/venv"
+fi
 if [[ ! -x "$APP/venv/bin/python" ]]; then
     "$PY" -m venv "$APP/venv"
 fi
@@ -121,7 +126,7 @@ exec "$VPY" "$APP/ir_hotpixel_fix.py" "\$@"
 EOF
 cat > "$BIN/unveil-self-test" <<EOF
 #!/usr/bin/env bash
-# checks that Unveil works on this computer (about a minute; your photos and settings aren't touched)
+# checks that Unveil works on this computer (a few minutes; your photos and settings aren't touched)
 exec "$VPY" "$APP/tests/run_tests.py" "\$@"
 EOF
 chmod +x "$BIN/unveil" "$BIN/ir-hotpixel-fix" "$BIN/unveil-self-test"
@@ -175,6 +180,11 @@ else
 fi
 command -v darktable-cli >/dev/null && echo "  darktable-cli found" || echo "  darktable-cli not found (optional - sudo dnf install darktable)"
 command -v gimp >/dev/null && echo "  GIMP found" || echo "  GIMP not found (optional - sudo dnf install gimp, or the Flatpak)"
+
+say "AI features (optional)"
+echo "You don't have to install or use any AI in Unveil. This setup hasn't downloaded any AI model."
+echo "Unveil asks before it does, the first time you click something that needs one, and"
+echo "everything else works without them. They run on this computer: no photo is sent anywhere."
 
 say "Done"
 echo "Start it from the applications menu (Unveil) or run: unveil"

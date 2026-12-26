@@ -140,7 +140,8 @@ def clean(path, hotpixel_map=None, raw_wb="as-shot", headroom=1.0, soft=False, m
         if got is not None:
             return got
         if not PACK.ready():
-            raise RuntimeError(MISSING)
+            raise RuntimeError(MISSING if PACK.works_here else models.not_here() + " Or choose High quality in "
+                               "Develop (Adjust > Detail)")
         t0 = time.time()
         img, info = C.load_photo(path, hotpixel_map, raw_wb=raw_wb, headroom=headroom, denoise=False,
                                  soft_gamut=soft, mono=mono)

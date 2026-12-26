@@ -70,13 +70,37 @@ Not part of the parity goal. Kept here so they aren't lost; no order or date.
 - [x] HDR display and export
 - [x] Red-eye correction, also for pupils that glow in infrared (S)
 
-## Next: start-up check and self-test
+## start-up check and self-test
 
-One pull request for all three, after 1.20.0 has been tested and merged.
+Built in 1.21. Only Pythons the AI features can't run on get the warning; 3.11 to 3.14 start as usual.
 
-- [ ] Python version check when Unveil starts: warn when Python 3.13 isn't installed, or Unveil isn't running on it. If it is installed, a screen offers two choices: restart in Python 3.13 for the AI features, or go on with the current Python with the AI features and their menu switched off. (Python 3.11 to 3.14 can also run the AI models today, so decide whether those get the warning.) (M)
-- [ ] Self-test in the background, or hidden, the first time Unveil has fully opened, instead of in a window of its own (M)
-- [ ] Self-test on your own photos: choose a folder with about 10 photos (RAW and JPEG pairs, one at high ISO, one with sky, portraits of two or more people), and it also runs what it can of the Windows checklist on copies of them: RAW noise reduction, masks, blemishes, People, copying edits, HDR export, renaming, albums, map places, printing to PDF, and finding Darktable and GIMP. The photos stay on the computer. How results look, paper, HDR screens, MIDI controllers and dragging with the mouse stay manual. (M)
+- [x] Python version check when Unveil starts: warn when Python 3.13 isn't installed, or Unveil isn't running on it. If it is installed, a screen offers two choices: restart in Python 3.13 for the AI features, or go on with the current Python with the AI features and their menu switched off. (M)
+- [x] Self-test in the background, or hidden, the first time Unveil has fully opened, instead of in a window of its own, with a pop-up that shows its progress and says when it is done (M)
+- [x] Self-test on your own photos: choose a folder with about 10 photos (RAW and JPEG pairs, one at high ISO, one with sky, portraits of two or more people), and it also runs what it can of the Windows checklist on copies of them: RAW noise reduction, masks, blemishes, People, copying edits, HDR export, renaming, albums, map places, printing to PDF, and finding Darktable and GIMP. The photos stay on the computer. How results look, paper, HDR screens, MIDI controllers and dragging with the mouse stay manual. (M)
+- [ ] Self-test, later: more of the Windows checklist on your own photos, such as skin protection, red eyes and the slideshow (M)
+
+## Later: a tidier program folder and a real installer
+
+On a branch of its own, once the open pull requests are merged, because it moves files that they change.
+
+- [ ] Put the Python scripts (`ir_*.py`) in a sub-folder and rename `Install.bat` to `Install_Unveil.bat`, so that the folder shows mainly what the user needs (M)
+  - Shortcuts, `Start_Unveil.bat`, the GIMP plugin and `install.sh` must keep working, and so must saved settings and edits.
+  - Someone who unpacks an update over an old folder keeps the old scripts and the old `Install.bat`: those mustn't be used by mistake, and setup should offer to clear them away.
+  - The name `Install.bat` is also used in the program's own texts, the start-up check, the read-me files and the tests.
+- [ ] An installer with a window of its own instead of a command prompt: what it will do, choices to tick (Python 3.13, ffmpeg, Darktable, GIMP, shortcuts), progress, and a Start Unveil button at the end (L)
+  - Its window has to show before Python or PySide6 is there, so it can't rely on either. To be decided: a window made with what Windows has (PowerShell and Windows Forms), or a built setup program (such as Inno Setup), which Windows may warn about unless it is signed.
+  - Signing: Windows already warns about the unsigned `Install.bat`. Batch files can't be signed, a built setup program can. SignPath Foundation signs open-source projects for free if they accept them (needs a release, a signing policy on the project page, an uninstaller, and only open-source parts); Azure Artifact Signing is about $10 a month, for individuals only in the USA and Canada. Either way the warnings can go on until enough people have installed it. Only the Microsoft Store has none from the start. (Checked December 2026.)
+  - It keeps saying that the AI features are optional, shows plainly what went wrong if a step fails, and can be run again safely. `Install.bat /yes` (no questions) keeps working.
+
+## Later: a tool to edit all the wording
+
+For a pass over the wording of the whole program, by hand.
+
+- [ ] A web page on the user's own computer that lists all the text in Unveil (buttons, labels, tips, messages, setup) by window, with search, a box to edit each one, and a quick picture of how it looks in the program (L)
+  - The pictures come from the real window, drawn without a screen as in the tests, at 1500 x 1000 and 1100 x 760, so that text that no longer fits is seen at once.
+  - The changes go back into the code from a list that can be looked through first. Parts that are filled in, such as a number or a file name, must stay whole, and the page warns when one is missing.
+  - Text that isn't only wording is left out or marked: names that are saved in edits and settings, such as looks and choices. The tests that look for a changed text have to change with it.
+  - To be decided: keep the texts in the code, or move them to one file, which would also make translations possible.
 
 ## Look at later: AI features
 
