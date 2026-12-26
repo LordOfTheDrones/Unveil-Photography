@@ -13,12 +13,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025]
+        include:
+          - {os: windows-2022, python: its own}
+          - {os: windows-2025, python: its own}
+          - {os: windows-2025, python: none}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with: {path: 'Unveil folder'}
+      - name: Take away its Python
+        if: matrix.python == 'none'
+        shell: powershell
+        run: |
+          Remove-Item C:\hostedtoolcache\windows\Python -Recurse -Force
+          Get-Command py, python -All -ErrorAction SilentlyContinue | Where-Object Source -NotMatch WindowsApps |
+            ForEach-Object { $_.Source; Rename-Item $_.Source ($_.Name + '.away') -ErrorAction Continue }
       - name: The window, on Windows' own PowerShell
         shell: cmd
         working-directory: Unveil folder
@@ -36,11 +46,21 @@ jobs:
         working-directory: Unveil folder
         run: |
           echo ["Setup window: its parts fit together, what was ticked is what is installed, failures say what to do"]> "%RUNNER_TEMP%\only.json"
-          python tests\run_tests.py --only "%RUNNER_TEMP%\only.json"
+          set /p PY=<setup\python_path.txt
+          "%PY%" tests\run_tests.py --only "%RUNNER_TEMP%\only.json"
+      - name: The pictures, as text in this log
+        if: always()
+        shell: powershell
+        run: |
+          foreach ($f in Get-ChildItem "$env:RUNNER_TEMP\shots\*.png") {
+            "PICTURE $($f.Name)"
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName)) -split '(.{8000})' | Where-Object { $_ }
+            "END"
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: setup-${{ matrix.os }}
+          name: setup-${{ matrix.os }}-${{ matrix.python == 'none' && 'no-python' || 'python' }}
           path: |
             ${{ runner.temp }}/shots
             Unveil folder/setup/last_setup.txt

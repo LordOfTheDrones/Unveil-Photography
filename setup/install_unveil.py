@@ -159,7 +159,7 @@ def better_python():
     say("Python")
     print(f"   Unveil's AI features (smart masks, AI noise reduction) don't work with Python {ver} yet.\n"
           f"   They are optional: you don't have to install or use them, and everything else in\n"
-          f"   Unveil works without them. If you don't want them, answer n.")
+          "   Unveil works without them." + ("" if WINDOW else " If you don't want them, answer n."))
     good = next((p for p in other_pythons() if runs_models(p)), None)
     if good:
         return good if wanted("python313", f"Use {good} for Unveil instead?") else None
