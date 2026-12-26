@@ -178,11 +178,15 @@ def main(argv=None):
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Unveil.App")
         except Exception:
             pass
+    sys.path.insert(0, str(HERE))
+    from ir_datadir import app_data_dir
+    from .python_screen import at_start, carry_out
+    if not at_start(app_data_dir(), argv[1:]):         # the AI features need another Python, and the user wants that
+        return 0
     splash = Splash()
     splash.show()
     splash.step("numpy")
     try:
-        sys.path.insert(0, str(HERE))
         import numpy  # noqa: F401
         import cv2  # noqa: F401
         splash.step("engine")
@@ -220,4 +224,8 @@ def main(argv=None):
         raise
     if argv[1:]:                              # a photo or folder given (e.g. from GIMP or "Open with")
         w.handle_paths(argv[1:])
-    return app.exec()
+    code = app.exec()
+    if w.start_next:                          # chosen in Settings: go on in another Python
+        w.server.close()                      # (or the new Unveil would hand over to this one)
+        carry_out(*w.start_next, app_data_dir())
+    return code

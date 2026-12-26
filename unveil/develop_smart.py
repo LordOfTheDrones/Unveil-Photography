@@ -219,7 +219,8 @@ class SmartPart:
                 self._smart_submit({"for": "fill", "kind": sh.get("kind"), "box": sh.get("box"),
                                     "points": sh.get("points")})
             else:
-                self.status.emit("This edit has a smart mask that needs a download: see Masks.")
+                self.status.emit("This edit has a smart mask that needs a download: see Masks." if SM.PACK.works_here else
+                                 "This edit has a smart mask that isn't used here: see Masks.")
 
     def _fill_waiting(self, key, found):
         """The edit doesn't change by this, so the steps and versions get the mask as well."""
@@ -256,6 +257,8 @@ class SmartPart:
         if S.missing(a):
             note = "Being found on this photo." if SM.PACK.ready() else \
                 "The mask needs a download before it works here: click Sky, Subject, Background or Object."
+            if not SM.PACK.works_here:
+                note = f"The mask isn't used here. {SM.models.not_here()}"
             if SM.PACK.ready() and any(SM.key(s) in self._smart_failed for s in S.missing(a)) and not self._smart_busy:
                 note = "The mask couldn't be found on this photo."
         return [SM.NAMES.get(s.get("kind"), "Mask").lower() for s in smart], note

@@ -19,6 +19,30 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.21
+  The AI features are optional
+  - Setup, the start-up screen, each download and Settings now say so: you don't have to
+    install or use any AI, and the rest of Unveil works without it.
+  - Smart masks and AI noise reduction need Python 3.11 to 3.14. On another Python, Unveil asks
+    when it starts: restart in Python 3.13, set it up if it isn't there yet, or go on with those
+    features switched off. It can remember the answer; Settings > AI models opens the screen again.
+  Self-test
+  - Runs by itself, out of sight, the first time you open a new version. It has the lowest
+    priority, takes a few minutes and stops when you close Unveil. A check that failed because
+    the computer was busy is tried once more on its own.
+  - A small pop-up shows how far it is. Hide moves that next to the Settings tab, Close puts it
+    away. When it's done the pop-up says so, or a note next to the Settings tab if you hid or
+    closed it, and there is a desktop notification.
+  - Settings > Self-test > Test with my photos: choose a folder with about 10 photos (Settings
+    lists which kinds) and Unveil tries RAW noise reduction, masks, faces, copying edits, HDR,
+    renaming, places, printing to a PDF, Darktable and GIMP on copies of them. The masks and
+    photos it makes are kept under Pictures there, for you to look at. Nothing leaves your
+    computer.
+  - The self-test no longer changes the GIMP plugin of the Unveil you use.
+  GIMP on Windows
+  - Unveil reads GIMP's version from its program file. It could fail to find it before, and then
+    said "GIMP not found" and couldn't install its plugin.
+
 New in 1.20
   Smart masks (Develop > Masks)
   - Sky, Subject, Background: one click makes an adjustment on that part of the photo. The mask
@@ -453,7 +477,7 @@ What's in this folder
   Install.bat           Windows setup (see above)          install.sh / uninstall.sh  Linux
   Start_Unveil.bat      start Unveil (no console window)
   Run_Unveil_debug.bat  start Unveil with a console log (unveil_console.log) for problems
-  Run_tests.bat         self-test (about a minute; photos and settings untouched)
+  Run_tests.bat         self-test (a few minutes; photos and settings untouched)
   Unveil.pyw            the program            unveil\  its windows and tabs
   ir_hotpixel_fix.py    hot-pixel cleaning engine (also works from the command line)
   ir_color.py           colour engine: looks, Aerochrome film map, Photoshop actions
@@ -490,7 +514,7 @@ Tabs (hover over a tab for a reminder)
             save full size; Send to GIMP and back
   Combine   blend two shots (UV + visible, IR + visible), lined up automatically
   Settings  outside programs (Darktable, GIMP, ffmpeg), GIMP plugin, data and logs,
-            Run self-test (checks Unveil works on this computer)
+            Self-test (checks Unveil works on this computer, also with your own photos)
 
 Camera profiles (Develop) - any camera, e.g. Nikon D90, Canon EOS R6 Mark II (CR3)
   Lens correction and noise profiles come from darktable's install (lensfun database

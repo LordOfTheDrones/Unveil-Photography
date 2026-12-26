@@ -122,6 +122,8 @@ def ready_to_render(params, img):
     can be shown when that needs models that aren't here."""
     if not waiting(params, True):
         return params
+    if not PACK.works_here:
+        raise RuntimeError("this edit has a smart mask. " + models.not_here())
     if not PACK.ready():
         raise RuntimeError("this edit has a smart mask, and the models for it aren't downloaded (Develop > Masks)")
     params = copy.deepcopy(params)
