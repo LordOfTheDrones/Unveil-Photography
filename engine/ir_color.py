@@ -86,7 +86,7 @@ def clean_raw_frame(fr, hotpixel_map=None):
 
 
 def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0, denoise=True,
-               soft_gamut=False, mono=False):
+               soft_gamut=False, mono=False, clean=True):
     """Load a photo for colour work. Returns (image as uint16 or uint8 RGB, info).
     RAW files (NEF/DNG/CR3...) are cleaned with the hot-pixel map first and rendered
     at 16 bits, exactly as the Clean tab's TIFF output - or, with headroom > 1, that
@@ -96,7 +96,8 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
     frames does it better, and noise reduction first would blur what they add).
     denoise="hq": with the slower "High quality" noise reduction instead.
     soft_gamut=True: colours too saturated for sRGB keep their gradients (RAW files).
-    mono=True: RAW files as black and white straight from the photosites (info["mono"])."""
+    mono=True: RAW files as black and white straight from the photosites (info["mono"]).
+    clean=False: RAW files as they are, without repairs or noise reduction (quicker)."""
     path = Path(path)
     import ir_hotpixel_fix as H
     info = {"path": str(path), "name": path.name}
@@ -108,7 +109,7 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
                     info["raw_stats"] = raw_stats(fr)
                 except Exception:
                     pass
-                info["repaired"] = clean_raw_frame(fr, hotpixel_map)
+                info["repaired"] = clean_raw_frame(fr, hotpixel_map) if clean else 0
             wb = H.resolve_wb(fr.raw, H.parse_raw_wb(raw_wb))
             mono = bool(mono and fr.bayer)
             out = H.render_mono(fr.raw, 16, wb, headroom) if mono else \
@@ -123,7 +124,7 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
         b = 10
         if min(out.shape[:2]) > 4 * b:
             out = np.ascontiguousarray(out[b:-b, b:-b])
-        if denoise:
+        if denoise and clean:
             out = H.denoise_hq(out, 1.0, 1.0) if denoise == "hq" else H.denoise(out, 1.0, 1.0)
         info["kind"] = "raw"
         return out, info

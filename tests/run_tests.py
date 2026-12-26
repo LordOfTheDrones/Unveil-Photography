@@ -4290,6 +4290,46 @@ def _():
     return "same result as the one-plane-at-a-time version"
 
 
+@check("Android app: what it asks of the engine gives the same photo as the PC, with and without cleaning")
+def _():
+    import importlib.util
+    import json
+    import types
+    from unveil import batch as B
+    where = Path(__file__).resolve().parents[1] / "android/app/src/main/python/unveil_phone.py"
+    spec = importlib.util.spec_from_file_location("unveil_phone", where)
+    P = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(P)
+    rng = np.random.default_rng(3)
+    h, w = 420, 640
+    m = np.clip(cv2.GaussianBlur(rng.normal(3000, 9000, (h, w)), (0, 0), 9) + rng.normal(0, 60, (h, w)), 0, 4000).astype(np.uint16)
+    m[rng.integers(0, h, 90), rng.integers(0, w, 90)] = 4095
+    raw = types.SimpleNamespace(
+        raw_image_visible=m, raw_colors_visible=np.tile(np.array([[0, 1], [3, 2]], np.uint8), (h // 2, w // 2)),
+        color_desc=b"RGBG", black_level_per_channel=[100] * 4, white_level=4095, camera_whitebalance=[1.9, 1.0, 1.5, 1.0],
+        daylight_whitebalance=[1.9, 1.0, 1.5, 1.0], sizes=types.SimpleNamespace(flip=0),
+        rgb_xyz_matrix=np.array([[0.8, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.1, 0.2, 0.7], [0, 0, 0]]))
+    src = TMP / "phone.dng"
+    H.write_dng(src, types.SimpleNamespace(raw=raw), src)
+    names = json.loads(P.looks())
+    assert names[0].startswith("Original") and len(names) > 50 and "As shot (camera)" in json.loads(P.white_balances())
+    # as the photo comes out of the camera: no hot-pixel repair, spike clamp or noise reduction
+    P.open_photo(str(src), False)
+    assert np.array_equal(P._open["img"], H.render_bayer(H.RawFrame(src).raw, 16, headroom=C.RAW_HEADROOM)[10:-10, 10:-10])
+    rough = P._open["img"].astype(float).std()
+    got = json.loads(P.open_photo(str(src), True))
+    assert got["raw"] and got["width"] == P._open["img"].shape[1] and P._open["img"].astype(float).std() < rough
+    look = next(n for n in names if n.startswith("Aerochrome by white balance"))
+    P.save(str(TMP / "phone.jpg"), look, 0.3, True)
+    params, steps = P.recipe(look, 0.3, True)
+    B.develop_one(src, {"params": params, "steps": steps}, TMP / "pc.jpg")
+    phone, pc = cv2.imread(str(TMP / "phone.jpg")), cv2.imread(str(TMP / "pc.jpg"))
+    assert np.array_equal(phone, pc)
+    screen = cv2.imdecode(np.frombuffer(P.preview(look, 0.3, True)[0], np.uint8), 1)
+    assert screen.shape == phone.shape and cv2.absdiff(screen, phone).mean() < 2
+    return "the saved JPEG is the PC's, pixel for pixel"
+
+
 @check("less memory: working in strips gives the same photo as all at once, with a fraction of the memory")
 def _():
     import tracemalloc

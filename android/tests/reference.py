@@ -1,0 +1,81 @@
+"""Makes the Android test's files: a made-up 24 MP RAW photo with hot pixels, and what the engine makes
+of it on this computer with the real rawpy (previews and saved JPEGs, for OnPhoneTest.kt to compare).
+
+    python android/tests/reference.py android/app/src/androidTest/assets
+"""
+import json
+import os
+import sys
+import tempfile
+import types
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+os.environ["HOME"] = os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()      # not this computer's own settings
+sys.path.insert(0, str(ROOT))
+
+import cv2                                  # noqa: E402
+import numpy as np                          # noqa: E402
+import rawpy                                # noqa: E402  (the real one: the app's isn't on the path yet)
+
+sys.path.insert(1, str(HERE.parent / "app/src/main/python"))
+import unveil_phone as P                    # noqa: E402
+import ir_hotpixel_fix as H                 # noqa: E402
+
+AEROCHROME = "Aerochrome by white balance, crimson - 550nm / 590nm (Kolari, Rob Shea)"
+CASES = [
+    dict(look="Original (no changes)", balance="As shot (camera)", clean=False, exposure=0.0, swap=False),
+    dict(look=AEROCHROME, balance="As shot (camera)", clean=True, exposure=0.3, swap=False),
+    dict(look="Original (no changes)", balance="Auto (each photo)", clean=True, exposure=-0.5, swap=True),
+]
+
+
+def scene(w=6000, h=4000):
+    """Sky, hills and trees, brighter in red as infrared is: float RGB, 0 to 1."""
+    rng = np.random.default_rng(4)
+    y = np.linspace(0, 1, h, dtype=np.float32)[:, None, None]
+    img = np.array([0.42, 0.30, 0.36], np.float32) * (0.5 + 0.9 * y) * np.ones((h, w, 1), np.float32)
+    x = np.arange(w)
+    for i, tone in enumerate(([0.52, 0.34, 0.33], [0.66, 0.42, 0.38], [0.80, 0.52, 0.45])):
+        top = (0.45 + 0.13 * i) * h + 0.05 * h * np.sin(x / w * (5 + 3 * i) + i)
+        cv2.fillPoly(img, [np.int32(np.vstack([np.c_[x, top], [[w, h], [0, h]]]))], tone)
+    for _ in range(130):
+        cx, cy, r = int(rng.integers(0, w)), int(rng.uniform(0.62, 0.98) * h), int(rng.integers(40, 190))
+        cv2.rectangle(img, (cx - r // 9, cy), (cx + r // 9, cy + 2 * r), (0.30, 0.22, 0.24), -1)
+        tone = np.array([0.95, 0.62, 0.55]) * rng.uniform(0.7, 1.0)
+        for _ in range(9):
+            at = (cx + int(rng.normal(0, r / 2)), cy + int(rng.normal(0, r / 2)))
+            cv2.circle(img, at, r // 2, (tone * rng.uniform(0.85, 1.05)).tolist(), -1, cv2.LINE_AA)
+    return np.clip(cv2.GaussianBlur(img, (0, 0), 2), 0, 1)
+
+
+def raw_file(path):
+    rng = np.random.default_rng(5)
+    img = scene() ** 2.2
+    h, w = img.shape[:2]
+    wb = [1.9, 1.0, 1.5, 1.0]
+    cols = np.tile(np.array([[0, 1], [3, 2]], np.uint8), (h // 2, w // 2))
+    m = np.empty((h, w), np.float32)
+    for (i, j), c in {(0, 0): 0, (0, 1): 1, (1, 0): 1, (1, 1): 2}.items():
+        m[i::2, j::2] = img[i::2, j::2, c] / wb[c] * 11000
+    m += rng.standard_normal(m.shape, np.float32) * (12 + np.sqrt(m))
+    m = np.clip(m + 512, 0, 16383).astype(np.uint16)
+    m[rng.integers(0, h, 900), rng.integers(0, w, 900)] = 16383
+    raw = types.SimpleNamespace(
+        raw_image_visible=m, raw_colors_visible=cols, color_desc=b"RGBG", black_level_per_channel=[512] * 4,
+        white_level=16383, camera_whitebalance=wb, daylight_whitebalance=wb, sizes=types.SimpleNamespace(flip=0),
+        rgb_xyz_matrix=np.array([[0.8, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.1, 0.2, 0.7], [0, 0, 0]]))
+    H.write_dng(path, types.SimpleNamespace(raw=raw), path)
+
+
+if __name__ == "__main__":
+    out = Path(sys.argv[1])
+    out.mkdir(parents=True, exist_ok=True)
+    raw_file(out / "scene.dng")
+    for i, c in enumerate(CASES):
+        print(c["look"], P.open_photo(str(out / "scene.dng"), c["clean"], c["balance"], str(ROOT / "hotpixels_D90.npz")))
+        (out / f"preview{i}.jpg").write_bytes(P.preview(c["look"], c["exposure"], c["swap"])[0])
+        print("saved", P.save(str(out / f"saved{i}.jpg"), c["look"], c["exposure"], c["swap"]))
+    (out / "cases.json").write_text(json.dumps(CASES))
+    print("rawpy", rawpy.__version__, "OpenCV", cv2.__version__)
