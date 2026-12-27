@@ -508,6 +508,32 @@ class CombineTab(QtWidgets.QWidget):
             self._remember()
 
     def _remember(self):
+        core.save_state({"combine": self._choices()})
+
+    # ---- for restoring after a crash (restore_window.py)
+    def open_work(self):
+        return self._choices()
+
+    def restore_work(self, d):
+        for box, key in ((self.mode_box, "mode"), (self.stack_method, "stack_method"), (self.burst_size, "burst_size"),
+                         (self.burst_noise, "burst_noise"), (self.multi["pano"]["mode"], "pano_mode")):
+            if box.findText(d.get(key, "")) >= 0:
+                box.setCurrentText(d[key])
+        for chk, key in ((self.align_chk, "align"), (self.bal_chk, "balance"), (self.stack_align, "stack_align"),
+                         (self.burst_motion, "burst_motion"), (self.burst_sharpen, "burst_sharpen"),
+                         (self.burst_split, "burst_split"), *((m["opt"], f"{k}_opt") for k, m in self.multi.items())):
+            chk.setChecked(bool(d.get(key, chk.isChecked())))
+        for lst, key in ((self.stack_list, "stack"), (self.burst_list, "burst"),
+                         *((m["list"], f"{k}_files") for k, m in self.multi.items())):
+            lst.clear()
+            lst.addItems(d.get(key) or [])
+        for role, e in self.edits.items():
+            e.setText(d.get(role, ""))
+        self.cal = {"darks": list(d.get("stack_darks") or []), "flats": list(d.get("stack_flats") or [])}
+        self._cal_show()
+        self._remember()
+
+    def _choices(self):
         st = dict({r: e.text() for r, e in self.edits.items()}, mode=self.mode_box.currentText(),
                   align=self.align_chk.isChecked(), balance=self.bal_chk.isChecked())
         if hasattr(self, "stack_list"):
@@ -523,7 +549,7 @@ class CombineTab(QtWidgets.QWidget):
             st[f"{key}_opt"] = m["opt"].isChecked()
             if m["mode"] is not None:
                 st[f"{key}_mode"] = m["mode"].currentText()
-        core.save_state({"combine": st})
+        return st
 
     def _mode_changed(self, mode):
         need = CB.MODES[mode]

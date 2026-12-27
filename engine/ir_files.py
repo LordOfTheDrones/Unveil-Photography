@@ -133,13 +133,26 @@ def cant_open(err, path):
 
 
 # ================================================================ settings, tags, edits (JSON)
+def write_text(path, text):
+    """Write a small file completely or not at all: a crash or a full disk leaves the old one.
+    So does a power cut: without the fsync, Windows can leave a file of the right size with nothing in it."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:                              # some network drives can't
+            pass
+    os.replace(tmp, path)
+
+
 def write_json(path, data, indent=1):
-    """Write a small file completely or not at all: a crash or a full disk leaves the old one."""
+    """write_text for data."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=indent), encoding="utf-8")
-    os.replace(tmp, path)
+    write_text(path, json.dumps(data, indent=indent))
 
 
 def read_json(path, kind=dict, log=None):

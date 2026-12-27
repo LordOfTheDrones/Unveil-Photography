@@ -75,6 +75,7 @@ class LibraryTab(QtWidgets.QWidget):
         self._big_for = self._big_entry = None     # the photo in the panel on the right
         self._sigs = {}                 # path|size|mtime -> signature, for this session
         self.sim_busy = False
+        self._select_next = set()       # photos to select once the folder is read
         self._exif = {}                 # path -> EXIF fields read for the details panel
         self.importing = 0              # photos being copied from a card
         self.batch_left = 0             # photos still to develop in a batch
@@ -369,6 +370,30 @@ class LibraryTab(QtWidgets.QWidget):
                  ("people", self.show_people), ("map", lambda: self.show_map(not self.mapped()))]
         for key, fn in keys:
             bind_key(self, f"library.{key}", fn)
+
+    # ---- for restoring after a crash (restore_window.py)
+    def open_work(self):
+        """The photos selected and the search. (The open folder or album comes back anyway.)"""
+        items, search = self.grid.selectedItems(), self.search.text().strip()
+        if len(items) < 2 and not search:
+            return None
+        return {"folder": str(self.folder or ""), "album": self.album or "", "sub": self.sub_chk.isChecked(),
+                "show": self.show_box.currentText(), "search": search,
+                "selected": sorted(str(self._entry(it)["path"]) for it in items)}
+
+    def restore_work(self, d):
+        self.sub_chk.blockSignals(True)              # (the folder is read below)
+        self.sub_chk.setChecked(bool(d.get("sub")))
+        self.sub_chk.blockSignals(False)
+        show = d.get("show", "")
+        if self.show_box.findText(show) >= 0 and not show.startswith("Similar photos"):    # (that search is gone)
+            self.show_box.setCurrentText(show)
+        self.search.setText(d.get("search", ""))
+        self._select_next = set(d.get("selected") or ())
+        if d.get("album") and AL.store().name(d["album"]):
+            self.open_album(d["album"])
+        elif d.get("folder"):
+            self.open_folder(d["folder"])
 
     def busy_tasks(self):
         out = []
@@ -927,6 +952,10 @@ class LibraryTab(QtWidgets.QWidget):
                 self.entries = entries
                 self.keywords.learn(w for w, _n in KW.count(entries))
                 self.refresh()
+                if self._select_next:                          # restored after a crash
+                    rows = [i for i, e in enumerate(self.view) if str(e["path"]) in self._select_next]
+                    self._select_next = set()
+                    self._select_rows(rows)
         elif kind == "exif":
             path, ex = payload
             self._exif[path] = ex
