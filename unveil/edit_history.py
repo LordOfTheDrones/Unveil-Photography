@@ -10,6 +10,7 @@ import time
 
 from . import core, develop_store as DS
 from .core import C
+from ir_files import write_text
 
 MAX_BYTES = 3_000_000              # long brush strokes add up: the oldest steps go first
 EMPTY = {"versions": [], "steps": [], "at": 0}
@@ -179,10 +180,7 @@ def write(path, versions, steps, at):
         steps, at = steps[cut:], at - cut
         packed[:cut + 1] = [json.dumps(d) for d in _pack(steps[:1])]
     head = json.dumps({"path": str(path), "versions": versions, "at": at})
-    text = head[:-1] + ', "steps": [' + ", ".join(packed) + "]}"
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(f)
+    write_text(f, head[:-1] + ', "steps": [' + ", ".join(packed) + "]}")
 
 
 def renamed(old, new):

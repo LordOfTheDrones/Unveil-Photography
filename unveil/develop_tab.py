@@ -340,7 +340,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         if not keep_view:
             self._commit_edit()                       # the last change to the photo being left is a step too
         self.loading = True
-        self._loading_name = path.name
+        self._loading_name, self._loading_path = path.name, str(swapped or path)
+        self._keep_view = keep_view
         self.status.emit(f"Loading {path.name}..." +
                          (" (RAW: cleaning hot pixels and rendering)" if H.is_raw(path) else ""))
         core.alog(f"Develop: loading {path}")
@@ -378,7 +379,6 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             use_dt = False
         dt_ev = float(self.params.get("exposure", 0)) if (use_dt and keep_view) else 0.0
         hl = DT.HIGHLIGHT_MODES.get(self.hl_box.currentText(), 5)
-        self._keep_view = keep_view
         self._restored = restored
         if self.crop_mode:
             self._leave_crop_mode(reprep=False)

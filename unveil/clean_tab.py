@@ -14,6 +14,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
 from .core import H, L
+from .open_work import stopped
 from .widgets import Section, accent, button, choose_wb, even, hint, scroll_panel, wrap
 
 Qt = QtCore.Qt
@@ -416,6 +417,8 @@ class CleanTab(QtWidgets.QWidget):
                     lines = []
                 if kind == "progress":
                     done, total, left = payload
+                    if getattr(self, "_run", None) is not None:
+                        self._run.update(done=done, total=total)
                     self.progress.setMaximum(max(total, 1))
                     self.progress.setValue(done)
                     eta = f" - about {H.human_time(left)} left" if done < total and left > 0 else ""
@@ -490,6 +493,32 @@ class CleanTab(QtWidgets.QWidget):
                  "queue": ("Running the clean queue (Clean tab)", True),
                  "queue_estimate": ("Estimating the clean queue (Clean tab)", True)}.get(
             self.mode, ("Cleaning (Clean tab)", True))]
+
+    # ---- for restoring after a crash (restore_window.py)
+    def open_work(self):
+        """The files picked, and how far cleaning is. (The queue and the settings are saved anyway.)"""
+        d = {"files": [str(f) for f in self.files]} if self.files else {}
+        run = getattr(self, "_run", None)
+        if self.runner.busy and run and run["mode"] in ("fix", "queue", "watch"):
+            d["running"] = {k: run[k] for k in ("mode", "done", "total") if k in run}
+        return d or None
+
+    def restore_work(self, d):
+        """The files were looked for already. Nothing is started: that is for the user to do."""
+        if d.get("files"):
+            self.files, _n = L.merge_selection(self.files, d["files"])
+            self._show_files()
+        run = d.get("running")
+        if not run:
+            return
+        text = stopped(run)
+        text = f"{text[0].upper()}{text[1:]} when Unveil stopped. Click " + \
+            {"watch": "Watch folder", "queue": "Run queue"}.get(run.get("mode"), "Clean") + " to go on."
+        if run.get("mode") == "fix" and not self.skip_chk.isChecked():
+            text += " To leave out the files that are done, first tick \u201cSkip files that already have a cleaned copy\u201d."
+        self.run_lbl.setText(text)
+        if run.get("mode") == "queue":
+            self.tabs.setCurrentIndex(1)
 
     def shutdown(self):
         if self.save_timer.isActive():

@@ -237,6 +237,27 @@ class ReviewTab(QtWidgets.QWidget):
         self.spot = type(self.spot)(moved.get(p, p) for p in self.spot)
         self.refresh(keep_sel=False)
 
+    # ---- for restoring after a crash (restore_window.py)
+    def open_work(self):
+        """What is shown and which photo is selected. (Keep and Delete are saved anyway.)"""
+        r = self._current()
+        return {"folder": self.folder_edit.text(), "out": self.out_edit.text(), "sub": self.sub_chk.isChecked(),
+                "show": self.show_box.currentText(), "camera": self.cam_box.currentText(),
+                "sort": self.sort_box.currentText(), "at": r["src"] if r else ""}
+
+    def restore_work(self, d):
+        self.folder_edit.setText(d.get("folder", ""))
+        self.out_edit.setText(d.get("out", ""))
+        self.sub_chk.setChecked(bool(d.get("sub")))
+        for box, key in ((self.show_box, "show"), (self.cam_box, "camera"), (self.sort_box, "sort")):
+            if box.findText(d.get(key, "")) >= 0:
+                box.setCurrentText(d[key])
+        self.refresh()
+        row = next((i for i, r in enumerate(self.view) if r["src"] == d.get("at")), None)
+        if row is not None:
+            self.grid.setCurrentRow(row)
+            self.grid.scrollToItem(self.grid.item(row))
+
     def busy_tasks(self):
         return [("Checking photos for blur (Review tab)", True)] if self.stop_btn.isEnabled() else []
 

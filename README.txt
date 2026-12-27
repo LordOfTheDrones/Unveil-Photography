@@ -30,6 +30,18 @@ New in 1.27
   - Cleaning and saving take less time. How much depends on the computer.
   - Your photos and saved edits come out the same as before.
 
+New in 1.26
+  Your open work after a crash
+  - If Unveil or the computer crashed, or the power went, Unveil asks at the next start whether
+    to restore what was open: the photo in Develop, the files picked in Clean, the photos
+    selected and the search in the Library, where you were in Review, and your lists and
+    choices in Combine. Tick the tabs you want back.
+  - Edits in Develop were already saved a moment after each change. Now the very last change
+    comes back too, even if you choose not to restore the tabs.
+  - Work that was still running, such as cleaning or printing, is named but doesn't start again
+    by itself. For cleaning it also says how far it had got.
+  - Settings, edits, tags and the like are written so that a power cut can't leave an empty file.
+
 New in 1.25
   A tidier folder
   - The scripts are in engine\ and the .bat files for tracking down problems in tools\, so
@@ -554,6 +566,8 @@ Your settings and data
   data folder to the same place on the new computer (Unveil closed). Ratings,
   colour labels and keywords are in .xmp files next to your photos, so they travel
   with them.
+  While Unveil runs, open_work.json in the data folder holds what is open in the tabs.
+  Closing Unveil removes it; after a crash it is what Unveil offers to restore.
 
 Tabs (hover over a tab for a reminder)
   Library   browse folders; cleaned / blurry / edited status; filter tags, ratings,
