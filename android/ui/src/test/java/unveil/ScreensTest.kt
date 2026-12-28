@@ -453,33 +453,42 @@ class ScreensTest {
     }
 
     /** While `what` is held up these words are on the screen, and gone after it. */
-    private fun waits(words: String, picture: String, what: () -> Unit) {
+    private fun waits(words: String, picture: String, at: Float = 2f, what: () -> Unit) {
         val engine = (screen.activity.application as TestApp).engine
         val hold = java.util.concurrent.CountDownLatch(1)
         engine.hold = hold
+        engine.stopAt = at
+        engine.said.clear()
         try {
             what()
             screen.waitUntil(words, 10_000) { screen.onAllNodes(hasText(words)).fetchSemanticsNodes().isNotEmpty() }
+            if (at <= 1) {
+                screen.waitUntil("the bar is at $at", 30_000) { (model.progress ?: 0f) >= at * 0.9f }
+                screen.mainClock.advanceTimeBy(500)
+                assertTrue("${model.progress}", model.progress!! < 0.97f)
+            }
             draw(picture)
         } finally {
             engine.hold = null
+            engine.stopAt = 2f
             hold.countDown()
         }
         settle()
+        if (at <= 1) engine.said.let { assertTrue("$it", it.size > 3 && it.first() == 0f && it == it.sorted() && it.last() > 0.75f) }
         screen.waitUntil("$words is gone", 10_000) { screen.onAllNodes(hasText(words)).fetchSemanticsNodes().isEmpty() }
     }
 
     @Test
     fun messagesWhileItWorks() {
         settle()
-        waits("Opening...", "30 opening") { screen.runOnUiThread { model.open(photo) } }
+        waits("Opening...", "30 opening", 0.5f) { screen.runOnUiThread { model.open(photo) } }
         waits("Updating the photo...", "31 updating") { tap(model.choices!!.looks[1].name) }
         waits("Updating the photo...", "32 crop") { screen.runOnUiThread { model.show(Tab.CROP) } }
         screen.runOnUiThread { model.show(Tab.DETAIL) }
         settle()
-        waits("Cleaning...", "33 cleaning") { tap("High quality") }
+        waits("Cleaning...", "33 cleaning", 0.7f) { tap("High quality") }
         waits("Updating the photo...", "34 undo") { screen.onNodeWithContentDescription("Undo").performClick() }
-        waits("Saving...", "35 saving") {
+        waits("Saving...", "35 saving", 0.4f) {
             tap("Save")
             screen.onAllNodes(hasText("Save")).onLast().performClick()
         }

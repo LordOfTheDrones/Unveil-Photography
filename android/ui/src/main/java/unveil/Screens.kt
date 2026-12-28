@@ -7,6 +7,8 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -78,7 +81,7 @@ fun App(model: Model) = UnveilTheme {
     Surface(Modifier.fillMaxSize(), color = Skin.background) {
         Box(Modifier.safeDrawingPadding()) {
             if (model.edit == null) Start(model) else Editor(model)
-            model.busy?.let { Busy(it, model.edit != null) }
+            model.busy?.let { Busy(it, model.progress, model.edit != null) }
             SnackbarHost(notes, Modifier.align(Alignment.BottomCenter))
         }
     }
@@ -86,9 +89,16 @@ fun App(model: Model) = UnveilTheme {
 
 /** Covers the screen while there is something to wait for. */
 @Composable
-private fun Busy(words: String, overPhoto: Boolean) {
+private fun Busy(words: String, progress: Float?, overPhoto: Boolean) {
     Box(Modifier.fillMaxSize().background(Skin.background.copy(alpha = if (overPhoto) 0.55f else 0.85f)).noTouch(), Alignment.Center) {
-        Waiting(words)
+        Waiting(words) {
+            val bar = Modifier.padding(top = 12.dp).width(200.dp)
+            if (progress == null) LinearProgressIndicator(bar, trackColor = Skin.track)
+            else {
+                val now by animateFloatAsState(progress, tween(350), label = "progress")
+                LinearProgressIndicator({ now }, bar, trackColor = Skin.track, drawStopIndicator = {})
+            }
+        }
     }
 }
 
@@ -105,12 +115,15 @@ private fun BoxScope.Updating(model: Model) {
 }
 
 @Composable
-private fun Waiting(words: String) {
+private fun Waiting(words: String, bar: @Composable () -> Unit = {}) {
     Surface(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, shape = MaterialTheme.shapes.extraLarge, color = Skin.field,
         shadowElevation = 6.dp) {
-        Row(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.5.dp)
-            Text("$words...", style = MaterialTheme.typography.bodyMedium)
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.5.dp)
+                Text("$words...", style = MaterialTheme.typography.bodyMedium)
+            }
+            bar()
         }
     }
 }

@@ -33,7 +33,8 @@ New in 1.30
   - Curves for all colours, red, green and blue, and colour grading for shadows, midtones and
     highlights.
   - Glow, halation, grain, vignette, clarity, texture, dehaze, sharpening, noise and coloured edges.
-  - A small message whenever the app is opening, saving or updating a photo.
+  - A small message whenever the app is opening, saving or updating a photo. 1.30.1: with a bar
+    that shows how far opening, cleaning and saving are.
   - Nothing changes in the PC program.
 
 New in 1.29

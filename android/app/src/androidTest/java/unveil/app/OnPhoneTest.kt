@@ -75,7 +75,10 @@ class OnPhoneTest {
         for (i in 0 until cases.length()) {
             File(app.filesDir, "edits").deleteRecursively()
             val engine = PythonEngine(app)
+            val said = mutableListOf<Float>()
+            engine.onProgress = { said.add(it) }
             val opened = JSONObject(engine.call("open", scene().path, "scene.dng") as String).getJSONObject("took")
+            assertTrue("opening: $said", said.size > 4 && said.first() == 0f && said.last() > 0.85f)
             val calls = cases.getJSONArray(i)
             for (k in 0 until calls.length()) {
                 val c = calls.getJSONArray(k)
@@ -83,7 +86,9 @@ class OnPhoneTest {
             }
             val out = File(folder, "out.jpg")
             val d = difference(engine.call("preview", false) as ByteArray, asset("preview$i.jpg"))
+            said.clear()
             val saved = engine.call("save", out.path)
+            assertTrue("saving: $said", said.size > 1 && said.first() == 0f && said == said.sorted())
             val e = difference(out.readBytes(), asset("saved$i.jpg"))
             engine.call("close")
             Log.i("UnveilTest", "case $i: preview off by %.4f, saved by %.4f of 255; open %s, save %s".format(d, e, opened, saved))

@@ -921,15 +921,18 @@ def denoise(rgb, strength=1.0, chroma=1.0, levels=4, threads=None):
     return out
 
 
-def denoise_hq(rgb, strength=1.0, chroma=1.0):
+def denoise_hq(rgb, strength=1.0, chroma=1.0, progress=None):
     """'High quality' noise reduction: colour as denoise(), brightness by non-local
     means (patches compared across a 21x21 search area - keeps edges and fine
     texture better, and removes the dark speckles the pyramid leaves at high ISO).
     About 5x slower than denoise(). Tested on ISO 6400 D90 night shots (Dec 2026):
-    best of the classical filters tried, on real shot pairs and on simulated noise."""
+    best of the classical filters tried, on real shot pairs and on simulated noise.
+    progress(0..1): the slow part then goes in bands, which gives the same photo."""
     if strength <= 0:
         return denoise(rgb, 0.0, chroma)
     base = denoise(rgb, 0.0, chroma) if chroma > 0 else rgb
+    if progress:
+        progress(0.1)
     maxv = 65535.0 if rgb.dtype == np.uint16 else 255.0
     kind = cv2.CV_16U if rgb.dtype == np.uint16 else cv2.CV_8U
     ycc_of = lambda a, b: cv2.cvtColor(cv2.multiply(base[a:b], (1 / maxv,) * 3 + (0.0,), dtype=cv2.CV_32F),
@@ -950,7 +953,16 @@ def denoise_hq(rgb, strength=1.0, chroma=1.0):
     h = float(1.6 * strength * sig * 65535.0)
     if h <= 0:
         return base
-    y16 = cv2.fastNlMeansDenoising(y16, h=[h], templateWindowSize=7, searchWindowSize=21, normType=cv2.NORM_L1)
+    calm = lambda part: cv2.fastNlMeansDenoising(part, h=[h], templateWindowSize=7, searchWindowSize=21, normType=cv2.NORM_L1)
+    if progress is None:
+        y16 = calm(y16)
+    else:
+        noisy, y16, m = y16, np.empty_like(y16), 16              # (each pixel looks 13 rows up and down)
+        for a in range(0, rows, 2 * STRIP):
+            b, top = min(rows, a + 2 * STRIP), max(0, a - m)
+            y16[a:b] = calm(noisy[top:b + m])[a - top:b - top]
+            progress(0.1 + 0.85 * b / rows)
+        del noisy
     out = np.empty_like(base)
 
     def join(a, b):

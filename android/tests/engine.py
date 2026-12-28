@@ -18,7 +18,15 @@ sys.path.insert(1 if os.environ.get("UNVEIL_RAW_LIB") else len(sys.path), str(RO
 out, sys.stdout = sys.stdout, sys.stderr                                      # anything printed stays out of the answers
 import unveil_phone as P                                                      # noqa: E402
 
+
+class Progress:
+    """How far a job is, on a line of its own before the answer."""
+    def at(self, x):
+        print(json.dumps({"progress": x}), file=out, flush=True)
+
+
 phone = P.Phone(sys.argv[1], ROOT / "hotpixels_D90.npz")
+phone.report_to(Progress())
 
 
 def plain(v):

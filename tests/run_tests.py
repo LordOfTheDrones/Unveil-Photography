@@ -4315,11 +4315,21 @@ def _():
     names = [k["name"] for k in json.loads(P.choices())["looks"]]
     assert names[0].startswith("Original") and len(names) > 50
     phone = P.Phone(TMP / "phone")
+    said = []
+    phone.report_to(types.SimpleNamespace(at=said.append))
+
+    def goes_up():
+        """What a job said of how far it was: from 0 up, close to the end, and not before it is there."""
+        assert len(said) > 1 and said[0] == 0 and said == sorted(said) and 0.75 < said[-1] <= 1, said
+        said.clear()
 
     def same_as_pc(screen=True):
         """The saved JPEG is what the PC makes of the same settings, and the screen shows the same."""
         e = phone.edit
+        said.clear()
+        phone.report_to(types.SimpleNamespace(at=said.append))
         phone.save(str(TMP / "phone.jpg"))
+        goes_up()
         params = dict(e["params"], nr_method="hq" if e["cleaning"] == "High quality" else "standard")
         B.develop_one(src, {"params": params, "steps": e["steps"], "raw_wb": e["raw_wb"]}, TMP / "pc.jpg")
         saved, pc = cv2.imread(str(TMP / "phone.jpg")), cv2.imread(str(TMP / "pc.jpg"))
@@ -4334,6 +4344,7 @@ def _():
         assert part.shape == (y1 - y0, x1 - x0, 3) and cv2.absdiff(part, saved[y0:y1, x0:x1]).mean() < 2
 
     st = json.loads(phone.open(src, "one.dng"))
+    goes_up()
     assert st["raw"] and not st["edited"] and not st["changed"] and not st["undo"] and st["name"] == "one.dng"
     same_as_pc()
     clean = phone.base.astype(float).std()
@@ -4342,7 +4353,9 @@ def _():
     assert st["reloaded"] and st["undo"] and st["changed"]
     assert np.array_equal(phone.base, H.render_bayer(H.RawFrame(src).raw, 16, headroom=C.RAW_HEADROOM, soft_gamut=True)[10:-10, 10:-10])
     assert phone.base.astype(float).std() > clean
+    said.clear()
     phone.clean("High quality")
+    goes_up()
     same_as_pc()
     # a filter brings its white balance; a look keeps what belongs to the photo
     st = json.loads(phone.use_filter("590"))

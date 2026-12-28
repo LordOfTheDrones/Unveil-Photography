@@ -197,6 +197,7 @@ class Phone:
     def __init__(self, folder, hotpixel_map=None):
         self.edits = Path(folder) / "edits"
         self.map = str(hotpixel_map) if hotpixel_map else None
+        self._listener, self._told = None, 0.0
         if Path(folder) not in ir_faces.FOLDERS:
             ir_faces.FOLDERS.append(Path(folder))              # where the app puts the model that finds faces
         self.close()
@@ -209,6 +210,20 @@ class Phone:
         self.edit, self.history, self.at, self.id = {}, [], 0, ""
         self._recipe, self._measured = None, {}
 
+    # ---- how far a job is
+    def report_to(self, listener):
+        """Opening, reading again and saving call listener.at(0..1) as they go on."""
+        self._listener = listener
+
+    def _reached(self, x):
+        if self._listener is not None and (x >= self._told + 0.005 or x == 0):
+            self._told = x
+            self._listener.at(float(x))
+
+    def _between(self, lo, hi):
+        """progress(0..1) of one part of a job."""
+        return lambda x: self._reached(lo + (hi - lo) * x)
+
     def _unframe(self):
         """Forget the photo as straightened and cropped, and what was measured on it."""
         self.work = self.small = self.quick = self.analysis = self._framed = self._recipe = None
@@ -216,6 +231,7 @@ class Phone:
     # ---- opening
     def open(self, path, name=""):
         self.close()                   # two big photos at once would take twice the memory
+        self._reached(0)
         path = Path(path)
         self.id = hashlib.sha256(path.read_bytes()).hexdigest()[:32]
         saved = self._saved()
@@ -270,6 +286,7 @@ class Phone:
         """Read the photo at full size with the edit's white balance and cleaning, unless it is already."""
         if self.loaded == self._wanted():
             return False
+        self._reached(0)
         # keep nothing of the last one while the next is worked out
         self.base = self.whole = self.loaded = self.noise = self.healed = None
         self._healed_as = ""
@@ -278,7 +295,7 @@ class Phone:
         how = CLEANING[cleaning]
         hr = C.RAW_HEADROOM if self.is_raw else 1.0
         self.base, info = C.load_photo(path, self.map, raw_wb=core.RAW_WB_CHOICES[wb], headroom=hr, soft_gamut=gamut == "soft",
-                                       clean=bool(how), denoise="hq" if how == "hq" else True)
+                                       clean=bool(how), denoise="hq" if how == "hq" else True, progress=self._between(0.03, 0.9))
         self.headroom = hr
         self.loaded = self._wanted()
         return True
@@ -790,7 +807,9 @@ class Phone:
         if self.healed is not self.base:
             self.healed, self._healed_as = None, ""
         with _Watch() as w:
-            done = B.render(self.base, self.edit["params"], self.edit["steps"], self.path, self.headroom)
+            self._reached(0)
+            done = B.render(self.base, self.edit["params"], self.edit["steps"], self.path, self.headroom,
+                            progress=self._between(0.05, 0.8))
             done = B.resize_long(done, int(long_edge))
             EO.save_photo(Path(out), done, self.path, dict(EO.DEFAULTS, meta="all" if place else "camera"), int(quality))
         return json.dumps(w.result(bytes=os.path.getsize(out), width=done.shape[1], height=done.shape[0]))

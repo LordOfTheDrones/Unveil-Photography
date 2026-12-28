@@ -47,6 +47,7 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
     var edit by mutableStateOf<Edit?>(null); private set     // null: no photo is open
     private val jobs = mutableStateListOf<String>()
     val busy get() = jobs.lastOrNull()                       // a job to wait for, in words
+    var progress by mutableStateOf<Float?>(null); private set // how far that job is, 0 to 1; null when it can't be known
     var updating by mutableStateOf(false); private set       // the photo on the screen is behind the settings
     var picture by mutableStateOf<Bitmap?>(null); private set
     var original by mutableStateOf<Bitmap?>(null); private set
@@ -88,6 +89,7 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
         recent.addAll(photos.recent())
         job("Starting") {
             engine = makeEngine()
+            engine.onProgress = { reached(engineFrom + (engineTo - engineFrom) * it) }
             val c = Choices(engine.choices())
             ui { choices = c }
         }
@@ -102,6 +104,9 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
     private fun job(words: String?, failed: (Throwable) -> Unit = {}, work: () -> Unit) {
         if (words != null) jobs.add(words)
         worker.run {
+            engineFrom = 0f
+            engineTo = 0.97f
+            ui { progress = null }
             try {
                 work()
             } catch (e: Throwable) {
@@ -110,6 +115,14 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
             }
             if (words != null) ui { jobs.remove(words) }
         }
+    }
+
+    // the engine's part of the job, which it counts from 0 to 1 itself (only used on the worker's thread)
+    private var engineFrom = 0f
+    private var engineTo = 1f
+
+    private fun reached(part: Float) {
+        ui { progress = maxOf(progress ?: 0f, part) }
     }
 
     /** A picture that may be skipped when a newer one is asked for. */
@@ -139,7 +152,8 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
         val kept = photos.keepAccess(from)
         job("Opening", failed = { if (mine == opening) close() }) {
             val name = photos.nameOf(from)
-            val copy = photos.copy(from, name)
+            val copy = photos.copy(from, name) { reached(it * 0.1f) }
+            engineFrom = 0.1f
             val e = Edit(engine.call("open", copy.path, name) as String)
             val first = bitmap(engine.call("preview", false))
             val before = bitmap(engine.call("original"))

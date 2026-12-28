@@ -10,6 +10,9 @@ interface Phone {
 
     /** Call a method of the engine's Phone: gives a String, a ByteArray, or a list of those. */
     fun call(method: String, vararg args: Any): Any
+
+    /** Opening, reading again and saving say here how far they are (0 to 1), on the thread that called. */
+    var onProgress: (Float) -> Unit
 }
 
 class Slider(j: JSONObject) {

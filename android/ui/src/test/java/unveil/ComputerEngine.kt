@@ -17,16 +17,32 @@ class ComputerEngine(folder: File) : Phone {
     @Volatile
     var hold: java.util.concurrent.CountDownLatch? = null
 
+    override var onProgress: (Float) -> Unit = {}
+
+    /** The next job stops here (0 to 1) until `hold` is let go; and all that was said of how far it was. */
+    @Volatile
+    var stopAt = 2f
+    val said = java.util.Collections.synchronizedList(mutableListOf<Float>())
+
     override fun choices() = call("choices") as String
 
     override fun call(method: String, vararg args: Any): Any {
-        hold?.await()
+        if (stopAt > 1) hold?.await()
         to.write(JSONObject().put("method", method).put("args", JSONArray(args.toList())).toString() + "\n")
         to.flush()
-        val a = JSONObject(from.readLine() ?: error("the engine stopped"))
+        var a = answer()
+        while (a.has("progress")) {
+            val at = a.getDouble("progress").toFloat()
+            said.add(at)
+            onProgress(at)
+            if (at >= stopAt) hold?.await()
+            a = answer()
+        }
         if (a.has("error")) throw RuntimeException(a.getString("error"))
         return if (a.isNull("answer")) Unit else value(a.get("answer"))
     }
+
+    private fun answer() = JSONObject(from.readLine() ?: error("the engine stopped"))
 
     private fun value(v: Any): Any = when (v) {
         is JSONObject -> Base64.getDecoder().decode(v.getString("jpeg"))

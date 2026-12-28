@@ -27,11 +27,23 @@ class Photos(private val context: Context) {
     }
 
     /** Copy the photo into the app: the engine reads files. Only the open photo's copy is kept. */
-    fun copy(uri: Uri, name: String): File {
+    /** progress: 0 to 1, when Android knows how big the photo is. */
+    fun copy(uri: Uri, name: String, progress: (Float) -> Unit): File {
         val folder = File(context.cacheDir, "photo").apply { deleteRecursively(); mkdirs() }
         val file = File(folder, name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
         (context.contentResolver.openInputStream(uri) ?: error("The photo can't be read")).use { from ->
-            file.outputStream().use { from.copyTo(it) }
+            val size = runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull() ?: 0
+            file.outputStream().use { to ->
+                val part = ByteArray(1 shl 20)
+                var done = 0L
+                while (true) {
+                    val n = from.read(part)
+                    if (n < 0) break
+                    to.write(part, 0, n)
+                    done += n
+                    if (size > 0) progress((done.toFloat() / size).coerceAtMost(1f))
+                }
+            }
         }
         return file
     }
