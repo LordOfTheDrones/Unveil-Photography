@@ -108,7 +108,7 @@ For a pass over the wording of the whole program, by hand.
   - The pictures come from the real window, drawn without a screen as in the tests, at 1500 x 1000 and 1100 x 760, so that text that no longer fits is seen at once.
   - The changes go back into the code from a list that can be looked through first. Parts that are filled in, such as a number or a file name, must stay whole, and the page warns when one is missing.
   - Text that isn't only wording is left out or marked: names that are saved in edits and settings, such as looks and choices. The tests that look for a changed text have to change with it.
-  - Built in 1.28.0: `tools/Edit_wording.bat`. The texts stay in the code. `python tools/wording/edit_wording.py --put LIST` puts a saved list in, and names what is left to do by hand.
+  - Built in 1.29.0: `tools/Edit_wording.bat`. The texts stay in the code. `python tools/wording/edit_wording.py --put LIST` puts a saved list in, and names what is left to do by hand.
 - [ ] Not in it yet: the text of the Android app and of `install.sh` (S)
 - [ ] To be decided: move the texts to one file, which would also make translations possible (L)
 

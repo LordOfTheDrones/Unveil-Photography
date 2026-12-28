@@ -23,7 +23,7 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
-New in 1.28
+New in 1.29
   A page for changing Unveil's wording
   - Double-click tools\Edit_wording.bat (Linux: python3 tools/wording/edit_wording.py). A page
     opens in your browser with nearly every text in Unveil and its setup, a box to change each
