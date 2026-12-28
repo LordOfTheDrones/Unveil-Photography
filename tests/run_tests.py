@@ -11224,6 +11224,149 @@ def _open_work_crash():
         app.processEvents()
 
 
+def _wording():
+    """The wording editor's modules (tools/wording), for the tests of it."""
+    if sys.version_info < (3, 12):
+        raise _Skip("the wording editor needs Python 3.12")
+    if not (PROG / "tools" / "wording").is_dir():
+        raise _Skip("tools isn't here")
+    if str(PROG / "tools" / "wording") not in sys.path:
+        sys.path.append(str(PROG / "tools" / "wording"))
+    import edit_wording
+    import texts
+    return edit_wording, texts
+
+
+@check("wording editor: finds the texts and leaves the rest alone; new wording changes nothing else in the code")
+def _wording_texts():
+    import re
+    _W, T = _wording()
+    es = T.find()
+    by = {}
+    for e in es:
+        by.setdefault(e.text, []).append(e)
+    assert len(es) > 3000 and len({e.id for e in es}) == len(es) and not any(e.group == "Everything else" and "tab" in e.file for e in es)
+    assert by["Pick neutral"][0].kind == "button" and by["Open {files} photos in GIMP at once?"][0].kind == "message"
+    # names that edits, settings or the program itself rely on are marked; code, SQL and paths aren't texts
+    for name in ("Library", "Reds", "As shot (camera)", "Red/blue swap + auto levels (LifePixel, Kolari)", "Blurriest first"):
+        assert all(e.name for e in by[name]), name
+    assert not [e.text for e in es if "PRIMARY KEY" in e.text or "IS NULL" in e.text or e.text in ("InstallLocation", "utf-8", "broken data stream")]
+    assert all(e.group == "Setup" for e in by["What Unveil needs"]) and "Install" in by
+    # every kind of string: in an f-string, with keys, quotes, over several lines, in the setup files
+    changed = 0
+    for file in ("unveil/app.py", "unveil/library_tab.py", "unveil/people_window.py", "setup/window.xaml", "setup/installer.ps1",
+                 "Install_Unveil.bat", "unveil/gimp_plugin_template.txt"):
+        want = {}
+        for e in es:
+            if e.file == file and not e.name:
+                b = len(e.text.rstrip())
+                want[e.id] = e.text[:b] + ", in quite a few more words than before" + ("" if e.inside or e.style == "bat" else ' and "it\'s" quoted') + e.text[b:]
+        src = T.read(PROG, file)
+        new = T.change(file, src, want)                          # (it checks that nothing else is different)
+        again = T.find(PROG, {file: new})
+        bare = lambda t: re.sub(r"\{[^{}]*\}", "{}", t)          # (a choice's own words name its token)
+        assert {bare(e.text) for e in again if e.file == file} >= {bare(t) for t in want.values()}, file
+        assert new.count("\r\n") == src.count("\r\n") and (not file.startswith("setup/") or new.isascii())
+        changed += len(want)
+    e = by["Open {files} photos in GIMP at once?"][0]
+    assert T.problems(e, "Open {file} photos?")[0] and T.problems(e, "Open } photos?")[0] and "{files}" in T.problems(e, "Open them?")[1]
+    assert not any(T.problems(e, "{files} photos: open them all in GIMP?"))
+    src = T.change(e.file, T.read(PROG, e.file), {e.id: "Really {files}?\nAll \u201cat once\u201d {files}?"})
+    assert "Really {len(files)}?\\nAll" in src and "\u201cat once" in src
+    return f"{len(es)} texts, {changed} changed"
+
+
+@check("wording editor: changes are kept, put into the code and taken out again; other websites can't reach it")
+def _wording_changes():
+    W, T = _wording()
+    import http.client
+    import http.server
+    import threading
+    import types
+    root, data = TMP / "wording_program", TMP / "wording_data"
+    for f in T.files(PROG):
+        if f.startswith(("unveil/app", "unveil/library_tab", "setup/window", "unveil/core")):
+            (root / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(PROG / f, root / f)
+    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    c = W.Changes(data, root)
+    find = lambda text, k=0: [e.id for e in c.entries if e.text == text][k]
+    assert c.set(find("Reject", 0), "Turn down") == ("", "") and c.set(find("What Unveil needs"), "Needed: a & b <c>") == ("", "")
+    assert c.set(find("Open {files} photos in GIMP at once?"), "{nope}")[0] and len(c.edits) == 2
+    lib = find("Library")
+    c.set(lib, "Photos")                                          # a name: only in the list
+    c = W.Changes(data, root)                                     # as after closing it
+    assert sorted(x["new"] for x in c.edits.values()) == ["Needed: a & b <c>", "Photos", "Turn down"] and lib in c.seen
+    assert {p: p.read_bytes() for p in before} == before
+    assert c.put_in() == 2 and len(c.done) == 2 and list(c.edits) == [lib]
+    assert "Needed: a &amp; b &lt;c&gt;" in (root / "setup/window.xaml").read_text() and '"Turn down"' in (root / "unveil/library_tab.py").read_text(encoding="utf-8")
+    assert any((data / "wording_backup").rglob("window.xaml"))
+    assert c.take_out() == 2 and {p: p.read_bytes() for p in before} == before and len(c.edits) == 3
+    # in a newer Unveil: the code around a text has moved, one text is gone
+    app = root / "unveil/library_tab.py"
+    app.write_text("# moved\n" + app.read_text(encoding="utf-8"), encoding="utf-8")
+    c.changes.append({"file": "unveil/app.py", "where": "x", "nth": 0, "old": "Long gone", "new": "y"})
+    c.read()
+    assert len(c.edits) == 3 and [x["old"] for x in c.lost] == ["Long gone"]
+    c.path.write_text("{ nonsense")
+    c = W.Changes(data, root)
+    assert c.problem and not c.changes and any(data.glob("wording_changes.damaged-*"))
+    # the page: nobody else may ask
+    asked = []
+    ed = types.SimpleNamespace(set=lambda q: asked.append(q) or {}, pictures=types.SimpleNamespace(known={}))
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), W.handler(ed, lambda: srv.server_address[1]))
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        port = srv.server_address[1]
+
+        def ask(method, path, **heads):
+            h = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            h.request(method, path, body=b"{}" if method == "POST" else None, headers={k.replace("_", "-"): v for k, v in heads.items()})
+            r = h.getresponse()
+            r.read()
+            h.close()
+            return r.status
+        assert ask("GET", "/") == 200 and ask("GET", "/../unveil/core.py") == 404
+        assert ask("GET", "/", Host="elsewhere.example") == 403 and ask("POST", "/set") == 403 and not asked
+        assert ask("POST", "/set", X_Unveil="wording") == 200 and len(asked) == 1 and ask("POST", "/__init__", X_Unveil="wording") == 404
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(5)
+
+
+@check("wording editor: the pictures show Unveil with the new wording (needs Qt)")
+def _wording_pictures():
+    W, _T = _wording()
+    try:
+        import PySide6  # noqa: F401
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    data = TMP / "wording_pictures"
+    c = W.Changes(data)
+    p = W.Pictures(c, data)
+    try:
+        e = next(e for e in c.entries if e.text == "Stop developing")
+        old = p.show(e.id, [1100, 760])
+        assert old.get("rect") and old["screen"] == "library" and not old["cut"], old
+        assert not c.set(e.id, "Stop developing every one of these photos at once, however many of them there still are")[0]
+        new = p.show(e.id, [1100, 760])
+        assert new.get("rect") and new["cut"] and p.known[new["image"][9:-4]] != p.known[old["image"][9:-4]], new
+        x, y, w, h = new["rect"]
+        assert e.id in p.ask({"click": [x + w / 2, y + h / 2]})["ids"]
+        tip = next(e for e in c.entries if e.text == "No white balance change")
+        assert "mouse" in p.show(tip.id, [1500, 1000])["said"]
+        box = next(e for e in c.entries if e.text == "Open {files} photos in GIMP at once?")
+        assert p.show(box.id, [1500, 1000])["title"] == "GIMP"
+    finally:
+        p.close()
+        for k in (p.now, p.spare):
+            if k:
+                k.p.wait(15)
+        p.log.close()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

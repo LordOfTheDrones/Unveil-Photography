@@ -55,6 +55,14 @@ jobs:
           echo ["Open work after a crash: what is kept, two crashes in a row, the last change to an edit, damaged files", "Open work after a crash: a killed Unveil's tabs are offered and restored, closing leaves nothing (needs Qt)"]> "%RUNNER_TEMP%\only.json"
           set /p PY=<setup\python_path.txt
           "%PY%" tests\run_tests.py --only "%RUNNER_TEMP%\only.json"
+      - name: The wording editor
+        shell: cmd
+        working-directory: Unveil folder
+        run: |
+          echo ["wording editor: finds the texts and leaves the rest alone; new wording changes nothing else in the code", "wording editor: changes are kept, put into the code and taken out again; other websites can't reach it", "wording editor: the pictures show Unveil with the new wording (needs Qt)"]> "%RUNNER_TEMP%\only.json"
+          set /p PY=<setup\python_path.txt
+          "%PY%" tests\run_tests.py --only "%RUNNER_TEMP%\only.json" || exit /b 1
+          "%PY%" tests\wording_pictures.py "%RUNNER_TEMP%\shots"
       - name: The pictures, as text in this log
         if: always()
         shell: powershell

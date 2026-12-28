@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Unveil wording</title>
+<link rel="icon" href="/icon.png">
+<style>
+:root { color-scheme: dark; --bg: #1e1f22; --panel: #26272b; --field: #2e2f34; --line: #3a3c42; --fg: #e4e5e8; --soft: #a9adb6; --gold: #d4ac35;
+  --warn: #e0a458; --bad: #ec8b7c; --ok: #8fc98f; }
+* { box-sizing: border-box; min-width: 0; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--fg); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; display: grid; grid-template-rows: auto 1fr; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button, select, input { height: 36px; border: 1px solid var(--line); border-radius: 5px; background: var(--field); padding: 0 12px; }
+button { cursor: pointer; white-space: nowrap; }
+button:hover, select:hover { background: #383a40; }
+button:disabled { opacity: .45; cursor: default; }
+button.go { background: var(--gold); border-color: var(--gold); color: #17181a; font-weight: 600; }
+button.flat { background: none; border: 0; height: auto; padding: 2px 0; color: var(--gold); text-align: left; white-space: normal; }
+button.flat:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+header { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+h1 { font-size: 18px; margin: 0; font-weight: 600; }
+#count { color: var(--soft); flex: 1 1 200px; }
+main { display: grid; grid-template-columns: minmax(360px, 5fr) 7fr; min-height: 0; }
+#left { display: grid; grid-template-rows: auto 1fr; min-height: 0; border-right: 1px solid var(--line); }
+#find { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 14px 20px 12px; border-bottom: 1px solid var(--line); }
+#find input { grid-column: 1 / -1; width: 100%; }
+#find select { width: 100%; }
+#found { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 12px; color: var(--soft); font-size: 14px; }
+#list { overflow-y: auto; padding: 4px 20px 40vh; scroll-padding: 70px; }
+h2 { font-size: 14px; font-weight: 600; color: var(--soft); margin: 18px 0 2px; }
+.text { padding: 10px 0 12px; border-bottom: 1px solid #2c2d32; }
+.about { display: flex; gap: 10px; color: var(--soft); font-size: 13px; margin-bottom: 4px; }
+.about b { font-weight: 600; color: var(--gold); }
+.about .where { margin-left: auto; }
+.text textarea { display: block; width: 100%; resize: none; overflow: hidden; background: var(--field); border: 1px solid transparent; border-radius: 5px;
+  padding: 7px 10px; line-height: 1.45; }
+.text.seen:not(.changed) textarea:not(:focus) { color: var(--soft); }
+.text textarea:focus { border-color: var(--gold); outline: 0; color: var(--fg); }
+.more { font-size: 14px; color: var(--soft); padding-top: 6px; display: grid; gap: 4px; }
+.more code { font: 13px Consolas, monospace; color: var(--fg); background: var(--field); border-radius: 3px; padding: 1px 4px; }
+.old { overflow-wrap: anywhere; white-space: pre-wrap; }
+.warn { color: var(--warn); } .bad { color: var(--bad); }
+#right { display: grid; grid-template-rows: auto auto 1fr; min-height: 0; padding: 14px 20px 18px; gap: 10px; }
+#views { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#views select { flex: 1 1 200px; max-width: 340px; }
+#said { min-height: 22px; color: var(--soft); font-size: 14px; }
+#stage { position: relative; min-height: 0; display: grid; place-items: start center; overflow: auto; background: #17181a; border-radius: 6px; }
+#shot { position: relative; margin: auto; line-height: 0; }
+#shot img { display: block; max-width: none; cursor: pointer; }
+#name { line-height: 1.4; background: #34363c; padding: 6px 12px; font-size: 14px; }
+#frame { position: absolute; border: 2px solid var(--gold); border-radius: 4px; pointer-events: none; box-shadow: 0 0 0 3px #0008; }
+#stage.busy #shot { opacity: .55; }
+#busy { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 6px 14px; z-index: 2; }
+[hidden] { display: none !important; }
+dialog { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; width: min(860px, 94vw); max-height: 88vh; padding: 20px 24px; }
+dialog::backdrop { background: #000a; }
+dialog h3 { margin: 0 0 6px; font-size: 18px; }
+dialog p { margin: 0 0 12px; color: var(--soft); max-width: 72ch; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.change { padding: 10px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto; gap: 4px 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.change del { color: var(--soft); text-decoration-color: #777; } .change ins { text-decoration: none; }
+.change small { grid-column: 1 / -1; color: var(--soft); }
+@media (max-width: 900px) { html, body { height: auto; } main { display: block; } #left { display: block; border: 0; } #right { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); height: 46vh; } #list { padding-bottom: 20px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Unveil wording</h1>
+  <span id="count">Reading the texts...</span>
+  <button id="changes">Changes</button>
+</header>
+<main>
+  <section id="left" aria-label="Texts">
+    <div id="find">
+      <input id="search" type="search" placeholder="Search all the wording" aria-label="Search all the wording">
+      <select id="group" aria-label="Part of Unveil"></select>
+      <select id="which" aria-label="Which texts"></select>
+      <div id="found"><span id="many" role="status"></span><button class="flat" id="all" hidden>Show everything</button></div>
+    </div>
+    <div id="list"></div>
+  </section>
+  <section id="right" aria-label="How it looks">
+    <div id="views">
+      <select id="screen" aria-label="Window"></select>
+      <button id="these">List its texts</button>
+      <select id="size" aria-label="Size of the window" style="flex: 0 0 auto"><option value="0">1500 x 1000</option><option value="1">1100 x 760</option></select>
+      <select id="zoom" aria-label="Size of the picture" style="flex: 0 0 auto"><option value="fit">Fit</option><option value="1">100%</option></select>
+    </div>
+    <div id="said" role="status"></div>
+    <div id="stage"><div id="busy" hidden></div><div id="shot" hidden><div id="name"></div><div style="position:relative"><img id="pic" alt="Unveil with this wording"><div id="frame"></div></div></div></div>
+  </section>
+</main>
+<dialog id="box" aria-labelledby="boxtitle">
+  <h3 id="boxtitle">Changes</h3>
+  <p id="boxsaid"></p>
+  <div class="buttons">
+    <button class="go" id="save">Save the list</button>
+    <button id="put">Put them into this Unveil</button>
+    <button id="take">Take them out again</button>
+    <button id="load">Open a saved list</button>
+    <button id="close">Close</button>
+    <input type="file" id="file" accept=".json" hidden>
+  </div>
+  <div id="boxlist"></div>
+</dialog>
+<script>
+{
+const $ = id => document.getElementById(id), SIZES = [[1500, 1000], [1100, 760]], PAGE = 80;
+let D = null, by = new Map(), rows = [], shown = 0, now = null, only = null, last = null, turn = 0, seen = new Set(), said = new Map(), saving = new Map();
+
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const ask = async (what, q = {}) => {
+  let a;
+  try { a = await (await fetch('/' + what, { method: 'POST', headers: { 'X-Unveil': 'wording' }, body: JSON.stringify(q) })).json(); }
+  catch { a = { error: 'The wording editor was closed. Start it again, then load this page again.' }; }
+  return a;
+};
+const text = e => D.edits[e.id] ?? e.text;
+const ROLES = { tip: 'tip', tabtip: 'tip', choicetip: 'tip', itemtip: 'tip', title: 'title', reader: 'reader', field: 'field', tab: 'tab', choice: 'choice', item: 'item', text: 'label' };
+const kind = e => e.kind === 'text' && D.where?.[e.id] ? ROLES[D.where[e.id][1]] : e.kind;       // seen in a window: better known
+const doneOf = id => D.done.find(d => d.id === id);
+const one = (n, a, b) => `${n.toLocaleString('en-GB')} ${n === 1 ? a : b}`;
+
+// ---------------------------------------------------------------- the list
+function pick() {
+  const s = $('search').value.trim().toLowerCase(), g = $('group').value, w = $('which').value;
+  rows = D.entries.filter(e =>
+    (!only || only.has(e.id)) &&
+    (only || !g || e.group === g) &&
+    (!w || (w === 'changed' ? e.id in D.edits || doneOf(e.id) : w === 'new' ? !seen.has(e.id) : w === 'name' ? e.name : kind(e) === w)) &&
+    (!s || e.text.toLowerCase().includes(s) || text(e).toLowerCase().includes(s)));
+  $('many').textContent = one(rows.length, 'text', 'texts') + (only ? ' in this window or place' : '');
+  $('all').hidden = !(only || s || w);
+  $('list').replaceChildren(); $('list').scrollTop = 0; shown = 0; add();
+}
+function add() {
+  const part = rows.slice(shown, shown + PAGE), out = document.createDocumentFragment();
+  let before = shown ? rows[shown - 1].group : '';
+  for (const e of part) { if (e.group !== before) out.append(el('h2', '', before = e.group)); out.append(row(e)); }
+  shown += part.length; $('list').append(out);
+  $('list').querySelectorAll('textarea:not([style])').forEach(tall);
+}
+$('list').addEventListener('scroll', () => { const l = $('list'); if (shown < rows.length && l.scrollTop + l.clientHeight > l.scrollHeight - 1200) add(); });
+const tall = t => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; };
+
+function row(e) {
+  const r = el('div', 'text'), t = el('textarea'), a = el('div', 'about'), m = el('div', 'more');
+  r.id = 't' + e.id; t.rows = 1; t.value = text(e); t.spellcheck = true; t.lang = 'en-GB'; t.setAttribute('aria-label', D.kinds[kind(e)]);
+  r.append(a, t, m); m.hidden = true; mark(r, e);
+  t.addEventListener('focus', () => { if (now !== e.id) { now = e.id; look(e); } more(r, e); m.hidden = false; });
+  t.addEventListener('blur', () => { if (!said.get(e.id)?.problem) m.hidden = true; });
+  m.addEventListener('mousedown', x => x.preventDefault());
+  t.addEventListener('input', () => { tall(t); clearTimeout(saving.get(e.id)?.timer); saving.set(e.id, { timer: setTimeout(() => save(e, t.value), 450), value: t.value }); });
+  t.addEventListener('keydown', x => {
+    if (x.key === 'Enter' && (x.ctrlKey || !e.text.includes('\n') && !x.shiftKey)) { x.preventDefault(); next(r, 1); }
+    if (x.key === 'ArrowDown' && x.ctrlKey) { x.preventDefault(); next(r, 1); }
+    if (x.key === 'ArrowUp' && x.ctrlKey) { x.preventDefault(); next(r, -1); }
+  });
+  return r;
+}
+function next(r, by_) {
+  do r = by_ > 0 ? r.nextElementSibling : r.previousElementSibling; while (r && !r.classList.contains('text'));
+  if (!r && by_ > 0 && shown < rows.length) { add(); return next(document.getElementById('t' + rows[shown - 1].id), 0) }
+  r?.querySelector('textarea').focus(); r?.scrollIntoView({ block: 'nearest' });
+}
+function mark(r, e) {
+  const a = r.firstChild; a.replaceChildren(el('span', '', D.kinds[kind(e)]));
+  const ch = e.id in D.edits;
+  if (e.name) a.append(el('span', '', ch ? 'changed by hand later' : 'also a name'));
+  if (ch) a.append(el('b', '', 'Changed')); else if (doneOf(e.id)) a.append(el('b', '', 'Changed, in this Unveil'));
+  if (D.where) a.append(el('span', 'where', D.where[e.id] ? D.names[D.where[e.id][0]] : ''));
+  r.classList.toggle('changed', ch || !!doneOf(e.id)); r.classList.toggle('seen', seen.has(e.id));
+}
+function more(r, e) {
+  const m = r.lastChild, s = said.get(e.id) || {}; m.replaceChildren();
+  if (s.problem) m.append(el('div', 'bad', 'Not kept: ' + s.problem));
+  if (s.warning) m.append(el('div', 'warn', s.warning));
+  if (s.cut) m.append(el('div', 'warn', 'It doesn\u2019t fit where it is shown.'));
+  if (e.name) m.append(el('div', '', 'Unveil also finds or saves something by this text. You can write what you want it to be. It goes in the list, and is changed by hand so that saved edits keep working.'));
+  for (const [k, t] of Object.entries(e.tokens)) {
+    const d = el('div'); d.append(el('code', '', `{${k}}`), ' is filled in by Unveil: ' + (t.choice || `for example \u201c${t.example}\u201d`)); m.append(d);
+  }
+  const inside = e.inside && by.get(e.inside);
+  if (inside) { const d = el('div', 'old', 'Part of: '), b = el('button', 'flat', text(inside)); b.onclick = () => go(inside.id); d.append(b); m.append(d); }
+  const old = e.id in D.edits ? e.text : doneOf(e.id)?.old;
+  if (old !== undefined) {
+    m.append(el('div', 'old', 'Was: ' + old));
+    const b = el('button', 'flat', 'Use the old wording again');
+    b.onclick = () => { const t = r.querySelector('textarea'); t.value = old; tall(t); save(e, old); };
+    m.append(b);
+  }
+  const same = D.same.get(e.text).filter(o => o.id !== e.id && text(o) !== text(e));
+  if (same.length && e.id in D.edits) {
+    const b = el('button', 'flat', `Change it in the ${same.length === 1 ? 'other place' : same.length + ' other places'} that say the same`);
+    b.onclick = async () => { const v = text(e); for (const o of same) await save(o, v, true); mine(); more(r, e); look(e); };
+    m.append(b);
+  } else if (D.same.get(e.text).length > 1) m.append(el('div', '', `The same text is in ${one(D.same.get(e.text).length - 1, 'other place', 'other places')}.`));
+}
+async function save(e, v, quiet) {
+  clearTimeout(saving.get(e.id)?.timer); saving.delete(e.id);
+  const a = await ask('set', { id: e.id, text: v });
+  if (a.error) { say(a.error, 'bad'); return; }
+  said.set(e.id, a);
+  if (!a.problem) { const d = doneOf(e.id); if (d && v !== e.text) D.done = D.done.filter(x => x !== d); if (v === e.text) delete D.edits[e.id]; else D.edits[e.id] = v; seen.add(e.id); }
+  const r = $('t' + e.id);
+  if (r) { mark(r, e); const t = r.querySelector('textarea'); if (quiet) { t.value = v; tall(t); } if (now === e.id || a.problem) { more(r, e); r.lastChild.hidden = false; } }
+  if (!quiet) { mine(); if (!a.problem && now === e.id) look(e); }
+}
+function mine() {
+  const n = Object.keys(D.edits).length + D.done.length;
+  $('count').textContent = `${one(D.entries.length, 'text', 'texts')}, ${one(seen.size, 'looked at', 'looked at')}`;
+  $('changes').textContent = n ? `Changes (${n})` : 'Changes'; $('changes').className = n ? 'go' : '';
+}
+function go(id) {
+  const e = by.get(id);
+  if (!$('t' + id)) { only = null; $('search').value = ''; $('which').value = ''; $('group').value = e.group; pick(); while (!$('t' + id) && shown < rows.length) add(); }
+  const t = $('t' + id).querySelector('textarea'); t.focus(); t.scrollIntoView({ block: 'center' });
+}
+
+// ---------------------------------------------------------------- the picture
+let timer = 0, going = false, want = null;
+const say = (t, cls = '') => { $('said').textContent = t; $('said').className = cls; };
+function look(e) {
+  if (!seen.has(e.id)) { seen.add(e.id); ask('seen', { id: e.id, on: true }); const r = $('t' + e.id); if (r) mark(r, e); mine(); }
+  want = ['show', { id: e.id }]; clearTimeout(timer); timer = setTimeout(draw, 120);
+}
+async function draw() {                              // one at a time; only the latest wish counts
+  if (going || !want) return;
+  going = true; const [what, q] = want; want = null;
+  const wait = setTimeout(() => { $('stage').classList.add('busy'); $('busy').hidden = false; $('busy').textContent = last ? 'Drawing Unveil with your wording...' : 'Starting Unveil out of sight...'; }, 350);
+  const a = await ask(what, { ...q, size: SIZES[$('size').value] });
+  clearTimeout(wait); $('stage').classList.remove('busy'); $('busy').hidden = true; going = false;
+  if (want) return draw();
+  if (a.error) return say(a.error, 'bad');
+  put(a);
+  if (q.id) {
+    const e = by.get(q.id), s = said.get(q.id) || {}; s.cut = a.cut && q.id in D.edits; said.set(q.id, s);
+    if (now === q.id && $('t' + q.id)) more($('t' + q.id), e);
+    say((s.cut ? 'It doesn\u2019t fit here. ' : '') + (a.said || ''), s.cut ? 'warn' : '');
+  } else say('Click something in the picture to change its wording.');
+}
+function put(a) {
+  last = a; const p = $('pic');
+  p.onload = fit; p.src = a.image; $('shot').hidden = false; $('name').hidden = !a.title; $('name').textContent = a.title || '';
+  if (a.screen) $('screen').value = a.screen; else $('screen').value = '';
+  $('these').disabled = !a.screen || !D.lists;
+}
+function fit() {
+  if (!last) return;
+  const s = $('stage'), k = $('zoom').value === 'fit' ? Math.min(1, (s.clientWidth - 2) / last.width, (s.clientHeight - 2 - $('name').offsetHeight) / last.height) : 1;
+  $('pic').style.width = last.width * k + 'px';
+  const f = $('frame'), r = last.rect; f.hidden = !r;
+  if (r) { Object.assign(f.style, { left: r[0] * k - 4 + 'px', top: r[1] * k - 4 + 'px', width: r[2] * k + 8 + 'px', height: r[3] * k + 8 + 'px' }); if ($('zoom').value !== 'fit') f.scrollIntoView({ block: 'center', inline: 'center' }); }
+}
+const sized = new ResizeObserver(fit); sized.observe($('stage'));
+const at = x => { const b = $('pic').getBoundingClientRect(); return [(x.clientX - b.left) / b.width * last.width, (x.clientY - b.top) / b.height * last.height]; };
+$('pic').addEventListener('click', async x => {
+  if (!last.screen) return;
+  const a = await ask('click', { at: at(x) });
+  if (a.error) return say(a.error, 'bad');
+  if (!a.ids.length) return say('There is no text there that can be changed.');
+  only = new Set(a.ids); $('search').value = ''; $('which').value = ''; pick();
+  const first = $('t' + a.ids[0]); first?.querySelector('textarea').focus({ preventScroll: true });
+});
+let turned = 0, spin = 0;
+$('pic').addEventListener('wheel', x => {
+  if (!last?.screen || $('zoom').value !== 'fit') return;
+  x.preventDefault(); turned += x.deltaMode ? x.deltaY * 30 : x.deltaY; const p = at(x);
+  clearTimeout(spin); spin = setTimeout(async () => { const d = turned; turned = 0; const a = await ask('wheel', { at: [...p, d] }); if (!a.error && !going && !want) { a.screen = last.screen; a.title = last.title; put(a); } }, 60);
+}, { passive: false });
+
+// ---------------------------------------------------------------- the list of changes
+function changes(note) {
+  const n = Object.keys(D.edits).length, hand = Object.keys(D.edits).filter(i => by.get(i).name).length;
+  $('boxsaid').textContent = note || (n + D.done.length ? 'Save the list and send it to Claude in the project, so that the changes go into Unveil for good. To try them out first, put them into the Unveil this page belongs to, and start it.' : 'Nothing has been changed yet.');
+  $('save').disabled = !(n + D.done.length + D.lost.length); $('put').disabled = !(n - hand); $('take').disabled = !D.done.length;
+  const out = [];
+  const line = (old, now_, where, id) => {
+    const r = el('div', 'change'), d = el('div'); d.append(el('del', '', old), document.createElement('br'), el('ins', '', now_)); r.append(d);
+    if (id) { const b = el('button', '', 'Show'); b.onclick = () => { $('box').close(); go(id); }; r.append(b); }
+    r.append(el('small', '', where)); out.push(r);
+  };
+  for (const e of D.entries) if (e.id in D.edits) line(e.text, D.edits[e.id], e.group + (e.name ? '. Changed by hand later: Unveil also uses it as a name' : ''), e.id);
+  for (const d of D.done) line(d.old, by.get(d.id).text, by.get(d.id).group + '. In this Unveil', d.id);
+  for (const c of D.lost) line(c.old, c.new, 'The old wording isn\u2019t in this Unveil any more, so it has no place here. It stays in the list.');
+  $('boxlist').replaceChildren(...out);
+}
+$('changes').onclick = async () => { await flush(); changes(); $('box').showModal(); };
+$('close').onclick = () => $('box').close();
+$('save').onclick = () => { const a = el('a'); a.href = '/unveil-wording.json'; a.download = 'unveil-wording.json'; a.click(); };
+const flush = async () => { for (const [id, s] of [...saving]) await save(by.get(id), s.value); };
+async function whole(what, note) {
+  for (const b of ['put', 'take']) $(b).disabled = true;
+  const a = await ask(what); if (a.error) return changes(a.error);
+  await start(); changes(note(a.n));
+}
+$('put').onclick = () => whole('put_in', n => `${one(n, 'change is', 'changes are')} in this Unveil now. Close Unveil if it is open, and start it again to see them.`);
+$('take').onclick = () => whole('take_out', n => `${one(n, 'text has', 'texts have')} the old wording again in this Unveil. Your changes are still in the list.`);
+$('load').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const f = $('file').files[0]; if (!f) return; $('file').value = '';
+  let list; try { list = JSON.parse(await f.text()); } catch { return changes('That file isn\u2019t a list of wording changes.'); }
+  const a = await ask('add', { list }); if (a.error) return changes('That file can\u2019t be used: ' + a.error + '.');
+  await start(); changes(`${one(a.n, 'change', 'changes')} added from the file.`);
+};
+
+// ---------------------------------------------------------------- start
+async function start() {
+  const d = await ask('get_texts');
+  if (d.error) { $('count').textContent = d.error; return; }
+  D = d; D.names = Object.fromEntries(D.screens); by = new Map(D.entries.map(e => [e.id, e])); seen = new Set(D.seen); said.clear();
+  D.same = new Map(); for (const e of D.entries) (D.same.get(e.text) || D.same.set(e.text, []).get(e.text)).push(e);
+  const g = $('group').value, opt = (v, t) => new Option(t, v);
+  $('group').replaceChildren(opt('', 'All of Unveil'), ...D.groups.map(x => opt(x, `${x} (${D.entries.filter(e => e.group === x).length})`)));
+  $('group').value = g || (first ? D.groups[0] : '');
+  if (first) {
+    const k = el('optgroup'); k.label = 'Only'; k.append(...Object.entries(D.kinds).map(([v, t]) => opt(v, t)));
+    $('which').append(opt('', 'Every text'), opt('changed', 'Changed'), opt('new', 'Not looked at yet'), opt('name', 'Also a name'), k);
+    const none = opt('', 'A message or part'); none.hidden = true; $('screen').append(none, ...D.screens.map(([v, t]) => opt(v, t)));
+  }
+  mine(); pick();
+  if (D.problem) say(D.problem, 'bad');
+  if (first) { first = false; want = ['screen', { name: 'library' }]; draw(); }
+  poll();
+}
+let first = true;
+async function poll() {                              // where every text is: worked out once, after the code changed
+  if (D.lists || D.index_problem) return;
+  await new Promise(r => setTimeout(r, 1500));
+  const s = await ask('get_state'); if (s.error) return;
+  D.where = s.where; D.lists = s.lists; D.index_problem = s.index_problem;
+  if (D.where) { for (const r of document.querySelectorAll('.text')) mark(r, by.get(r.id.slice(1))); $('these').disabled = !last?.screen; }
+  else poll();
+}
+$('search').addEventListener('input', () => { only = null; if ($('search').value) $('group').value = ''; pick(); });
+$('group').onchange = $('which').onchange = () => { only = null; pick(); };
+$('all').onclick = () => { only = null; $('search').value = ''; $('which').value = ''; pick(); };
+$('screen').onchange = () => { now = null; want = ['screen', { name: $('screen').value }]; draw(); };
+$('these').onclick = () => { only = new Set(D.lists[$('screen').value]); $('search').value = ''; $('which').value = ''; pick(); };
+$('size').onchange = () => { if (now) look(by.get(now)); else { want = ['screen', { name: $('screen').value || 'library' }]; draw(); } };
+$('zoom').onchange = fit;
+addEventListener('keydown', x => { if (x.key === 'f' && x.ctrlKey) { x.preventDefault(); $('search').focus(); $('search').select(); } });
+addEventListener('beforeunload', x => { if (saving.size) x.preventDefault(); });
+start();
+}
+</script>
+</body>
+</html>
