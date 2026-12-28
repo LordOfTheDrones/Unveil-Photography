@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -81,7 +82,7 @@ fun App(model: Model) = UnveilTheme {
     Surface(Modifier.fillMaxSize(), color = Skin.background) {
         Box(Modifier.safeDrawingPadding()) {
             if (model.edit == null) Start(model) else Editor(model)
-            model.busy?.let { Busy(it, model.progress, model.edit != null) }
+            model.busy?.let { Busy(it, model.progress, model.edit != null, model::stopDownload.takeIf { model.stoppable }) }
             SnackbarHost(notes, Modifier.align(Alignment.BottomCenter))
         }
     }
@@ -89,7 +90,7 @@ fun App(model: Model) = UnveilTheme {
 
 /** Covers the screen while there is something to wait for. */
 @Composable
-private fun Busy(words: String, progress: Float?, overPhoto: Boolean) {
+private fun Busy(words: String, progress: Float?, overPhoto: Boolean, stop: (() -> Unit)?) {
     Box(Modifier.fillMaxSize().background(Skin.background.copy(alpha = if (overPhoto) 0.55f else 0.85f)).noTouch(), Alignment.Center) {
         Waiting(words) {
             val bar = Modifier.padding(top = 12.dp).width(200.dp)
@@ -98,6 +99,7 @@ private fun Busy(words: String, progress: Float?, overPhoto: Boolean) {
                 val now by animateFloatAsState(progress, tween(350), label = "progress")
                 LinearProgressIndicator({ now }, bar, trackColor = Skin.track, drawStopIndicator = {})
             }
+            if (stop != null) TextButton(stop, Modifier.align(Alignment.End)) { Text("Cancel") }
         }
     }
 }
@@ -115,7 +117,7 @@ private fun BoxScope.Updating(model: Model) {
 }
 
 @Composable
-private fun Waiting(words: String, bar: @Composable () -> Unit = {}) {
+private fun Waiting(words: String, bar: @Composable ColumnScope.() -> Unit = {}) {
     Surface(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, shape = MaterialTheme.shapes.extraLarge, color = Skin.field,
         shadowElevation = 6.dp) {
         Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
@@ -167,7 +169,7 @@ private fun Start(model: Model) {
 private fun About(model: Model, close: () -> Unit) {
     val assets = LocalContext.current.assets
     val licences = remember {
-        listOf("LICENCES.txt", "LICENCE.txt").joinToString("\n\n") { f ->
+        listOf("LICENCES.txt", "LICENCE.txt", "sky_yolo26s_LICENSE.txt", "sam2.1_LICENSE.txt").joinToString("\n\n") { f ->
             runCatching { assets.open(f).bufferedReader().use { it.readText() } }.getOrDefault("")
         }
     }
@@ -175,6 +177,10 @@ private fun About(model: Model, close: () -> Unit) {
         text = {
             // a long text: as a list of paragraphs only the ones in sight are laid out
             androidx.compose.foundation.lazy.LazyColumn {
+                if (model.downloaded > 0) item {
+                    Text("Models for smart masks take ${megabytes(model.downloaded)}.")
+                    TextButton({ model.removeDownloads(); close() }) { Text("Remove them") }
+                }
                 items(licences.split("\n\n").size) { i ->
                     Text(licences.split("\n\n")[i], Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall)
                 }
@@ -209,6 +215,7 @@ private fun Editor(model: Model) {
             }
         }
     }
+    model.ask?.let { AskDownload(it, model) }
     if (saving) SaveDialog(model) { saving = false }
 }
 
@@ -302,4 +309,17 @@ private fun SaveDialog(model: Model, close: () -> Unit) {
         },
         confirmButton = { TextButton({ close(); model.save(SaveOptions(edge, quality, place)) }) { Text("Save") } },
         dismissButton = { TextButton(close) { Text("Cancel") } })
+}
+
+fun megabytes(bytes: Long) = "${(bytes + 999_999) / 1_000_000} MB"
+
+/** Before the models for smart masks are downloaded: nobody needs them for the rest. */
+@Composable
+private fun AskDownload(ask: Ask, model: Model) {
+    val what = if (ask.kind == "object") "Picking an object" else "Finding the subject or background"
+    AlertDialog({ model.ask = null }, title = { Text("Download ${megabytes(ask.bytes)}?") },
+        text = { Text("$what needs an AI model that isn't in the app yet. It runs on this phone, and your photos stay here. " +
+            "Everything else in Unveil works without it, and About removes it again.") },
+        confirmButton = { TextButton({ model.download() }) { Text("Download") } },
+        dismissButton = { TextButton({ model.ask = null }) { Text("Not now") } })
 }

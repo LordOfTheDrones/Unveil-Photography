@@ -82,7 +82,10 @@ class OnPhoneTest {
             val calls = cases.getJSONArray(i)
             for (k in 0 until calls.length()) {
                 val c = calls.getJSONArray(k)
+                val from = System.nanoTime()
                 engine.call(c.getString(0), *Array(c.length() - 1) { c.get(it + 1) })
+                if ("smart" in c.getString(0) || "object" in c.getString(0))
+                    Log.i("UnveilTest", "$c took %.1f s".format((System.nanoTime() - from) / 1e9))
             }
             val out = File(folder, "out.jpg")
             val d = difference(engine.call("preview", false) as ByteArray, asset("preview$i.jpg"))
@@ -168,6 +171,9 @@ class OnPhoneTest {
         screen.runOnUiThread { model.slidMask(model.choices!!.maskSliders[0], 0.8f) }
         settle("mask")
         assertTrue(!model.showMask)
+        screen.runOnUiThread { model.note = null; model.smart("sky", true) }
+        settle("sky")
+        assertEquals(listOf("sky"), model.edit!!.masks.last().smart.map { it.kind })
         screen.runOnUiThread { model.note = null }
 
         screen.onNodeWithText("Save").performClick()

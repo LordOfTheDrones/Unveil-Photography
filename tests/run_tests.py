@@ -4489,6 +4489,47 @@ def _():
     phone.set_mask(3, "opacity", 60)
     phone.set_mask(3, "hue", 40)
     phone.set_mask(3, "dehaze", 30)
+    # smart masks, with stand-ins for the models: found on the whole photo, kept with the edit, downloaded only when asked
+    sys.path.append(str(where.parents[4] / "tests"))
+    import fake_models
+    import ir_smart as S_
+    from unveil import models as MD, smart_masks as SM_
+    before = MD.SHIPPED, MD.RUNNER, SM_.PACK
+    try:
+        fake_models.use(TMP / "fake-models")
+        assert phone.smart_bytes("sky") == "0" and int(phone.smart_bytes("subject")) > 0
+        cancelled = types.SimpleNamespace(at=lambda x: None, stop=lambda: True)
+        phone.report_to(cancelled)
+        assert phone.smart_download("subject") == "" and int(phone.smart_bytes("subject")) > 0 and phone.smart_size() == "0"
+        said.clear()
+        phone.report_to(types.SimpleNamespace(at=said.append, stop=lambda: False))
+        assert phone.smart_download("subject") == "ready" and phone.smart_bytes("background") == "0" and said[-1] == 1
+        assert int(phone.smart_bytes("object")) > 0 and phone.smart_download("object") == "ready"
+        st = json.loads(phone.add_smart(-1, "background"))
+        assert st["at"] == 4 and st["masks"][4]["smart"][0]["kind"] == "background" and phone.mask_shown == 4
+        phone.show_mask(-1)
+        phone.set_mask(4, "exposure", 0.7)
+        json.loads(phone.add_smart(2, "sky"))
+        assert "Pick the object" in json.loads(phone.pick_object(-1, "leave", 50, 50))["said"]
+        W_, H_v = st["width"], st["height"]
+        st = json.loads(phone.pick_object(-1, "box", W_ * 0.2, H_v * 0.2, W_ * 0.4, H_v * 0.5))
+        st = json.loads(phone.pick_object(st["at"], "add", W_ * 0.6, H_v * 0.5))
+        got = st["masks"][5]["smart"][0]["points"]
+        assert len(st["masks"]) == 6 and near(got[0][:2], (W_ * 0.6, H_v * 0.5)) and got[0][2] == 1
+        phone.show_mask(-1)
+        phone.set_mask(5, "saturation", -80)
+        assert phone.edit["params"]["local"][5]["shapes"][0]["size"] == [phone.base.shape[1], phone.base.shape[0]]
+        same_as_pc(screen=False)
+        phone.smart_remove()
+        assert phone.smart_size() == "0"
+        same_as_pc(screen=False)                       # the masks that were found need no model any more
+        phone.remove_mask(5)
+        phone.remove_mask(4)
+        phone.remove_shape(2, 1)
+    finally:
+        (MD.SHIPPED, MD.RUNNER, SM_.PACK) = before
+        MD.PACKS["masks"] = SM_.PACK
+        MD.unload()
     st = json.loads(phone.show_mask(-1))
     same_as_pc()
     assert phone.look_picture(names[5])

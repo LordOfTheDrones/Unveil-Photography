@@ -23,6 +23,15 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.31
+  Unveil for Android: smart masks
+  - Masks > New mask finds the sky, the subject, the background, or an object you draw a box around
+    or tap. Tap again to add a part of it or to leave one out, or use the brush.
+  - The sky works at once. The first time you use the others, the app asks to download a small AI
+    model (44 MB for subject and background, 127 MB for objects). It runs on the phone, your photos
+    are never sent anywhere, and nothing else in the app needs it. About removes the models again.
+  - Nothing changes in the PC program.
+
 New in 1.30
   Unveil for Android: more of Develop, masks and retouching
   - Retouch: tap spots to heal, clone, take away dust shadows or red eyes, paint over an area to

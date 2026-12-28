@@ -220,24 +220,43 @@ private fun ToolSlider(model: Model, choices: Choices, key: String, done: () -> 
 
 private val NEW_MASKS = listOf("brush" to "Brush", "gradient" to "Gradient", "ellipse" to "Ellipse", "range" to "Brightness or colour")
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Masks(model: Model, choices: Choices, edit: Edit) {
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
-        AddMenu("New mask", NEW_MASKS) { model.addMask(it) }
-        edit.masks.forEachIndexed { i, m -> Chip(if (m.on) m.name else "${m.name} (off)", i == model.mask) { model.chooseMask(i) } }
+        AddMenu("New mask", choices.smart + NEW_MASKS) { if (choices.smart.any { s -> s.first == it }) model.smart(it, true) else model.addMask(it) }
+        edit.masks.forEachIndexed { i, m -> Chip(if (m.on) m.name else "${m.name} (off)", i == model.mask && !model.newObject) { model.chooseMask(i) } }
     }
     val mask = edit.masks.getOrNull(model.mask)
+    if (model.finger == Finger.OBJECT) {
+        if (model.newObject) {
+            Hint("Drag a box around the object, or tap it. Two fingers zoom.")
+            OutlinedButton({ model.chooseMask(model.mask) }, Modifier.padding(horizontal = 16.dp)) { Text("Cancel") }
+            return
+        }
+        Hint("Tap a part that is missing, or choose Leave out and tap what isn't part of it. A new box starts over.")
+        Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+            Chip("Part of it", !model.leaveOut) { model.leaveOut = false }
+            Chip("Leave out", model.leaveOut) { model.leaveOut = true }
+        }
+    }
     if (mask == null) {
-        Hint("A mask changes only part of the photo: what you paint, a gradient, an ellipse, or a range of brightness or colour.")
+        Hint("A mask changes only part of the photo: the sky, the subject, an object, what you paint, a gradient, an ellipse, or a range of brightness or colour.")
         return
     }
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
         Finger.entries.forEach { f ->
-            if (f != Finger.MOVE || mask.shapes.isNotEmpty()) Chip(f.label, model.finger == f) { model.finger = f }
+            val fits = when (f) {
+                Finger.MOVE -> mask.shapes.isNotEmpty()
+                Finger.OBJECT -> mask.smart.any { it.kind == "object" }
+                else -> true
+            }
+            if (fits) Chip(f.label, model.finger == f) { model.finger = f }
         }
-        AddMenu("Add shape", NEW_MASKS.subList(1, 3)) { model.addShape(it) }
+        AddMenu("Add", choices.smart + NEW_MASKS.subList(1, 3)) { if (choices.smart.any { s -> s.first == it }) model.smart(it, false) else model.addShape(it) }
     }
-    if (model.finger != Finger.MOVE) listOf("brush", "soft", "flow").forEach { ToolSlider(model, choices, it) }
+    if (mask.smart.any { it.missing }) Hint("Part of this mask is lost: remove it, and find it again.")
+    if (model.finger == Finger.PAINT || model.finger == Finger.ERASE) listOf("brush", "soft", "flow").forEach { ToolSlider(model, choices, it) }
     SwitchRow("Show the mask in red", model.showMask) { model.showMask(it) }
     choices.maskSliders.forEach { MaskSlider(model, it) }
     Title("The mask")
@@ -248,9 +267,12 @@ private fun Masks(model: Model, choices: Choices, edit: Edit) {
     if (mask.channel != "none") choices.maskRange.forEach { MaskSlider(model, it) }
     SwitchRow("Everywhere else instead", mask.invert) { model.switchMask("invert", it) }
     SwitchRow("Use this mask", mask.on) { model.switchMask("on", it) }
-    Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+    FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton({ model.removeMask() }) { Text("Remove mask") }
         if (mask.shapes.any { it.at == model.shape }) OutlinedButton({ model.removeShape() }) { Text("Remove shape") }
+        if (mask.smart.size + mask.shapes.size + mask.strokes > 1) mask.smart.forEach { s ->
+            OutlinedButton({ model.removeShape(s.at) }) { Text("Remove ${choices.smart.first { it.first == s.kind }.second.lowercase()}") }
+        }
     }
 }
 

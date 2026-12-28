@@ -39,6 +39,10 @@ CASES = [                                    # what to call on the engine after 
     [["add_mask", "gradient"], ["set_mask", 0, "exposure", 0.8, True], ["add_mask", "ellipse"], ["set_mask", 1, "clarity", 40.0, True],
      ["switch_mask", 1, "invert", True], ["add_mask", "brush"], ["paint", 2, "[[1800, 2800], [4200, 2400]]", False, 5.0, 50.0, 80.0],
      ["set_mask", 2, "hue", 40.0, True], ["show_mask", -1]],
+    # the real models; those for the subject and objects are downloaded here and on the phone
+    [["add_smart", -1, "sky"], ["set_mask", 0, "exposure", 1.0, True], ["show_mask", -1]],
+    [["smart_download", "object"], ["pick_object", -1, "box", 2300, 2300, 3300, 3400], ["set_mask", 0, "exposure", 1.0, True],
+     ["smart_download", "subject"], ["add_smart", -1, "background"], ["show_mask", -1]],
 ]
 
 

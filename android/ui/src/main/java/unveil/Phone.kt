@@ -13,6 +13,9 @@ interface Phone {
 
     /** Opening, reading again and saving say here how far they are (0 to 1), on the thread that called. */
     var onProgress: (Float) -> Unit
+
+    /** Set from any thread to stop a download that is going on. */
+    var stopping: Boolean
 }
 
 class Slider(j: JSONObject) {
@@ -53,6 +56,7 @@ class Choices(json: String) {
     val curves = j.getJSONArray("curves").objects { it.getString("tag") to it.getString("name") }
     val spotKinds = j.getJSONArray("spot_kinds").objects { it.getString("tag") to it.getString("name") }
     val tools = j.getJSONArray("tools").objects { Slider(it) }.associateBy { it.key }
+    val smart = j.getJSONArray("smart").objects { it.getString("tag") to it.getString("name") }
     val maskSliders = j.getJSONArray("mask_sliders").objects { Slider(it) }
     val maskOwn = j.getJSONArray("mask_own").objects { Slider(it) }
     val maskRange = j.getJSONArray("mask_range").objects { Slider(it) }
@@ -84,6 +88,18 @@ class Spot(j: JSONObject) {
     val source = if (j.has("sx")) Offset(j.getDouble("sx").toFloat(), j.getDouble("sy").toFloat()) else null
 }
 
+/** Something a model found for a mask: "sky", "subject", "background" or "object". */
+class Smart(j: JSONObject) {
+    val kind: String = j.getString("kind")
+    val at = j.getInt("at")                                  // which of the mask's shapes it is
+    val missing = j.getBoolean("missing")
+
+    /** Where an object was tapped, and whether that is part of it. */
+    val points = j.getJSONArray("points").let { p ->
+        List(p.length()) { i -> p.getJSONArray(i).let { Offset(it.getDouble(0).toFloat(), it.getDouble(1).toFloat()) to (it.getInt(2) == 1) } }
+    }
+}
+
 /** Part of a photo with changes of its own. */
 class Mask(j: JSONObject) {
     val name: String = j.getString("name")
@@ -91,6 +107,7 @@ class Mask(j: JSONObject) {
     val invert = j.getBoolean("invert")
     val channel: String = j.getString("channel")
     val strokes = j.getInt("strokes")
+    val smart = j.getJSONArray("smart").objects { Smart(it) }
     val shapes = j.getJSONArray("shapes").objects { Shape.of(it) }
     val values: Map<String, Float> = j.getJSONObject("values").let { v -> v.keys().asSequence().associateWith { v.getDouble(it).toFloat() } }
 }

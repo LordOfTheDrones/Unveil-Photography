@@ -4,7 +4,7 @@ name: Android app
 on:
   push:
     branches: ['claude/**']
-    paths: ['android/**', 'engine/**', 'unveil/core.py', 'unveil/recipe.py', 'unveil/batch.py', 'unveil/library.py', 'unveil/lenses.py', 'unveil/on_photo.py', '.github/workflows/android.yml']
+    paths: ['android/**', 'engine/**', 'unveil/core.py', 'unveil/recipe.py', 'unveil/batch.py', 'unveil/library.py', 'unveil/lenses.py', 'unveil/on_photo.py', 'unveil/smart_masks.py', 'unveil/models.py', '.github/workflows/android.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -55,7 +55,7 @@ jobs:
         with: {python-version: '3.13'}
       - name: What a computer makes of the made-up photo
         run: |
-          pip install -q numpy==2.5.4 opencv-python-headless==5.0.0.93 pillow==13.0.0 rawpy==0.28.0
+          pip install -q numpy==2.5.4 opencv-python-headless==5.0.0.93 pillow==13.0.0 rawpy==0.28.0 onnxruntime==1.32.0
           python android/tests/reference.py android/app/src/androidTest/assets
       - name: The screens, with the engine of this computer
         working-directory: android

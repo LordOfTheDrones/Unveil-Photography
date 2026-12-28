@@ -16,8 +16,17 @@ class ComputerEngine(folder: File) : Phone {
     /** Wait for this before every call, as if the work took long (for the test of the messages). */
     @Volatile
     var hold: java.util.concurrent.CountDownLatch? = null
+        set(latch) {
+            if (latch != null) waiting.createNewFile() else waiting.delete()
+            field = latch
+        }
+    private val waiting = File(folder, "hold")               // a download waits while this is there
 
     override var onProgress: (Float) -> Unit = {}
+    private val stop = File(folder, "stop")
+    override var stopping
+        get() = stop.exists()
+        set(on) { if (on) stop.createNewFile() else stop.delete() }
 
     /** The next job stops here (0 to 1) until `hold` is let go; and all that was said of how far it was. */
     @Volatile

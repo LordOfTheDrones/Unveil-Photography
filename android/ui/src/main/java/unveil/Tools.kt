@@ -121,12 +121,14 @@ class RetouchTool(model: Model) : PhotoTool(model) {
     }
 }
 
-/** Paint a mask, or drag the handles of its shapes. */
+/** Paint a mask, drag the handles of its shapes, or pick an object. */
 class MaskTool(model: Model) : PhotoTool(model) {
     private var from: Shape? = null
     private var handle = Shape.Handle.MIDDLE
     private var began = Offset.Zero
-    private val painting get() = model.finger != Finger.MOVE
+    private val painting get() = model.finger == Finger.PAINT || model.finger == Finger.ERASE
+    private val picking get() = model.finger == Finger.OBJECT && (model.newObject || model.mask >= 0)
+    private var box by mutableStateOf<Pair<Offset, Offset>?>(null)
     private val shapes get() = model.edit?.masks?.getOrNull(model.mask)?.shapes.orEmpty()
         .map { s -> model.shaping?.takeIf { it.at == s.at } ?: s }
 
@@ -134,6 +136,10 @@ class MaskTool(model: Model) : PhotoTool(model) {
         .filter { it.third <= near }.minByOrNull { it.third }
 
     override fun start(at: Offset, near: Float): Boolean {
+        if (picking) {
+            box = at to at
+            return true
+        }
         if (model.mask < 0) return false
         if (painting) {
             line = listOf(at)
@@ -148,22 +154,26 @@ class MaskTool(model: Model) : PhotoTool(model) {
     }
 
     override fun move(at: Offset) {
-        if (painting) line = line + at else from?.let { model.drag(it.dragged(handle, at - began), false) }
+        if (box != null) box = box!!.first to at else if (painting) line = line + at else from?.let { model.drag(it.dragged(handle, at - began), false) }
     }
 
     override fun end() {
-        if (painting) model.paint(line) else model.shaping?.let { model.drag(it, true) }
+        val b = box
+        if (b != null) model.boxObject(b.first, b.second) else if (painting) model.paint(line) else model.shaping?.let { model.drag(it, true) }
         line = emptyList()
+        box = null
         from = null
     }
 
     override fun cancel() {
         line = emptyList()
+        box = null
         from?.let { model.drag(it, true) }          // a second finger came down: back to where it was
         from = null
     }
 
     override fun tap(at: Offset, near: Float) {
+        if (picking) return model.tapObject(at).let { }
         if (model.mask < 0) return
         if (painting) model.paint(listOf(at)) else hit(at, near)?.let { model.shape = it.first.at }
     }
@@ -197,6 +207,19 @@ class MaskTool(model: Model) : PhotoTool(model) {
                 drawCircle(if (h == Shape.Handle.MIDDLE) Skin.accent else Color.White, r, place(p))
             }
         }
+        box?.let { (a, b) ->
+            val (p, q) = place(a) to place(b)
+            val corner = Offset(minOf(p.x, q.x), minOf(p.y, q.y))
+            val size = Size(kotlin.math.abs(q.x - p.x), kotlin.math.abs(q.y - p.y))
+            drawRect(Color.Black.copy(alpha = 0.6f), corner, size, style = Stroke(3.5.dp.toPx()))
+            drawRect(Skin.gold, corner, size, style = Stroke(1.5.dp.toPx()))
+        }
+        if (picking && !model.newObject) model.edit?.masks?.getOrNull(model.mask)?.smart?.lastOrNull { it.kind == "object" }?.points
+            ?.forEach { (at, on) ->
+                drawCircle(Color.Black.copy(alpha = 0.6f), 7.dp.toPx(), place(at))
+                drawCircle(if (on) Skin.gold else Color.White, 5.5.dp.toPx(), place(at))
+                if (!on) drawCircle(Color.Black, 2.5.dp.toPx(), place(at))
+            }
         drawLine(place, 2 * model.tool("brush") / 100 * whole * scale,
             (if (model.finger == Finger.ERASE) Color.Black else Color(0xFFFF3030)).copy(alpha = 0.45f))
     }

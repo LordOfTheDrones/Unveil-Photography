@@ -33,6 +33,7 @@ PACK = models.Pack("masks", "Smart masks", (
            "converted by axinc-ai. Sky: YOLO26 by Ultralytics.",
     link="https://github.com/xuebinqin/U-2-Net  https://github.com/facebookresearch/sam2  "
          "https://github.com/ultralytics/ultralytics")
+NEEDS = {"sky": (S.SKY_MODEL,), "subject": (S.SUBJECT_MODEL,), "background": (S.SUBJECT_MODEL,), "object": S.OBJECT_MODELS}
 NAMES = {"sky": "Sky", "subject": "Subject", "background": "Background", "object": "Object"}
 
 

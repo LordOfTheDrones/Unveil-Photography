@@ -32,8 +32,10 @@ import ir_grade as G  # noqa: E402
 import ir_hotpixel_fix as H  # noqa: E402
 import ir_redeye  # noqa: E402
 import ir_retouch as R  # noqa: E402
+import ir_smart  # noqa: E402
 import ir_tone as T  # noqa: E402
-from unveil import batch as B, core, export_opts as EO, lenses as LN, library as LB, on_photo as OP  # noqa: E402
+import numpy as np  # noqa: E402
+from unveil import batch as B, core, export_opts as EO, lenses as LN, library as LB, models, on_photo as OP, smart_masks as SM  # noqa: E402
 from unveil.recipe import ASPECTS, CAMERA, CURVE_NAMES, GRADE_ZONES, SWAPS, look_params  # noqa: E402
 
 PREVIEW, QUICK, THUMB, TILE = 1800, 900, 240, 2000     # long edges, in pixels
@@ -87,6 +89,7 @@ TOOLS = [("Spot size", "spot", 0.05, 5, 0.05, 2, "%", 0.5), ("Brush size", "fill
          ("Brush size", "brush", 0.2, 25, 0.1, 1, "%", 5), ("Brush softness", "soft", 0, 100, 1, 0, "%", 50),
          ("Brush strength", "flow", 5, 100, 1, 0, "%", 100)]
 SHAPES = {"brush": "Brush", "gradient": "Gradient", "ellipse": "Ellipse", "range": "Range"}
+LEAST = 0.002                                # a smaller share of the photo than this isn't a find
 SHOWN = ("spots", "spots_ref", "angle", "crop", "persp_v", "persp_h") + CAMERA      # what comes before the colours
 SWITCHES = [("auto_levels", "Auto levels"), ("auto_color", "Neutral midtones"), ("mono", "Black and white")]
 
@@ -130,7 +133,7 @@ def choices():
              for z, name in GRADE_ZONES.items()]
     return json.dumps(dict(
         sections=sections, ranges=ranges, zones=zones, spot_kinds=[dict(tag=k, name=n) for n, k in OP.SPOT_KINDS.items()],
-        tools=[slider(*t) for t in TOOLS], mask_sliders=[slider(*m, 0) for m in MASK_SLIDERS],
+        smart=[dict(tag=k, name=n) for k, n in SM.NAMES.items()], tools=[slider(*t) for t in TOOLS], mask_sliders=[slider(*m, 0) for m in MASK_SLIDERS],
         mask_own=[slider(*m) for m in MASK_OWN], mask_range=[slider(*m) for m in MASK_RANGE],
         channels=[dict(tag=k, name=n) for n, k in OP.RANGE_CHANNELS.items()], aspects=list(ASPECTS),
         curves=[dict(tag=c, name=n) for c, n in CURVE_NAMES.items()], amount=slider("Look strength", "look_amount", 0, 150, 1, 0, "%"),
@@ -139,6 +142,38 @@ def choices():
         cleaning=list(CLEANING), white_balances=RAW_WB, version=core.VERSION,
         filters=[dict(tag=t, name=v[0]) for t, v in LB.FILTERS.items()],
         looks=[dict(name=n, about=p.get("about", ""), filters=p.get("filters") or []) for n, p in ALL_LOOKS.items()]))
+
+
+def models_in(folder):
+    """Where the app puts the models that come with it."""
+    ir_faces.FOLDERS.append(Path(folder))
+    models.SHIPPED, ir_smart.FOLDER = Path(folder), str(folder)
+
+
+def run_models_with(java):
+    """The app's own ONNX Runtime (Models in UnveilApp.kt) runs the AI models."""
+    models.RUNNER = lambda path: _JavaModel(java.load(str(path)))
+
+
+class _JavaModel:
+    def __init__(self, java):
+        self.java = java
+
+    def run(self, _outputs, inputs):
+        for name, a in inputs.items():
+            a = np.ascontiguousarray(a)
+            self.java.feed(name, a.dtype.name, ",".join(map(str, a.shape)), a.tobytes())
+        return [np.frombuffer(bytes(self.java.data(k)), self.java.type(k)).reshape([int(n) for n in self.java.shape(k).split(",") if n])
+                for k in range(self.java.run())]
+
+
+class _Stop:
+    """What models.py looks at while it downloads: the listener's Cancel."""
+    def __init__(self, listener):
+        self.listener = listener
+
+    def is_set(self):
+        return self.listener is not None and bool(self.listener.stop())
 
 
 class _Watch:
@@ -198,12 +233,12 @@ class Phone:
         self.edits = Path(folder) / "edits"
         self.map = str(hotpixel_map) if hotpixel_map else None
         self._listener, self._told = None, 0.0
-        if Path(folder) not in ir_faces.FOLDERS:
-            ir_faces.FOLDERS.append(Path(folder))              # where the app puts the model that finds faces
         self.close()
 
     def close(self):
         self.path = self.base = self.whole = self.loaded = self.meta = self.noise = self.healed = None
+        self._finder = None                                    # (what the photo was developed with, SM.Finder)
+        models.unload()
         self._healed_as, self.mask_shown = "", None
         self.framing = False                                   # the whole photo is on the screen, to crop it
         self._unframe()
@@ -288,7 +323,7 @@ class Phone:
             return False
         self._reached(0)
         # keep nothing of the last one while the next is worked out
-        self.base = self.whole = self.loaded = self.noise = self.healed = None
+        self.base = self.whole = self.loaded = self.noise = self.healed = self._finder = None
         self._healed_as = ""
         self._unframe()
         wb, cleaning, gamut = self._wanted() or (RAW_WB[0], "Off", "clip")
@@ -531,9 +566,11 @@ class Phone:
                            "range.feather": float(rng.get("feather", 36 if hue else 0.1)) * k})
             shapes = [dict(places.shape_to_view(s), at=j) for j, s in enumerate(a.get("shapes") or [])
                       if s.get("type") in ("gradient", "ellipse")]
+            smart = [dict(kind=s.get("kind", ""), at=j, missing=s in ir_smart.missing(a), points=self._points_view(s))
+                     for j, s in enumerate(a.get("shapes") or []) if s.get("type") == "smart"]
             brush = OP.brush_shape(a)
             out.append(dict(name=a.get("name", "Mask"), on=bool(a.get("on", True)), invert=bool(a.get("invert")),
-                            channel=rng.get("channel", "none"), values=values, shapes=shapes, strokes=len(brush["strokes"]) if brush else 0))
+                            channel=rng.get("channel", "none"), values=values, shapes=shapes, smart=smart, strokes=len(brush["strokes"]) if brush else 0))
         return out
 
     def _new_shape(self, kind):
@@ -561,6 +598,95 @@ class Phone:
 
     def add_shape(self, i, kind):
         self.edit["params"]["local"][i]["shapes"].append(self._new_shape(kind))
+        return self._done(at=i)
+
+    # ---- smart masks (unveil/smart_masks.py)
+    def smart_bytes(self, kind):
+        """What has to be downloaded before this kind of mask can be found, as text."""
+        return str(SM.PACK.missing_bytes(SM.NEEDS[kind]))
+
+    def smart_download(self, kind):
+        """"" when it was cancelled."""
+        self._reached(0)
+        try:
+            SM.PACK.download(lambda n, total: self._reached(n / max(total, 1)), _Stop(self._listener), SM.NEEDS[kind])
+        except models.Stopped:
+            return ""
+        return "ready"
+
+    def smart_size(self):
+        """Bytes of the models that were downloaded, as text."""
+        return str(sum(f.size for f in SM.PACK.files if f.url and models.have(f)))
+
+    def smart_remove(self):
+        SM.PACK.remove()
+
+    def _find(self, kind, **what):
+        """A smart shape for this photo, and the share of the photo it covers."""
+        p = self.edit["params"]
+        made_with = json.dumps([self.loaded, [p[k] for k in CAMERA]], default=str)
+        if self._finder is None or self._finder[0] != made_with:
+            developed = C.prepare(self.base, dict(p, spots=[], angle=0.0, crop=None, persp_v=0.0, persp_h=0.0), (),
+                                  LN.prepare_extras(p, self.meta))
+            self._finder = made_with, SM.Finder(developed)
+        shape = dict(SM.new_shape(kind), **what)
+        return shape, self._finder[1].fill(shape)
+
+    def _place_smart(self, i, shape):
+        """In mask i, or in a new one, which is shown in red."""
+        self._own_frame()
+        local = self.edit["params"]["local"]
+        if i < 0:
+            OP.new_adjustment(local, SM.NAMES[shape["kind"]])
+            i = self.mask_shown = len(local) - 1
+        local[i]["shapes"].append(shape)
+        return self._done(at=i)
+
+    def add_smart(self, i, kind):
+        """The sky, subject or background, in mask i or a new one (-1)."""
+        shape, share = self._find(kind)
+        if share < LEAST:
+            return self._state(said="No sky was found in this photo" if kind == "sky" else "Nothing in this photo stands out as its subject")
+        return self._place_smart(i, shape)
+
+    def _shares(self, places, points):
+        """Places on the finished photo, as shares of the whole one."""
+        out = []
+        for x, y in points:
+            x, y = places.to_base(x, y)
+            out.append([round(min(max((x + 0.5) / places.w, 0.0), 1.0), 5), round(min(max((y + 0.5) / places.h, 0.0), 1.0), 5)])
+        return out
+
+    def _points_view(self, shape):
+        """Where an object was tapped, on the finished photo: [[x, y, 1 part of it / 0 not]]."""
+        if not shape.get("points"):
+            return []
+        places = self._places()
+        at = places.from_base([(p[0] * places.w - 0.5, p[1] * places.h - 0.5) for p in shape["points"]])
+        return [[x, y, p[2]] for (x, y), p in zip(at, shape["points"])]
+
+    def pick_object(self, i, how, x0, y0, x1=0, y1=0):
+        """An object in mask i or a new one (-1). how: "box" (around it: starts over), "add" or "leave" (tapped:
+        this is part of it, or not)."""
+        shapes = self.edit["params"]["local"][i]["shapes"] if i >= 0 else []
+        old = next((s for s in reversed(shapes) if s.get("type") == "smart" and s.get("kind") == "object"), None)
+        places = self._places()
+        if how == "box":
+            at = self._shares(places, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+            xs, ys = [p[0] for p in at], [p[1] for p in at]
+            what = dict(box=[min(xs), min(ys), max(xs), max(ys)], points=[])
+        else:
+            if how == "leave" and old is None:
+                return self._state(said="Pick the object first: drag a box around it, or tap it")
+            what = dict(box=old.get("box") if old else None, points=list((old or {}).get("points") or []))
+            what["points"].append(self._shares(places, [(x0, y0)])[0] + [int(how == "add")])
+        shape, share = self._find("object", **what)
+        if share < LEAST / 20:
+            return self._state(said="Nothing was found there. Try a box around the object")
+        if old is None:
+            return self._place_smart(i, shape)
+        old.update(shape)
+        self._recipe = None
         return self._done(at=i)
 
     def remove_mask(self, i):
@@ -802,6 +928,7 @@ class Phone:
     # ---- saving
     def save(self, out, long_edge=0, quality=95, place=True):
         """The whole photo as a JPEG, by the same work as Save on the PC. place: keep where it was taken."""
+        models.unload()                                        # (loaded again when one is needed)
         if self.work is not self.base:
             self._unframe()                                    # made again after it: less memory now
         if self.healed is not self.base:

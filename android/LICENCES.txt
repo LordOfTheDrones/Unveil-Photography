@@ -12,6 +12,13 @@ Its source, as used here, is in rawpy 0.28.0 on https://pypi.org/project/rawpy (
 
 OpenCV 5.0, https://opencv.org: Apache License 2.0. Built for Android by the Flet project, https://flet.dev
 YuNet, the face finder of Find blemishes, https://github.com/opencv/opencv_zoo: Copyright (c) 2020 Shiqi Yu, MIT licence.
+ONNX Runtime 1.32, https://onnxruntime.ai: Copyright (c) Microsoft Corporation, MIT licence. Runs the models of the smart masks.
+YOLO26 small, finds the sky, https://github.com/ultralytics/ultralytics: by Ultralytics, GNU Affero General Public License 3.0.
+Segment Anything 2.1, finds objects, https://github.com/facebookresearch/sam2: by Meta, converted by axinc-ai, Apache License 2.0
+(downloaded when you ask for it; one constant of it is in the app).
+Silueta, finds the subject, https://github.com/xuebinqin/U-2-Net: a smaller U-2-Net by Xuebin Qin and others, Apache License 2.0
+(downloaded when you ask for it).
+The GNU Affero General Public License 3.0 is at the end of this list.
 NumPy 2.5, https://numpy.org: Copyright (c) 2005-2026 NumPy Developers, BSD 3-Clause licence.
 Pillow 13, https://python-pillow.github.io: Copyright (c) 2010 Jeffrey A. Clark and contributors, and
 Copyright (c) 1995-2011 Fredrik Lundh and contributors, MIT-CMU licence.
@@ -37,7 +44,7 @@ PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR B
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
 OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-MIT licence (Chaquopy, YuNet, Adobe DNG SDK; Pillow's is alike)
+MIT licence (Chaquopy, YuNet, ONNX Runtime, Adobe DNG SDK; Pillow's is alike)
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
 documentation files (the "Software"), to deal in the Software without restriction, including without limitation
 the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and

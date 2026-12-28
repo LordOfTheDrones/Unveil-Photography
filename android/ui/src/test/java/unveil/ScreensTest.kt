@@ -406,7 +406,7 @@ class ScreensTest {
         photoView.performTouchInput { down(on(0.5f, 0.65f)); up() }
         settle()
         assertEquals(2, model.edit!!.masks[1].strokes)
-        tap("+ Add shape")
+        tap("+ Add")
         screen.waitForIdle()
         tap("Ellipse")
         settle()
@@ -452,6 +452,94 @@ class ScreensTest {
         for (s in listOf(g, turned)) assertEquals(s, Shape.of(org.json.JSONObject(s.json()).put("at", 0)))
     }
 
+    @Test
+    fun smartMasks() {
+        val engine = (screen.activity.application as TestApp).engine
+        fun choose(menu: String, what: String) {
+            screen.onNodeWithText(menu).performScrollTo().performClick()
+            screen.waitForIdle()
+            screen.onAllNodes(hasText(what)).onLast().performClick()
+            settle()
+        }
+        open()
+        screen.runOnUiThread { model.show(Tab.MASKS) }
+        settle()
+        // the sky comes with the app
+        choose("+ New mask", "Sky")
+        assertEquals("Sky 1", model.edit!!.masks.single().name)
+        assertEquals("sky", model.edit!!.masks[0].smart.single().kind)
+        assertFalse(model.edit!!.masks[0].smart[0].missing)
+        assertTrue(model.showMask)
+        assertEquals(Finger.PAINT, model.finger)
+        shot("60 sky")
+
+        // the subject has to be downloaded: not without asking, and it can be cancelled
+        choose("+ New mask", "Subject")
+        assertNotNull(model.ask)
+        shot("61 ask")
+        tap("Not now")
+        settle()
+        assertEquals(1, model.edit!!.masks.size)
+        choose("+ New mask", "Subject")
+        engine.stopping = false
+        waits("Downloading...", "62 downloading", 0f) {
+            tap("Download")
+            screen.waitForIdle()
+            screen.onNodeWithText("Cancel").performClick()
+        }
+        assertEquals(1, model.edit!!.masks.size)
+        assertEquals(0L, model.downloaded)
+        choose("+ New mask", "Background")
+        tap("Download")
+        settle()
+        assertEquals("background", model.edit!!.masks[1].smart.single().kind)
+        assertTrue(model.downloaded > 0)
+        shot("63 background")
+
+        // an object: a box, then a tap to add a part and one to leave a part out
+        choose("+ New mask", "Object")
+        tap("Download")
+        settle()
+        assertTrue(model.newObject)
+        shot("64 pick")
+        photoView.performTouchInput { swipe(on(0.2f, 0.5f), on(0.4f, 0.8f)) }
+        settle()
+        assertEquals("Object 3", model.edit!!.masks[2].name)
+        assertFalse(model.newObject)
+        assertEquals(Finger.OBJECT, model.finger)
+        photoView.performTouchInput { down(on(0.5f, 0.6f)); up() }
+        settle()
+        assertEquals(1, model.edit!!.masks[2].smart.single().points.size)
+        assertAt(0.5f, 0.6f, model.edit!!.masks[2].smart[0].points[0].first)
+        tap("Leave out")
+        photoView.performTouchInput { down(on(0.25f, 0.55f)); up() }
+        settle()
+        assertEquals(listOf(true, false), model.edit!!.masks[2].smart.single().points.map { it.second })
+        shot("65 object")
+        screen.onNodeWithContentDescription("Undo").performClick()
+        settle()
+        assertEquals(1, model.edit!!.masks[2].smart.single().points.size)
+
+        // more in the same mask, and taken out again
+        choose("+ Add", "Sky")
+        assertEquals(listOf("object", "sky"), model.edit!!.masks[2].smart.map { it.kind })
+        screen.onNodeWithText("Remove object").performScrollTo().performClick()
+        settle()
+        assertEquals(listOf("sky"), model.edit!!.masks[2].smart.map { it.kind })
+
+        // the masks stay when the photo is opened again; the models can be removed
+        screen.onNodeWithContentDescription("Back to the start").performClick()
+        settle()
+        tap("About")
+        shot("66 about")
+        tap("Remove them")
+        settle()
+        assertEquals(0L, model.downloaded)
+        open()
+        assertEquals(3, model.edit!!.masks.size)
+        assertTrue(model.edit!!.masks.all { m -> m.smart.none { it.missing } })
+    }
+
     /** While `what` is held up these words are on the screen, and gone after it. */
     private fun waits(words: String, picture: String, at: Float = 2f, what: () -> Unit) {
         val engine = (screen.activity.application as TestApp).engine
@@ -462,7 +550,7 @@ class ScreensTest {
         try {
             what()
             screen.waitUntil(words, 10_000) { screen.onAllNodes(hasText(words)).fetchSemanticsNodes().isNotEmpty() }
-            if (at <= 1) {
+            if (at > 0 && at <= 1) {
                 screen.waitUntil("the bar is at $at", 30_000) { (model.progress ?: 0f) >= at * 0.9f }
                 screen.mainClock.advanceTimeBy(500)
                 assertTrue("${model.progress}", model.progress!! < 0.97f)
@@ -474,7 +562,7 @@ class ScreensTest {
             hold.countDown()
         }
         settle()
-        if (at <= 1) engine.said.let { assertTrue("$it", it.size > 3 && it.first() == 0f && it == it.sorted() && it.last() > 0.75f) }
+        if (at > 0 && at <= 1) engine.said.let { assertTrue("$it", it.size > 3 && it.first() == 0f && it == it.sorted() && it.last() > 0.75f) }
         screen.waitUntil("$words is gone", 10_000) { screen.onAllNodes(hasText(words)).fetchSemanticsNodes().isEmpty() }
     }
 

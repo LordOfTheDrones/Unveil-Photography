@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Only to download the models for smart masks, after asking -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- The screen (MainActivity) is in the ui part -->
     <application
         android:name=".UnveilApp"
         android:label="Unveil"
         android:icon="@drawable/icon"
-        android:allowBackup="true" />
+        android:allowBackup="true"
+        android:fullBackupContent="@xml/backup"
+        android:dataExtractionRules="@xml/backup_12" />
 </manifest>

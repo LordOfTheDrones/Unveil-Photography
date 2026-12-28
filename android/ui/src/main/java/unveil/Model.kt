@@ -24,7 +24,10 @@ enum class Tab(val label: String) {
 }
 
 /** What one finger does on the photo in the masks tab. */
-enum class Finger(val label: String) { MOVE("Move shapes"), PAINT("Paint"), ERASE("Erase") }
+enum class Finger(val label: String) { MOVE("Move shapes"), PAINT("Paint"), ERASE("Erase"), OBJECT("Pick object") }
+
+/** A question before the models for a kind of smart mask are downloaded. */
+class Ask(val kind: String, val bytes: Long)
 
 /** Part of the photo at more detail than the whole one on the screen; the place in 0 to 1. */
 class Area(val left: Float, val top: Float, val right: Float, val bottom: Float, val picture: Bitmap)
@@ -66,6 +69,11 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
     var shape by mutableStateOf(-1)                          // the chosen shape of it (Shape.at)
     var finger by mutableStateOf(Finger.MOVE)
     var showMask by mutableStateOf(false); private set
+    var newObject by mutableStateOf(false); private set      // the object being picked gets a mask of its own
+    var leaveOut by mutableStateOf(false)                    // the next tap is not part of the object
+    var ask by mutableStateOf<Ask?>(null)
+    var stoppable by mutableStateOf(false); private set      // the job that is going on can be cancelled
+    var downloaded by mutableStateOf(0L); private set        // bytes of the models that were downloaded
     var shaping by mutableStateOf<Shape?>(null); private set // a shape under a finger
     private val tools = mutableStateMapOf<String, Float>()   // sizes and so on, for all photos
     val moving = mutableStateMapOf<String, Float>()          // sliders under a finger, ahead of the engine
@@ -91,7 +99,8 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
             engine = makeEngine()
             engine.onProgress = { reached(engineFrom + (engineTo - engineFrom) * it) }
             val c = Choices(engine.choices())
-            ui { choices = c }
+            val size = (engine.call("smart_size") as String).toLong()
+            ui { choices = c; downloaded = size }
         }
     }
 
@@ -204,6 +213,8 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
         maskSeen = -1
         shaping = null
         showMask = false
+        newObject = false
+        ask = null
         if (tab == Tab.CROP) tab = Tab.LOOKS
         worker.run { if (::engine.isInitialized) engine.call("close") }
     }
@@ -334,8 +345,10 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
     fun chooseMask(i: Int) {
         mask = i
         shape = -1
+        newObject = false
         val m = edit?.masks?.getOrNull(i)
-        finger = if (m != null && m.shapes.isEmpty() && m.strokes > 0) Finger.PAINT else Finger.MOVE
+        finger = if (m == null || m.shapes.isNotEmpty()) Finger.MOVE else if (m.smart.any { it.kind == "object" }) Finger.OBJECT
+            else if (m.strokes > 0 || m.smart.isNotEmpty()) Finger.PAINT else Finger.MOVE
         redMask()
     }
 
@@ -347,20 +360,94 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
 
     /** Let the engine show the mask that should be red, or none. */
     private fun redMask() {
-        val want = if (tab == Tab.MASKS && showMask) mask else -1
+        val want = if (tab == Tab.MASKS && showMask && !newObject) mask else -1
         if (want == maskSeen) return
         maskSeen = want
         if (edit != null) change(null, "show_mask", want)
     }
 
-    fun addMask(kind: String) = change(null, "add_mask", kind) {
+    fun addMask(kind: String) = change(null, "add_mask", kind) { placed(it, if (kind == "brush") Finger.PAINT else Finger.MOVE) }
+
+    /** A new mask is there: it is chosen, and shown in red. */
+    private fun placed(it: Edit, then: Finger) {
         edit = it                                            // (choosing it looks at its shapes)
         mask = it.at ?: -1
         maskSeen = mask                                      // the engine shows a new one: it changes nothing yet
         showMask = true
         showsItself = true
         shape = it.masks.getOrNull(mask)?.shapes?.lastOrNull()?.at ?: -1
-        finger = if (kind == "brush") Finger.PAINT else Finger.MOVE
+        finger = then
+        newObject = false
+    }
+
+    // ---- smart masks
+    /** Find the sky, the subject, the background or an object: in a new mask, or in the chosen one as well.
+     *  Asks first when that needs a download. */
+    fun smart(kind: String, new: Boolean) {
+        val mine = opening
+        smartFor = kind to new
+        job("Getting ready") {
+            val bytes = (engine.call("smart_bytes", kind) as String).toLong()
+            ui { if (mine == opening) { if (bytes > 0) ask = Ask(kind, bytes) else find() } }
+        }
+    }
+
+    private var smartFor = "" to true
+
+    fun download() {
+        val kind = ask?.kind ?: return
+        val mine = opening
+        ask = null
+        engine.stopping = false
+        stoppable = true
+        job("Downloading", failed = { stoppable = false }) {
+            val ready = engine.call("smart_download", kind) as String != ""
+            val size = (engine.call("smart_size") as String).toLong()
+            ui {
+                stoppable = false
+                downloaded = size
+                if (ready && mine == opening) find()
+            }
+        }
+    }
+
+    fun stopDownload() {
+        engine.stopping = true
+        stoppable = false
+    }
+
+    fun removeDownloads() = job("Removing") {
+        engine.call("smart_remove")
+        ui { downloaded = 0 }
+    }
+
+    private fun find() {
+        val (kind, new) = smartFor
+        if (kind == "object") {
+            newObject = new
+            leaveOut = false
+            finger = Finger.OBJECT
+            redMask()                                        // another mask would be in the way
+            return
+        }
+        val name = choices!!.smart.first { it.first == kind }.second.lowercase()
+        change("Finding the $name", "add_smart", if (new) -1 else mask, kind) { e -> found(e, new, Finger.PAINT) }
+    }
+
+    private fun found(e: Edit, new: Boolean, then: Finger) {
+        if (e.at == null) return                             // nothing was found
+        if (new) placed(e, then) else finger = then
+    }
+
+    /** A box around an object, from corner to corner. */
+    fun boxObject(a: Offset, b: Offset) = pick("box", a, b)
+    fun tapObject(at: Offset) = pick(if (leaveOut) "leave" else "add", at, at)
+
+    private fun pick(how: String, a: Offset, b: Offset) {
+        val new = newObject
+        change("Finding the object", "pick_object", if (new) -1 else mask, how, a.x.toDouble(), a.y.toDouble(), b.x.toDouble(), b.y.toDouble()) {
+            found(it, new, Finger.OBJECT)
+        }
     }
 
     fun addShape(kind: String) = change(null, "add_shape", mask, kind) {
@@ -369,7 +456,7 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
     }
 
     fun removeMask() = change(null, "remove_mask", mask) { mask = -1; maskSeen = -1; shape = -1 }
-    fun removeShape() = change(null, "remove_shape", mask, shape) { shape = -1 }
+    fun removeShape(at: Int = shape) = change(null, "remove_shape", mask, at) { shape = -1 }
     fun switchMask(key: String, on: Boolean) = change(null, "switch_mask", mask, key, on)
     fun maskChannel(tag: String) = change(null, "mask_channel", mask, tag)
 
