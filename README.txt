@@ -24,21 +24,28 @@ Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
 New in 1.30
-  Unveil for Android: masks and retouching
+  Unveil for Android: more of Develop, masks and retouching
   - Retouch: tap spots to heal, clone, take away dust shadows or red eyes, paint over an area to
     fill it, and find blemishes on faces.
   - Masks: change only part of a photo, by brush, gradient, ellipse, or a range of brightness or
     colour. One finger paints or drags, two fingers zoom.
-  - Nothing changes in the PC program.
-
-New in 1.29
-  Unveil for Android: more of Develop
   - Crop: drag the corners or edges, choose a shape, straighten and tilt, by hand or automatically.
   - Curves for all colours, red, green and blue, and colour grading for shadows, midtones and
     highlights.
   - Glow, halation, grain, vignette, clarity, texture, dehaze, sharpening, noise and coloured edges.
-  - 1.29.1: a small message whenever the app is opening, saving or updating a photo.
+  - A small message whenever the app is opening, saving or updating a photo.
   - Nothing changes in the PC program.
+
+New in 1.29
+  A page for changing Unveil's wording
+  - Double-click tools\Edit_wording.bat (Linux: python3 tools/wording/edit_wording.py). A page
+    opens in your browser with nearly every text in Unveil and its setup, a box to change each
+    one, and a picture of the window it is in, drawn again with your wording.
+  - Click something in the picture to change it. The page says when a text doesn't fit, and
+    keeps the parts that Unveil fills in, such as a number or a file name.
+  - Your changes are kept in a list until you save it or put it into this Unveil. They can be
+    taken out again.
+  - It runs on this computer only, and needs Python 3.12 or newer.
 
 New in 1.28
   Unveil for Android, a first version
@@ -565,6 +572,7 @@ What's in this folder
   Start_Unveil.bat      start Unveil (no console window)
   Unveil.pyw            the program            unveil\  its windows and tabs
   tools\Run_Unveil_debug.bat  start Unveil with a console log (unveil_console.log) for problems
+  tools\Edit_wording.bat      change Unveil's wording on a page in your browser
   tools\Run_tests.bat         self-test (a few minutes; photos and settings untouched)
   engine\               the image processing:
     ir_hotpixel_fix.py    hot-pixel cleaning engine (also works from the command line)

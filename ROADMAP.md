@@ -104,11 +104,13 @@ On a branch of its own, once the open pull requests are merged, because it moves
 
 For a pass over the wording of the whole program, by hand.
 
-- [ ] A web page on the user's own computer that lists all the text in Unveil (buttons, labels, tips, messages, setup) by window, with search, a box to edit each one, and a quick picture of how it looks in the program (L)
+- [x] A web page on the user's own computer that lists all the text in Unveil (buttons, labels, tips, messages, setup) by window, with search, a box to edit each one, and a quick picture of how it looks in the program (L)
   - The pictures come from the real window, drawn without a screen as in the tests, at 1500 x 1000 and 1100 x 760, so that text that no longer fits is seen at once.
   - The changes go back into the code from a list that can be looked through first. Parts that are filled in, such as a number or a file name, must stay whole, and the page warns when one is missing.
   - Text that isn't only wording is left out or marked: names that are saved in edits and settings, such as looks and choices. The tests that look for a changed text have to change with it.
-  - To be decided: keep the texts in the code, or move them to one file, which would also make translations possible.
+  - Built in 1.29.0: `tools/Edit_wording.bat`. The texts stay in the code. `python tools/wording/edit_wording.py --put LIST` puts a saved list in, and names what is left to do by hand.
+- [ ] Not in it yet: the text of the Android app and of `install.sh` (S)
+- [ ] To be decided: move the texts to one file, which would also make translations possible (L)
 
 ## Later: a performance sweep
 
@@ -128,7 +130,7 @@ One pass over what feels slow in the whole program, measured on Windows before a
 - [x] The first proper app: open, clean, looks, white balance, channel swaps, light and colour sliders, undo, save as JPEG (1.28, L)
   - Edits are kept for each photo in the app, and photos opened before are on the start screen.
 - [ ] Edits that move between the phone and the PC, both ways (M)
-- [x] Crop, straighten and tilt, curves, colour grading, effects and detail (1.29, M)
+- [x] Crop, straighten and tilt, curves, colour grading, effects and detail (1.30, M)
 - [x] Masks (brush, gradient, ellipse, range) and retouching (1.30, L)
 - [ ] The rest of Develop: smart masks (subject, sky, objects), the tone equalizer, single colours, protecting skin, lens correction (L)
 - [ ] The Library: folders, ratings and keywords (L)
