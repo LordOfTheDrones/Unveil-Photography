@@ -23,11 +23,12 @@ sys.path.insert(1, str(HERE.parent / "app/src/main/python"))
 import unveil_phone as P                    # noqa: E402
 import ir_hotpixel_fix as H                 # noqa: E402
 
-AEROCHROME = "Aerochrome by white balance, crimson - 550nm / 590nm (Kolari, Rob Shea)"
-CASES = [
-    dict(look="Original (no changes)", balance="As shot (camera)", clean=False, exposure=0.0, swap=False),
-    dict(look=AEROCHROME, balance="As shot (camera)", clean=True, exposure=0.3, swap=False),
-    dict(look="Original (no changes)", balance="Auto (each photo)", clean=True, exposure=-0.5, swap=True),
+CASES = [                                    # what to call on the engine after the photo is open
+    [["clean", "Off"]],
+    [["use_look", "Aerochrome by white balance, crimson - 550nm / 590nm (Kolari, Rob Shea)"], ["slide", "exposure", 0.3],
+     ["slide", "foliage_hue", 15.0]],
+    [["use_filter", "590"], ["pick_neutral", 0.5, 0.8], ["swap", "Red <> Blue"], ["switch", "auto_levels", True]],
+    [["clean", "High quality"], ["use_look", "Film - Kodak Portra 400"], ["slide", "ranges.Reds.sat", -40.0]],
 ]
 
 
@@ -73,9 +74,12 @@ if __name__ == "__main__":
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     raw_file(out / "scene.dng")
-    for i, c in enumerate(CASES):
-        print(c["look"], P.open_photo(str(out / "scene.dng"), c["clean"], c["balance"], str(ROOT / "hotpixels_D90.npz")))
-        (out / f"preview{i}.jpg").write_bytes(P.preview(c["look"], c["exposure"], c["swap"])[0])
-        print("saved", P.save(str(out / f"saved{i}.jpg"), c["look"], c["exposure"], c["swap"]))
+    for i, calls in enumerate(CASES):
+        phone = P.Phone(tempfile.mkdtemp(), ROOT / "hotpixels_D90.npz")
+        phone.open(out / "scene.dng")
+        for method, *args in calls:
+            getattr(phone, method)(*args)
+        (out / f"preview{i}.jpg").write_bytes(phone.preview())
+        print(calls, phone.save(str(out / f"saved{i}.jpg")))
     (out / "cases.json").write_text(json.dumps(CASES))
     print("rawpy", rawpy.__version__, "OpenCV", cv2.__version__)

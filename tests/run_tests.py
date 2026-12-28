@@ -4290,7 +4290,7 @@ def _():
     return "same result as the one-plane-at-a-time version"
 
 
-@check("Android app: what it asks of the engine gives the same photo as the PC, with and without cleaning")
+@check("Android app: the same photo as the PC for the same settings; undo, and edits kept for each photo")
 def _():
     import importlib.util
     import json
@@ -4311,23 +4311,87 @@ def _():
         rgb_xyz_matrix=np.array([[0.8, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.1, 0.2, 0.7], [0, 0, 0]]))
     src = TMP / "phone.dng"
     H.write_dng(src, types.SimpleNamespace(raw=raw), src)
-    names = json.loads(P.looks())
-    assert names[0].startswith("Original") and len(names) > 50 and "As shot (camera)" in json.loads(P.white_balances())
+    names = [k["name"] for k in json.loads(P.choices())["looks"]]
+    assert names[0].startswith("Original") and len(names) > 50
+    phone = P.Phone(TMP / "phone")
+
+    def same_as_pc():
+        """The saved JPEG is what the PC makes of the same settings, and the screen shows the same."""
+        e = phone.edit
+        phone.save(str(TMP / "phone.jpg"))
+        params = dict(e["params"], nr_method="hq" if e["cleaning"] == "High quality" else "standard")
+        B.develop_one(src, {"params": params, "steps": e["steps"], "raw_wb": e["raw_wb"]}, TMP / "pc.jpg")
+        saved, pc = cv2.imread(str(TMP / "phone.jpg")), cv2.imread(str(TMP / "pc.jpg"))
+        assert np.array_equal(saved, pc)
+        screen = cv2.imdecode(np.frombuffer(phone.preview(), np.uint8), 1)
+        assert screen.shape == saved.shape and cv2.absdiff(screen, saved).mean() < 2
+        where, part = phone.area(0.3, 0.2, 0.6, 0.7, 2000)
+        x0, y0, x1, y1 = (round(v * n) for v, n in zip(json.loads(where), (saved.shape[1], saved.shape[0]) * 2))
+        part = cv2.imdecode(np.frombuffer(part, np.uint8), 1)
+        assert part.shape == (y1 - y0, x1 - x0, 3) and cv2.absdiff(part, saved[y0:y1, x0:x1]).mean() < 2
+
+    st = json.loads(phone.open(src, "one.dng"))
+    assert st["raw"] and not st["edited"] and not st["changed"] and not st["undo"] and st["name"] == "one.dng"
+    same_as_pc()
+    clean = phone.base.astype(float).std()
     # as the photo comes out of the camera: no hot-pixel repair, spike clamp or noise reduction
-    P.open_photo(str(src), False)
-    assert np.array_equal(P._open["img"], H.render_bayer(H.RawFrame(src).raw, 16, headroom=C.RAW_HEADROOM)[10:-10, 10:-10])
-    rough = P._open["img"].astype(float).std()
-    got = json.loads(P.open_photo(str(src), True))
-    assert got["raw"] and got["width"] == P._open["img"].shape[1] and P._open["img"].astype(float).std() < rough
-    look = next(n for n in names if n.startswith("Aerochrome by white balance"))
-    P.save(str(TMP / "phone.jpg"), look, 0.3, True)
-    params, steps = P.recipe(look, 0.3, True)
-    B.develop_one(src, {"params": params, "steps": steps}, TMP / "pc.jpg")
-    phone, pc = cv2.imread(str(TMP / "phone.jpg")), cv2.imread(str(TMP / "pc.jpg"))
-    assert np.array_equal(phone, pc)
-    screen = cv2.imdecode(np.frombuffer(P.preview(look, 0.3, True)[0], np.uint8), 1)
-    assert screen.shape == phone.shape and cv2.absdiff(screen, phone).mean() < 2
-    return "the saved JPEG is the PC's, pixel for pixel"
+    st = json.loads(phone.clean("Off"))
+    assert st["reloaded"] and st["undo"] and st["changed"]
+    assert np.array_equal(phone.base, H.render_bayer(H.RawFrame(src).raw, 16, headroom=C.RAW_HEADROOM, soft_gamut=True)[10:-10, 10:-10])
+    assert phone.base.astype(float).std() > clean
+    phone.clean("High quality")
+    same_as_pc()
+    # a filter brings its white balance; a look keeps what belongs to the photo
+    st = json.loads(phone.use_filter("590"))
+    assert st["white_balance"] == "LifePixel Super Color 590nm" and st["reloaded"]
+    phone.slide("exposure", 0.4)
+    phone.pick_neutral(0.5, 0.5)
+    st = json.loads(phone.use_look(next(n for n in names if n.startswith("Aerochrome by white balance"))))
+    assert st["values"]["exposure"] == 0.4 and phone.edit["params"]["wb"] != [1.0, 1.0, 1.0]
+    phone.slide("foliage_hue", 20)
+    phone.slide("ranges.Reds.sat", -30)
+    same_as_pc()
+    st = json.loads(phone.swap("Green <> Blue"))
+    assert st["swap"] == "Green <> Blue"
+    n = len(phone.history)
+    phone.slide("contrast", 5, False)
+    phone.slide("contrast", 12, False)
+    assert len(phone.history) == n
+    phone.slide("contrast", 20)
+    assert len(phone.history) == n + 1                                  # one step to undo for one move of a slider
+    st = json.loads(phone.step(-1))
+    assert st["values"]["contrast"] == 0 and st["redo"]
+    st = json.loads(phone.step(1))
+    assert st["values"]["contrast"] == 20 and not st["redo"]
+    same_as_pc()
+    assert cv2.imdecode(np.frombuffer(phone.look_picture(names[5]), np.uint8), 1).shape[1] == P.THUMB
+    assert phone.original() and phone.thumbnail()
+    # NDVI needs the plain colours: the photo is read again, and once more after it
+    assert json.loads(phone.use_look(next(n for n in names if n.startswith("NDVI"))))["reloaded"]
+    assert json.loads(phone.step(-1))["reloaded"]
+    # the edit comes back for the same photo under another name, but not for another photo or a damaged file
+    before = copy.deepcopy(phone.edit)
+    shutil.copy(src, TMP / "renamed.dng")
+    phone = P.Phone(TMP / "phone")
+    st = json.loads(phone.open(TMP / "renamed.dng"))
+    assert st["edited"] and st["changed"] and phone.edit == before
+    st = json.loads(phone.reset())
+    assert not st["changed"] and st["undo"]
+    phone.step(-1)
+    assert phone.edit == before
+    file = next((TMP / "phone" / "edits").glob("*.json"))
+    file.write_text('{"params": {"mixer": 3}}')
+    assert not json.loads(P.Phone(TMP / "phone").open(src))["edited"]
+    # a JPEG: nothing to clean, no white balance to develop with
+    cv2.imwrite(str(TMP / "phone_in.jpg"), cv2.GaussianBlur(cv2.imread(str(TMP / "pc.jpg")), (0, 0), 2))
+    phone = P.Phone(TMP / "phone")
+    assert not json.loads(phone.open(TMP / "phone_in.jpg"))["raw"]
+    assert not json.loads(phone.use_filter("590"))["reloaded"]
+    src = TMP / "phone_in.jpg"
+    phone.use_look(names[1])
+    same_as_pc()
+    assert json.loads(phone.save(str(TMP / "small.jpg"), 300, 80, False))["width"] == 300
+    return "the saved JPEGs are the PC's, pixel for pixel"
 
 
 @check("less memory: working in strips gives the same photo as all at once, with a fraction of the memory")

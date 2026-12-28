@@ -33,10 +33,6 @@ val engine by tasks.registering(Sync::class) {
     from(program.resolve("unveil")) { include("*.py"); into("unveil") }
     into(made.resolve("python"))
 }
-val pictures by tasks.registering(Sync::class) {
-    from(program.resolve("icon.png")) { into("mipmap-xxxhdpi") }
-    into(made.resolve("res"))
-}
 val data by tasks.registering(Sync::class) {
     from(program.resolve("hotpixels_D90.npz"))
     from(program.resolve("LICENSE")) { rename { "LICENCE.txt" } }
@@ -67,18 +63,21 @@ val libraries by tasks.registering {
         }
     }
 }
-val prepared = listOf(libraw, engine, pictures, data, libraries)
-tasks.configureEach { if (name !in setOf("libraw", "engine", "pictures", "data", "libraries", "clean")) dependsOn(prepared) }
+val prepared = listOf(libraw, engine, data, libraries)
+tasks.configureEach { if (name !in setOf("libraw", "engine", "data", "libraries", "clean")) dependsOn(prepared) }
+
+// The same version as the PC program: the edits and colours are the same
+val version = Regex("VERSION = \"([\\d.]+)\"").find(program.resolve("unveil/core.py").readText())!!.groupValues[1]
 
 android {
-    namespace = "trial"
+    namespace = "unveil.app"
     compileSdk = 36
     defaultConfig {
-        applicationId = "io.github.lordofthedrones.unveil.trial"
+        applicationId = "io.github.lordofthedrones.unveil"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = version.split(".").fold(0) { n, part -> n * 100 + part.toInt() }
+        versionName = version
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += abis }
         externalNativeBuild {
@@ -88,10 +87,11 @@ android {
             }
         }
     }
+    buildTypes.getByName("release") { signingConfig = signingConfigs.getByName("debug") }     // until there is a shop to sign for
+    testBuildType = "release"                                                                // test what people get
     System.getenv("UNVEIL_TEST_KEY")?.let { signingConfigs.getByName("debug").storeFile = file(it) }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     sourceSets.getByName("main") {
-        res.srcDir(made.resolve("res"))
         assets.srcDir(made.resolve("assets"))
         jniLibs.srcDir(made.resolve("jni"))
     }
@@ -117,7 +117,9 @@ chaquopy {
 }
 
 dependencies {
+    implementation(project(":ui"))
+    androidTestImplementation(platform("androidx.compose:compose-bom:2025.10.00"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.7.0")
-    androidTestImplementation("androidx.test:core:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

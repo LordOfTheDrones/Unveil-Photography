@@ -23,6 +23,14 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.28
+  Unveil for Android, a first version
+  - Open a RAW photo or a JPEG on the phone, clean it, choose a look or swap channels, change
+    white balance, light and colour, and save a JPEG. It uses the same engine as the PC, so
+    the same settings give the same photo.
+  - It needs a 64-bit phone with Android 10 or newer. See android/README.md.
+  - Nothing changes in the PC program.
+
 New in 1.27
   Less memory, and quicker
   - Cleaning and opening RAW photos needs less than half the memory, and saving from Develop

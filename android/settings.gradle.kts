@@ -4,5 +4,5 @@ pluginManagement {
 dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
-rootProject.name = "Unveil test"
-include(":app")
+rootProject.name = "Unveil"
+include(":ui", ":app")

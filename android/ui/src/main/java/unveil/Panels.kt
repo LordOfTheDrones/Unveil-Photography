@@ -1,0 +1,193 @@
+package unveil
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+/** What the chosen tab shows. */
+@Composable
+fun Panel(model: Model, modifier: Modifier) {
+    val choices = model.choices ?: return
+    val edit = model.edit ?: return
+    when (model.tab) {
+        Tab.LOOKS -> LooksPanel(model, choices, edit, modifier)
+        else -> androidx.compose.runtime.key(model.tab) {
+            Column(modifier.verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 16.dp)) {
+                when (model.tab) {
+                    Tab.BALANCE -> Balance(model, choices, edit)
+                    Tab.SWAP -> Swap(model, choices, edit)
+                    Tab.LIGHT -> Light(model, choices, edit)
+                    Tab.COLOUR -> Colour(model, choices, edit)
+                    else -> Clean(model, choices, edit)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LooksPanel(model: Model, choices: Choices, edit: Edit, modifier: Modifier) {
+    val looks = choices.looksFor(edit.filter)
+    val at = rememberLazyListState()
+    LaunchedEffect(edit.id, edit.filter) { at.scrollToItem(maxOf(0, looks.indexOfFirst { it.name == edit.look } - 1)) }
+    Column(modifier.verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 12.dp)) {
+        ChoiceRow("Lens filter", choices.filters.first { it.first == edit.filter }.second, choices.filters.map { it.second }) {
+            model.useFilter(choices.filters[it].first)
+        }
+        LazyRow(state = at, contentPadding = PaddingValues(horizontal = 12.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+            items(looks, key = { it.name }) { look -> LookCard(model, look, look.name == edit.look) }
+        }
+        val about = looks.firstOrNull { it.name == edit.look }?.about.orEmpty()
+        if (edit.look != looks[0].name) SliderRow(model, choices.amount)
+        if (about.isNotEmpty()) Hint(about)
+    }
+}
+
+@Composable
+private fun LookCard(model: Model, look: Look, chosen: Boolean) {
+    val shape = RoundedCornerShape(8.dp)
+    Column(Modifier.width(112.dp).padding(4.dp).clip(shape).clickable(role = Role.RadioButton) { model.useLook(look.name) }) {
+        Box(Modifier.fillMaxWidth().height(76.dp).clip(shape).background(Skin.field)
+            .border(if (chosen) 2.5.dp else 0.dp, if (chosen) Skin.accent else Skin.field, shape)) {
+            model.lookPictures[look.name]?.let {
+                Image(it.asImageBitmap(), null, Modifier.fillMaxSize().padding(if (chosen) 2.dp else 0.dp).clip(shape),
+                    contentScale = ContentScale.Crop)
+            }
+        }
+        Text(look.name, Modifier.padding(horizontal = 2.dp, vertical = 4.dp), color = if (chosen) Skin.gold else Skin.soft, maxLines = 3,
+            minLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun Balance(model: Model, choices: Choices, edit: Edit) {
+    if (edit.raw) ChoiceRow("RAW starts from", edit.whiteBalance, choices.whiteBalances) { model.useWhiteBalance(choices.whiteBalances[it]) }
+    OutlinedButton({ model.picking = !model.picking }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        androidx.compose.material3.Icon(Icons.picker, null, Modifier.padding(end = 8.dp))
+        Text(if (model.picking) "Now tap the photo, or here to stop" else "Pick neutral")
+    }
+    Hint("Tap something that should be grey. For infrared, sunlit foliage works well.")
+    choices.section("White balance").sliders.forEach { SliderRow(model, it) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Swap(model: Model, choices: Choices, edit: Edit) {
+    val mono = edit.switches["mono"] == true
+    FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        choices.swaps.forEach { name ->
+            Chip(name.replace("<>", "\u2194").replace(">", "\u203A"), !mono && edit.swap == name) { model.swap(name) }
+        }
+    }
+    if (edit.swap.isEmpty() && !mono) Hint("The look has a mix of its own.")
+    else if (edit.swap == choices.swaps.last() && edit.look != choices.looks[0].name) Hint("The look may swap channels itself. This comes on top.")
+    SliderRow(model, choices.swapAmount)
+    val (key, name) = choices.switches.first { it.first == "mono" }
+    SwitchRow(name, mono) { model.switch(key, it) }
+}
+
+@Composable
+private fun Light(model: Model, choices: Choices, edit: Edit) {
+    choices.section("Light").sliders.forEach { SliderRow(model, it) }
+    choices.switches.filter { it.first != "mono" }.forEach { (key, name) ->
+        SwitchRow(name, edit.switches[key] == true) { model.switch(key, it) }
+    }
+}
+
+@Composable
+private fun Colour(model: Model, choices: Choices, edit: Edit) {
+    choices.section("Colour").sliders.forEach { SliderRow(model, it) }
+    Title("Foliage only")
+    choices.section("Foliage").sliders.forEach { SliderRow(model, it) }
+    Title("One colour range")
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+        choices.ranges.forEach { r ->
+            val used = r.sliders.any { model.value(it) != 0f }
+            Chip(if (used) "${r.name} \u2022" else r.name, model.range == r.name) { model.range = r.name }
+        }
+    }
+    choices.ranges.first { it.name == model.range }.sliders.forEach { SliderRow(model, it) }
+}
+
+@Composable
+private fun Title(text: String) =
+    Text(text, Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp), style = MaterialTheme.typography.titleSmall)
+
+@Composable
+private fun Clean(model: Model, choices: Choices, edit: Edit) {
+    if (edit.raw) {
+        Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+            choices.cleaning.forEach { Chip(it, edit.cleaning == it) { if (edit.cleaning != it) model.clean(it) } }
+        }
+        Hint(when (edit.cleaning) {
+            "Off" -> "The photo as the sensor recorded it, with its hot pixels and noise."
+            "Standard" -> "Repairs hot pixels and takes away most of the noise."
+            else -> "Repairs hot pixels, and keeps more fine detail while it takes away noise. Takes longer."
+        })
+        Hint("Zoom in to see the difference.")
+    } else Hint("Cleaning works on RAW photos. This one was developed before.")
+}
+
+/** The photos that were open before. */
+@Composable
+fun RecentPhotos(model: Model, open: (Recent) -> Unit, menu: (Recent) -> Unit) {
+    LazyVerticalGrid(GridCells.Adaptive(110.dp), contentPadding = PaddingValues(12.dp), modifier = Modifier.fillMaxSize()) {
+        items(model.recent, key = { it.id }) { RecentCard(model, it, open, menu) }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun RecentCard(model: Model, photo: Recent, open: (Recent) -> Unit, menu: (Recent) -> Unit) {
+    val shape = RoundedCornerShape(8.dp)
+    val file = model.recentPicture(photo)
+    val picture = androidx.compose.runtime.remember(photo, file.lastModified()) { android.graphics.BitmapFactory.decodeFile(file.path) }
+    Column(Modifier.padding(4.dp).clip(shape).heldOrTapped({ open(photo) }, { menu(photo) })) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).background(Skin.field)) {
+            if (picture != null) Image(picture.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+        Text(photo.name, Modifier.padding(4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Skin.soft,
+            style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun Modifier.heldOrTapped(click: () -> Unit, hold: () -> Unit) =
+    this.then(Modifier.combinedClickable(onLongClickLabel = "Take off this list", onLongClick = hold, onClick = click))

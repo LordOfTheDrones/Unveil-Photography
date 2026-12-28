@@ -1,4 +1,4 @@
-Unveil test for Android
+Unveil for Android
 Unveil is free software under the GNU General Public License, version 3 (below).
 Source: https://github.com/LordOfTheDrones/Unveil-Photography (folder android)
 
@@ -17,6 +17,7 @@ Copyright (c) 1995-2011 Fredrik Lundh and contributors, MIT-CMU licence.
 Python 3.13, https://www.python.org: Copyright (c) 2001 Python Software Foundation, PSF licence.
 Chaquopy 17, https://chaquo.com/chaquopy: Copyright (c) Chaquo Ltd, MIT licence.
 Kotlin, https://kotlinlang.org: Copyright JetBrains s.r.o. and contributors, Apache License 2.0.
+Jetpack Compose and AndroidX, https://developer.android.com/jetpack: Copyright The Android Open Source Project, Apache License 2.0.
 OpenSSL, SQLite and the other libraries that come with Python and OpenCV: their own licences, in their packages.
 The Apache License 2.0 is at https://www.apache.org/licenses/LICENSE-2.0
 

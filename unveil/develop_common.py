@@ -9,24 +9,11 @@ from . import batch as BT
 from . import core
 from .core import C, F, R
 from .batch import DT_BASE_EV, RAW_ENGINES  # noqa: F401  (used by the parts)
+from .recipe import SWAPS, RETOUCH, PER_PHOTO, LOOK_DETAIL, CAMERA, DETAIL  # noqa: F401
 from .widgets import set_tip
 
-SWAPS = [("Red <> Blue", C.SWAP_RB), ("Red <> Green", [[0, 100, 0], [100, 0, 0], [0, 0, 100]]),
-         ("Green <> Blue", [[100, 0, 0], [0, 0, 100], [0, 100, 0]]),
-         ("R>G>B>R", [[0, 100, 0], [0, 0, 100], [100, 0, 0]]),
-         ("R>B>G>R", [[0, 0, 100], [100, 0, 0], [0, 100, 0]]),
-         ("No swap", [[100, 0, 0], [0, 100, 0], [0, 0, 100]])]
 PANEL_MIN = 300                  # the settings on the right are at least this wide
 SAVE_FORMATS = {**BT.SAVE_FORMATS, "Layers for GIMP / Krita (.ora)": ".ora"}
-RETOUCH = ("spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local",
-           "skin", "skin_amount", "skin_size", "skin_area")          # this photo's own
-PER_PHOTO = ("wb", "wb_axes", "temp", "tint", "exposure") + RETOUCH          # kept when a look is applied
-LOOK_DETAIL = ("defringe", "defringe_radius", "nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze",
-               "tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail",
-               "hdr", "hdr_peak", "hdr_boost")
-CAMERA = ("auto_dust", "lens_on", "lens_name", "lens_dist", "lens_tca", "lens_vig", "flat", "flat_strength",
-          "hot_size", "hot_bright", "hot_blue", "hot_green", "mono_raw", "gamut", "nr_method")
-DETAIL = LOOK_DETAIL + CAMERA
 
 
 def lens_key(params, dust):

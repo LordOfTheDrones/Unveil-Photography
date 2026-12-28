@@ -120,12 +120,18 @@ One pass over what feels slow in the whole program, measured on Windows before a
   - 1.23.1 colours what is on screen first: 0.31 s became 0.13 s on Linux. On Windows 1.23.0 felt slow, and 1.23.1 has not been measured there.
   - Nearly all that is left is Qt going over all of the window's 2,255 parts twice. Fewer parts would help, such as making a tab or a Develop panel only when it is first opened, which would also make Unveil start sooner.
 
-## Look at later: Android
+## Android
 
 - [x] A small trial app: open a RAW photo, use a look, save a JPEG, and show the time and memory on the phone (M)
   - Unveil's engine in Python inside an Android app with an interface of its own. RAW files need a small replacement for rawpy, which has no Android build.
-  - Built in the folder `android`, made and tested by GitHub on an emulator. Waiting for the first try on a real phone.
-- [ ] If cleaning is too slow or heavy on a phone: a first version with only colour and channel swapping
+  - Built in the folder `android`, made and tested by GitHub on an emulator. On a Pixel 9 Pro XL a 24-megapixel CR3 opens and is cleaned in 3.8 s, so cleaning can stay in the app.
+- [x] The first proper app: open, clean, looks, white balance, channel swaps, light and colour sliders, undo, save as JPEG (1.28, L)
+  - Edits are kept for each photo in the app, and photos opened before are on the start screen.
+- [ ] Edits that move between the phone and the PC, both ways (M)
+- [ ] The rest of Develop: masks, retouching, crop and straighten, curves, grain and glow (L)
+- [ ] The Library: folders, ratings and keywords (L)
+- [ ] Saving as TIFF or HDR, and more than one photo at once (M)
+- [ ] A signed app with a place to get updates from (S)
 
 ## Look at later: AI features
 

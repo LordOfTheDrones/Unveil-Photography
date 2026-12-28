@@ -1,0 +1,97 @@
+package unveil
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Unveil's engine: python/unveil_phone.py (choices, and the class Phone). Slow, and one call at a time. */
+interface Phone {
+    fun choices(): String
+
+    /** Call a method of the engine's Phone: gives a String, a ByteArray, or a list of those. */
+    fun call(method: String, vararg args: Any): Any
+}
+
+class Slider(j: JSONObject) {
+    val name: String = j.getString("name")
+    val key: String = j.getString("key")
+    val lo = j.getDouble("lo").toFloat()
+    val hi = j.getDouble("hi").toFloat()
+    val step = j.getDouble("step").toFloat()
+    val default = j.getDouble("default").toFloat()
+    private val digits = j.getInt("digits")
+    private val unit: String = j.getString("unit")
+    private val signed = j.getBoolean("signed")
+
+    fun text(v: Float): String =
+        String.format(java.util.Locale.UK, "%${if (signed && round(v) != 0f) "+" else ""}.${digits}f", round(v)) + unit
+
+    fun round(v: Float): Float = (Math.round(v / step) * step).coerceIn(lo, hi)
+}
+
+class Group(j: JSONObject) {
+    val name: String = j.getString("name")
+    val sliders = j.getJSONArray("sliders").objects { Slider(it) }
+}
+
+class Look(j: JSONObject) {
+    val name: String = j.getString("name")
+    val about: String = j.getString("about")
+    val filters = j.getJSONArray("filters").strings()
+}
+
+/** What there is to choose from. */
+class Choices(json: String) {
+    private val j = JSONObject(json)
+    val sections = j.getJSONArray("sections").objects { Group(it) }
+    val ranges = j.getJSONArray("ranges").objects { Group(it) }
+    val amount = Slider(j.getJSONObject("amount"))
+    val swapAmount = Slider(j.getJSONObject("swap_amount"))
+    val switches = j.getJSONArray("switches").objects { it.getString("key") to it.getString("name") }
+    val swaps = j.getJSONArray("swaps").strings()
+    val cleaning = j.getJSONArray("cleaning").strings()
+    val whiteBalances = j.getJSONArray("white_balances").strings()
+    val filters = j.getJSONArray("filters").objects { it.getString("tag") to it.getString("name") }
+    val looks = j.getJSONArray("looks").objects { Look(it) }
+    val version: String = j.getString("version")
+
+    /** The looks made for this filter first, each time after the original. */
+    fun looksFor(filter: String): List<Look> {
+        val tag = if (filter == "none") "vis" else filter
+        return if (tag.isEmpty()) looks else looks.sortedBy { if (it === looks[0]) 0 else if (tag in it.filters) 1 else 2 }
+    }
+
+    fun section(name: String) = sections.first { it.name == name }
+}
+
+/** The open photo and where its controls stand. */
+class Edit(json: String) {
+    private val j = JSONObject(json)
+    val id: String = j.getString("id")
+    val name: String = j.getString("name")
+    val raw = j.getBoolean("raw")
+    val width = j.getInt("width")
+    val height = j.getInt("height")
+    val look: String = j.getString("look")
+    val filter: String = j.getString("filter")
+    val whiteBalance: String = j.getString("white_balance")
+    val cleaning: String = j.getString("cleaning")
+    val swap: String = j.getString("swap")
+    val changed = j.getBoolean("changed")
+    val undo = j.getBoolean("undo")
+    val redo = j.getBoolean("redo")
+    val edited = j.optBoolean("edited")
+    val values: Map<String, Float> = j.getJSONObject("values").let { v -> v.keys().asSequence().associateWith { v.getDouble(it).toFloat() } }
+    val switches: Map<String, Boolean> = j.getJSONObject("switches").let { v -> v.keys().asSequence().associateWith { v.getBoolean(it) } }
+
+    /** What reading the photo took, when it was read for this answer. */
+    val took: String? = j.optJSONObject("took")?.let { took(it) }
+
+    /** The small pictures of the looks are made anew when one of these changes. */
+    val underLooks = listOf(id, whiteBalance, cleaning, values["temp"], values["tint"], values["exposure"], look.takeIf { "NDVI" in it })
+}
+
+fun took(j: JSONObject): String =
+    String.format(java.util.Locale.UK, "%.1f s, %,d MB memory", j.getDouble("seconds"), j.getInt("memory"))
+
+fun JSONArray.strings() = List(length()) { getString(it) }
+fun <T> JSONArray.objects(make: (JSONObject) -> T) = List(length()) { make(getJSONObject(it)) }

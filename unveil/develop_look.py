@@ -19,6 +19,7 @@ from . import shortcuts as SC
 from .core import C, H
 from .grade_widgets import Swatch
 from .widgets import choose_wb, np_to_qimage, photo_hub
+from .recipe import look_params
 from .develop_common import (SWAPS, RETOUCH, PER_PHOTO, LOOK_DETAIL, CAMERA, ASPECTS, TONE_CURVES, LOOK_THUMB,
                              PREPARED, CURVE_NAMES, MOST_POINTS, SKIN_BRUSH_SOFT, _get, _set)
 
@@ -447,15 +448,7 @@ class LookPart:
         self.del_look_btn.setEnabled(name.startswith("My look: "))
 
     def _look_params(self, look, params):
-        """(params, steps) of a photo with the settings `params` after this look is applied to it."""
-        own = look.get("params") or {}
-        keep = {k: copy.deepcopy(params[k]) for k in PER_PHOTO + CAMERA}
-        keep.update({k: copy.deepcopy(params[k]) for k in LOOK_DETAIL if k not in own})
-        steps = copy.deepcopy(look.get("steps") or [])
-        steps = [dict(s, supported=s.get("supported", True), enabled=s.get("enabled", True)) for s in steps]
-        out, steps, _lifted = C.lift_to_params(steps, look.get("params"))
-        out.update(keep)
-        return out, steps
+        return look_params(look, params)
 
     # ---- trying looks: the thumbnails, and the photo itself while the mouse is on one
     def _look_hovered(self, name):

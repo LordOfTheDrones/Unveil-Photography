@@ -1,10 +1,10 @@
-# Builds the Android test app, runs it on an emulator against what this computer makes of the same
+# Builds the Android app, runs it on an emulator against what this computer makes of the same
 # made-up RAW file (no real photos), and keeps the app file for phones with the run.
-name: Android test app
+name: Android app
 on:
   push:
     branches: ['claude/**']
-    paths: ['android/**', 'engine/**', '.github/workflows/android.yml']
+    paths: ['android/**', 'engine/**', 'unveil/core.py', 'unveil/recipe.py', 'unveil/batch.py', 'unveil/library.py', '.github/workflows/android.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,16 +31,16 @@ jobs:
           echo "UNVEIL_TEST_KEY=$HOME/unveil-test.keystore" >> "$GITHUB_ENV"
       - name: Build
         working-directory: android
-        run: gradle --no-daemon --console=plain :app:assembleDebug
+        run: gradle --no-daemon --console=plain :app:assembleRelease
       - name: Name it
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk Unveil-test.apk
-          ls -l Unveil-test.apk; sha256sum Unveil-test.apk
-          "$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs Unveil-test.apk | head -3
-          unzip -l Unveil-test.apk | sort -n | tail -25
-          "$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/zipalign" -c -P 16 -v 4 Unveil-test.apk | grep -v "OK" | head
+          cp android/app/build/outputs/apk/release/app-release.apk Unveil.apk
+          ls -l Unveil.apk; sha256sum Unveil.apk
+          "$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs Unveil.apk | head -3
+          unzip -l Unveil.apk | sort -n | tail -25
+          "$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/zipalign" -c -P 16 -v 4 Unveil.apk | grep -v "OK" | head
       - uses: actions/upload-artifact@v7
-        with: {path: Unveil-test.apk, archive: false, retention-days: 90}
+        with: {path: Unveil.apk, archive: false, retention-days: 90}
   emulator:
     name: On an emulator
     runs-on: ubuntu-24.04
@@ -57,9 +57,12 @@ jobs:
         run: |
           pip install -q numpy==2.5.4 opencv-python-headless==5.0.0.93 pillow==13.0.0 rawpy==0.28.0
           python android/tests/reference.py android/app/src/androidTest/assets
+      - name: The screens, with the engine of this computer
+        working-directory: android
+        run: gradle --no-daemon --console=plain :ui:testDebugUnitTest
       - name: Build
         working-directory: android
-        run: gradle --no-daemon --console=plain -Pabi=x86_64 :app:assembleDebug :app:assembleDebugAndroidTest
+        run: gradle --no-daemon --console=plain -Pabi=x86_64 :app:assembleRelease :app:assembleReleaseAndroidTest
       - name: Let the emulator use the processor directly
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

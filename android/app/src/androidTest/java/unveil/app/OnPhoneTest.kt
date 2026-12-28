@@ -1,0 +1,143 @@
+package unveil.app
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.MediaStore
+import android.util.Log
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import com.chaquo.python.Python
+import unveil.MainActivity
+import unveil.Tab
+import java.io.File
+import kotlin.math.abs
+
+/** The app and its engine on a phone or emulator, against what a computer made of the same made-up
+ *  RAW file (android/tests/reference.py puts both in this test's assets). */
+@RunWith(AndroidJUnit4::class)
+class OnPhoneTest {
+    @get:Rule
+    val screen = createAndroidComposeRule<MainActivity>()
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private val app = inst.targetContext
+    private val model get() = screen.activity.model
+    private val shots = File(app.getExternalFilesDir(null), "shots").apply { mkdirs() }
+
+    private fun asset(name: String) = inst.context.assets.open(name).use { it.readBytes() }
+
+    private fun scene() = File(app.filesDir, "scene.dng").apply { writeBytes(asset("scene.dng")) }
+
+    private fun difference(a: ByteArray, b: ByteArray): Double {
+        val x = BitmapFactory.decodeByteArray(a, 0, a.size)
+        val y = BitmapFactory.decodeByteArray(b, 0, b.size)
+        assertEquals("width", y.width, x.width)
+        assertEquals("height", y.height, x.height)
+        val p = IntArray(x.width)
+        val q = IntArray(x.width)
+        var sum = 0L
+        for (row in 0 until x.height) {
+            x.getPixels(p, 0, x.width, 0, row, x.width, 1)
+            y.getPixels(q, 0, x.width, 0, row, x.width, 1)
+            for (i in p.indices) for (s in intArrayOf(0, 8, 16)) sum += abs((p[i] shr s and 255) - (q[i] shr s and 255))
+        }
+        return sum / (3.0 * x.width * x.height)
+    }
+
+    @Test
+    fun sameColoursAsOnAComputer() {
+        for (part in listOf("PIL._imaging", "PIL._imagingft")) Python.getInstance().getModule(part)
+        val folder = File(app.cacheDir, "test").apply { deleteRecursively(); mkdirs() }
+        val cases = JSONArray(String(asset("cases.json")))
+        for (i in 0 until cases.length()) {
+            File(app.filesDir, "edits").deleteRecursively()
+            val engine = PythonEngine(app)
+            val opened = JSONObject(engine.call("open", scene().path, "scene.dng") as String).getJSONObject("took")
+            val calls = cases.getJSONArray(i)
+            for (k in 0 until calls.length()) {
+                val c = calls.getJSONArray(k)
+                engine.call(c.getString(0), *Array(c.length() - 1) { c.get(it + 1) })
+            }
+            val out = File(folder, "out.jpg")
+            val d = difference(engine.call("preview", false) as ByteArray, asset("preview$i.jpg"))
+            val saved = engine.call("save", out.path)
+            val e = difference(out.readBytes(), asset("saved$i.jpg"))
+            engine.call("close")
+            Log.i("UnveilTest", "case $i: preview off by %.4f, saved by %.4f of 255; open %s, save %s".format(d, e, opened, saved))
+            assertTrue("case $i: $d, $e", d < 0.3 && e < 0.3)
+        }
+        File(app.filesDir, "edits").deleteRecursively()
+    }
+
+    private fun settle(name: String? = null) {
+        screen.waitUntil("the work is done", 120_000) { Thread.sleep(50); model.idle }
+        screen.waitForIdle()
+        screen.waitUntil("the work is done", 120_000) { model.idle }
+        if (name != null) {
+            Thread.sleep(500)
+            inst.uiAutomation.takeScreenshot().let { b ->
+                File(shots, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+        }
+    }
+
+    @Test
+    fun openEditSave() {
+        settle("start")
+        screen.runOnUiThread { model.open(Uri.fromFile(scene())) }
+        settle("opened")
+        assertNull(model.note)
+        val look = model.choices!!.looks[1].name
+        screen.onNodeWithText(look).performClick()
+        settle("look")
+        assertEquals(look, model.edit!!.look)
+
+        screen.runOnUiThread { model.show(Tab.LIGHT) }
+        screen.onNode(hasContentDescription("Contrast")).performTouchInput { swipeRight(centerX, right * 0.7f) }
+        settle()
+        assertTrue(model.edit!!.values["contrast"]!! > 10)
+        screen.onNodeWithText("0.00 EV").performClick()
+        screen.onNode(SemanticsMatcher("a text field") { it.config.contains(SemanticsActions.SetText) }).performTextReplacement("0,75")
+        settle("typing")
+        screen.onNodeWithText("Set").performClick()
+        settle("light")
+        assertEquals(0.75f, model.edit!!.values["exposure"])
+
+        screen.onNodeWithText("Save").performClick()
+        settle("save")
+        screen.onAllNodesWithText("Save").onLast().performClick()
+        screen.waitUntil("it is saved", 120_000) { model.note != null }
+        settle("saved")
+        val at = model.note!!.share
+        assertNotNull(model.note!!.text, at)
+        app.contentResolver.query(at!!, arrayOf(MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.WIDTH), null, null, null)!!.use {
+            assertTrue(it.moveToFirst())
+            assertTrue(it.getString(0), it.getString(0).startsWith("scene_Unveil"))
+            assertEquals(5980, it.getInt(1))
+        }
+        Log.i("UnveilTest", model.results.joinToString("; "))
+        screen.runOnUiThread { model.close() }
+        settle("recent")
+        assertEquals(1, model.recent.size)
+    }
+}
