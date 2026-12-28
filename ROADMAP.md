@@ -128,7 +128,8 @@ One pass over what feels slow in the whole program, measured on Windows before a
 - [x] The first proper app: open, clean, looks, white balance, channel swaps, light and colour sliders, undo, save as JPEG (1.28, L)
   - Edits are kept for each photo in the app, and photos opened before are on the start screen.
 - [ ] Edits that move between the phone and the PC, both ways (M)
-- [ ] The rest of Develop: masks, retouching, crop and straighten, curves, grain and glow (L)
+- [x] Crop, straighten and tilt, curves, colour grading, effects and detail (1.29, M)
+- [ ] The rest of Develop: masks and retouching, the tone equalizer, single colours, protecting skin, lens correction (L)
 - [ ] The Library: folders, ratings and keywords (L)
 - [ ] Saving as TIFF or HDR, and more than one photo at once (M)
 - [ ] A signed app with a place to get updates from (S)

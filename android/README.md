@@ -1,7 +1,7 @@
 # Unveil for Android
 
 Open a RAW photo or a JPEG, clean it, choose a look, swap channels, change white balance, light and colour,
-and save a JPEG in Pictures/Unveil. It uses the same engine as the PC (`../engine` and the parts of `../unveil`
+crop and straighten, use curves, effects and detail, and save a JPEG in Pictures/Unveil. It uses the same engine as the PC (`../engine` and the parts of `../unveil`
 without a window); nothing is copied by hand. The Library, masks and retouching aren't in it yet.
 
 - `ui`: the screens (Kotlin, Jetpack Compose). They only know the engine through `Phone.kt`.

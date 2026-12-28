@@ -44,6 +44,9 @@ class Choices(json: String) {
     private val j = JSONObject(json)
     val sections = j.getJSONArray("sections").objects { Group(it) }
     val ranges = j.getJSONArray("ranges").objects { Group(it) }
+    val zones = j.getJSONArray("zones").objects { Group(it) }
+    val aspects = j.getJSONArray("aspects").strings()
+    val curves = j.getJSONArray("curves").objects { it.getString("tag") to it.getString("name") }
     val amount = Slider(j.getJSONObject("amount"))
     val swapAmount = Slider(j.getJSONObject("swap_amount"))
     val switches = j.getJSONArray("switches").objects { it.getString("key") to it.getString("name") }
@@ -83,11 +86,27 @@ class Edit(json: String) {
     val values: Map<String, Float> = j.getJSONObject("values").let { v -> v.keys().asSequence().associateWith { v.getDouble(it).toFloat() } }
     val switches: Map<String, Boolean> = j.getJSONObject("switches").let { v -> v.keys().asSequence().associateWith { v.getBoolean(it) } }
 
+    /** The crop on the whole (turned) photo: left, top, right, bottom, 0 to 1. While framing, that is what is shown. */
+    val crop = j.getJSONArray("crop").let { c -> FloatArray(4) { c.getDouble(it).toFloat() } }
+    val framing = j.getBoolean("framing")
+    val aspect: String = j.getString("aspect")
+    val ratio = j.getDouble("ratio").toFloat()               // width / height the crop keeps; 0: any
+    val wholeWidth = j.getJSONArray("whole").getInt(0)
+    val wholeHeight = j.getJSONArray("whole").getInt(1)
+    val view: String = j.getString("view")                   // another one: every picture of the photo has changed
+    val curves: Map<String, List<Point>> = j.getJSONObject("curves").let { c ->
+        c.keys().asSequence().associateWith { k -> c.getJSONArray(k).let { p ->
+            List(p.length()) { i -> p.getJSONArray(i).let { Point(it.getDouble(0).toFloat(), it.getDouble(1).toFloat()) } } } }
+    }
+
+    /** What the engine has to say about the change, if anything. */
+    val said: String = j.optString("said")
+
     /** What reading the photo took, when it was read for this answer. */
     val took: String? = j.optJSONObject("took")?.let { took(it) }
 
     /** The small pictures of the looks are made anew when one of these changes. */
-    val underLooks = listOf(id, whiteBalance, cleaning, values["temp"], values["tint"], values["exposure"], look.takeIf { "NDVI" in it })
+    val underLooks = listOf(id, view, values["temp"], values["tint"], values["exposure"], look.takeIf { "NDVI" in it })
 }
 
 fun took(j: JSONObject): String =

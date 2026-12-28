@@ -18,7 +18,8 @@ import java.io.File
 import java.io.FileNotFoundException
 
 enum class Tab(val label: String) {
-    LOOKS("Looks"), BALANCE("Balance"), SWAP("Swap"), LIGHT("Light"), COLOUR("Colour"), CLEAN("Clean")
+    LOOKS("Looks"), CROP("Crop"), BALANCE("Balance"), SWAP("Swap"), LIGHT("Light"), CURVES("Curves"), COLOUR("Colour"),
+    EFFECTS("Effects"), DETAIL("Detail")
 }
 
 /** Part of the photo at more detail than the whole one on the screen; the place in 0 to 1. */
@@ -48,6 +49,10 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
     var picking by mutableStateOf(false)                     // the next tap on the photo is made neutral
     var tab by mutableStateOf(Tab.LOOKS); private set
     var range by mutableStateOf("Yellows")
+    var zone by mutableStateOf("Shadows")                    // of the colour grading
+    var channel by mutableStateOf("rgb")                     // of the curves
+    var bending by mutableStateOf<Pair<String, List<Point>>?>(null); private set     // a curve under a finger: its channel, its points
+    var framing by mutableStateOf<FloatArray?>(null)         // the crop under a finger, or while the photo turns
     val moving = mutableStateMapOf<String, Float>()          // sliders under a finger, ahead of the engine
     val lookPictures = mutableStateMapOf<String, Bitmap>()
     val recent = mutableStateListOf<Recent>()
@@ -57,6 +62,7 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
     private var opening = 0                                  // goes up with each photo: late answers are dropped
     private var visible: FloatArray? = null
     private var pixels = 0
+    @Volatile private var seen = ""                          // the view (Edit.view) the pictures show
     private var looksOf: List<Any?>? = null
 
     /** Nothing is running or waiting (for tests). */
@@ -121,6 +127,7 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
             val e = Edit(engine.call("open", copy.path, name) as String)
             val first = bitmap(engine.call("preview", false))
             val before = bitmap(engine.call("original"))
+            seen = e.view
             val size = "$name, ${e.width} x ${e.height}"
             ui {
                 if (mine != opening) return@ui
@@ -160,6 +167,9 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
         picking = false
         lookPictures.clear()
         moving.clear()
+        bending = null
+        framing = null
+        if (tab == Tab.CROP) tab = Tab.LOOKS
         worker.run { if (::engine.isInitialized) engine.call("close") }
     }
 
@@ -180,16 +190,25 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
         showLooks()
     }
 
-    private fun change(words: String?, method: String, vararg args: Any) {
+    private fun change(words: String?, method: String, vararg args: Any, then: () -> Unit = {}) {
         val mine = opening
         job(words) {
             val e = Edit(engine.call(method, *args) as String)
-            val before = if (e.took != null) bitmap(engine.call("original")) else null
+            // another frame or another photo underneath: its pictures come with it, or it would be shown out of shape
+            val new = if (e.view != seen) bitmap(engine.call("preview", false)) to bitmap(engine.call("original")) else null
+            seen = e.view
             ui {
                 if (mine != opening) return@ui
-                before?.let { original = it }
                 e.took?.let { results.add("Read again (cleaning: ${e.cleaning}): $it") }
-                take(e)
+                if (e.said.isNotEmpty()) note = Note(e.said)
+                then()
+                new?.let { picture = it.first; original = it.second }
+                take(e, pictures = new == null)
+                if (new != null) {
+                    area = null
+                    showArea()
+                    remember()
+                }
             }
         }
     }
@@ -201,9 +220,9 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
         moving[slider.key] = v
         area = null
         show(Worker.Kind.QUICK) {
-            engine.call("slide", slider.key, v.toDouble(), false)
+            val e = Edit(engine.call("slide", slider.key, v.toDouble(), false) as String)
             val quick = bitmap(engine.call("preview", true));
-            { picture = quick }
+            { picture = quick; if (e.framing) framing = e.crop }
         }
     }
 
@@ -212,16 +231,35 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
         worker.drop(Worker.Kind.QUICK)
         val v = slider.round(value)
         moving[slider.key] = v
-        val mine = opening
-        job(null) {
-            val e = Edit(engine.call("slide", slider.key, v.toDouble(), true) as String)
-            ui {
-                if (mine != opening) return@ui
-                if (moving[slider.key] == v) moving.remove(slider.key)
-                take(e)
-            }
+        change(null, "slide", slider.key, v.toDouble(), true) {
+            if (moving[slider.key] == v) moving.remove(slider.key)
+            framing = null
         }
     }
+
+    /** A point of a curve moves; done: it is let go. */
+    fun bend(channel: String, points: List<Point>, done: Boolean) {
+        val json = points.joinToString(",", "[", "]") { "[${it.x},${it.y}]" }
+        val now = channel to points
+        bending = now
+        area = null
+        if (done) {
+            worker.drop(Worker.Kind.QUICK)
+            change(null, "curve", channel, json, true) { if (bending == now) bending = null }
+        } else show(Worker.Kind.QUICK) {
+            engine.call("curve", channel, json, false)
+            val quick = bitmap(engine.call("preview", true));
+            { picture = quick }
+        }
+    }
+
+    fun crop(to: FloatArray) {
+        framing = to
+        change(null, "crop", *Array(4) { to[it].toDouble() }) { if (framing === to) framing = null }
+    }
+
+    fun aspect(name: String) = change(null, "aspect", name)
+    fun level(how: String) = change(null, "level", how)
 
     fun value(slider: Slider) = moving[slider.key] ?: edit?.values?.get(slider.key) ?: slider.default
     fun switch(key: String, on: Boolean) = change(null, "switch", key, on)
@@ -265,9 +303,11 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
     }
 
     fun show(new: Tab) {
+        val was = tab
         tab = new
         picking = false
-        showLooks()
+        if (edit != null && (new == Tab.CROP) != (was == Tab.CROP)) change(null, "frame", new == Tab.CROP)
+        else showLooks()
     }
 
     /** Small pictures of the photo in every look, one after another whenever there is nothing better to do. */

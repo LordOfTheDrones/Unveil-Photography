@@ -3,6 +3,8 @@ package unveil
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,10 +23,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import kotlinx.coroutines.delay
 import kotlin.math.min
@@ -34,11 +38,13 @@ import kotlin.math.roundToInt
 @Composable
 fun PhotoView(model: Model, modifier: Modifier = Modifier) {
     val edit = model.edit ?: return
+    val shape = if (edit.framing) IntSize(edit.wholeWidth, edit.wholeHeight) else IntSize(edit.width, edit.height)
+    val key = listOf(edit.id, edit.framing, shape)                          // another frame starts unzoomed
     var room by remember { mutableStateOf(Size.Zero) }
-    var zoom by remember(edit.id) { mutableFloatStateOf(1f) }               // 1: the whole photo fits
-    var middle by remember(edit.id) { mutableStateOf(Offset(0.5f, 0.5f)) }  // the place on the photo in the middle
+    var zoom by remember(key) { mutableFloatStateOf(1f) }               // 1: the whole photo fits
+    var middle by remember(key) { mutableStateOf(Offset(0.5f, 0.5f)) }  // the place on the photo in the middle
     var holding by remember { mutableStateOf(false) }
-    val photo = Size(edit.width.toFloat(), edit.height.toFloat())
+    val photo = shape.toSize()
     val picking by rememberUpdatedState(model.picking)
 
     val fit = if (room == Size.Zero) 0f else min(room.width / photo.width, room.height / photo.height)
@@ -64,9 +70,9 @@ fun PhotoView(model: Model, modifier: Modifier = Modifier) {
     }
 
     // once the fingers rest: the part on the screen at full detail
-    LaunchedEffect(edit.id, zoom, middle, room) {
+    LaunchedEffect(key, zoom, middle, room) {
         val p = place()
-        if (p.width <= Worth.PREVIEW * 1.05f && p.height <= Worth.PREVIEW * 1.05f || room == Size.Zero) {
+        if (edit.framing || p.width <= Worth.PREVIEW * 1.05f && p.height <= Worth.PREVIEW * 1.05f || room == Size.Zero) {
             model.look(null, 0)
         } else {
             delay(150)
@@ -76,10 +82,24 @@ fun PhotoView(model: Model, modifier: Modifier = Modifier) {
         }
     }
 
+    if (edit.framing) {
+        Box(modifier.onSizeChanged { room = it.toSize() }) {
+            // room for the handles around the photo
+            val edge = with(LocalDensity.current) { 14.dp.toPx() }
+            val fits = min((room.width - 2 * edge) / photo.width, (room.height - 2 * edge) / photo.height)
+            if (fits > 0) {
+                val size = photo * fits
+                val at = Rect(Offset((room.width - size.width) / 2, (room.height - size.height) / 2), size)
+                Canvas(Modifier.fillMaxSize()) { model.picture?.let { put(it, at) } }
+                CropBox(model, edit, at, Modifier.fillMaxSize())
+            }
+        }
+        return
+    }
     Canvas(modifier.clipToBounds().onSizeChanged { room = it.toSize() }
         .semantics { contentDescription = "The photo. Hold to see it as it was, pinch to zoom." }
-        .pointerInput(edit.id) { detectTransformGestures { at, by, times, _ -> change(at - by, by, times) } }
-        .pointerInput(edit.id) {
+        .pointerInput(key) { detectTransformGestures { at, by, times, _ -> change(at - by, by, times) } }
+        .pointerInput(key) {
             detectTapGestures(
                 onPress = { tryAwaitRelease(); holding = false },
                 onLongPress = { if (!picking) holding = true },

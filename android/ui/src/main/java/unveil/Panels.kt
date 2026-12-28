@@ -51,11 +51,14 @@ fun Panel(model: Model, modifier: Modifier) {
         else -> androidx.compose.runtime.key(model.tab) {
             Column(modifier.verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 16.dp)) {
                 when (model.tab) {
+                    Tab.CROP -> Crop(model, choices, edit)
                     Tab.BALANCE -> Balance(model, choices, edit)
                     Tab.SWAP -> Swap(model, choices, edit)
                     Tab.LIGHT -> Light(model, choices, edit)
+                    Tab.CURVES -> Curves(model, choices, edit)
                     Tab.COLOUR -> Colour(model, choices, edit)
-                    else -> Clean(model, choices, edit)
+                    Tab.EFFECTS -> Effects(model, choices)
+                    else -> Detail(model, choices, edit)
                 }
             }
         }
@@ -144,11 +147,38 @@ private fun Colour(model: Model, choices: Choices, edit: Edit) {
         }
     }
     choices.ranges.first { it.name == model.range }.sliders.forEach { SliderRow(model, it) }
+    Title("Colour grading")
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+        choices.zones.forEach { z ->
+            val used = z.sliders.drop(1).any { model.value(it) != 0f }        // a hue without strength does nothing
+            Chip(if (used) "${z.name} \u2022" else z.name, model.zone == z.name) { model.zone = z.name }
+        }
+    }
+    (choices.zones.first { it.name == model.zone }.sliders + choices.section("Grading").sliders).forEach { SliderRow(model, it) }
 }
 
 @Composable
 private fun Title(text: String) =
     Text(text, Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp), style = MaterialTheme.typography.titleSmall)
+
+@Composable
+private fun Effects(model: Model, choices: Choices) {
+    listOf("Glow", "Grain", "Vignette", "Toning").forEach { name ->
+        Title(name)
+        if (name == "Grain") Hint("Zoom in to judge grain: on the whole photo it looks finer than it is.")
+        choices.section(name).sliders.forEach { SliderRow(model, it) }
+    }
+}
+
+@Composable
+private fun Detail(model: Model, choices: Choices, edit: Edit) {
+    if (edit.raw) Title("Cleaning")
+    Clean(model, choices, edit)
+    Title("Detail")
+    choices.section("Detail").sliders.forEach { SliderRow(model, it) }
+    Title("Noise and edges")
+    choices.section("Noise").sliders.forEach { SliderRow(model, it) }
+}
 
 @Composable
 private fun Clean(model: Model, choices: Choices, edit: Edit) {

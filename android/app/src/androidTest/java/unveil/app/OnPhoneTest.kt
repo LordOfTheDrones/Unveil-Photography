@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.MediaStore
 import android.util.Log
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeRight
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -123,6 +125,22 @@ class OnPhoneTest {
         settle("light")
         assertEquals(0.75f, model.edit!!.values["exposure"])
 
+        screen.runOnUiThread { model.show(Tab.CROP) }
+        settle()
+        screen.onNode(hasContentDescription("The crop", substring = true)).performTouchInput {
+            swipe(Offset(width - 45f, center.y), Offset(width * 0.75f, center.y))
+        }
+        settle("crop")
+        val wide = model.edit!!.width
+        assertTrue("$wide", wide in 3000..5400)
+        screen.runOnUiThread { model.show(Tab.CURVES) }
+        settle()
+        screen.onNode(hasContentDescription("Curve")).performTouchInput { swipe(center, Offset(center.x, height * 0.4f)) }
+        settle("curves")
+        assertEquals(3, model.edit!!.curves["rgb"]!!.size)
+        screen.runOnUiThread { model.show(Tab.EFFECTS) }
+        settle("effects")
+
         screen.onNodeWithText("Save").performClick()
         settle("save")
         screen.onAllNodesWithText("Save").onLast().performClick()
@@ -133,7 +151,7 @@ class OnPhoneTest {
         app.contentResolver.query(at!!, arrayOf(MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.WIDTH), null, null, null)!!.use {
             assertTrue(it.moveToFirst())
             assertTrue(it.getString(0), it.getString(0).startsWith("scene_Unveil"))
-            assertEquals(5980, it.getInt(1))
+            assertEquals(wide, it.getInt(1))
         }
         Log.i("UnveilTest", model.results.joinToString("; "))
         screen.runOnUiThread { model.close() }

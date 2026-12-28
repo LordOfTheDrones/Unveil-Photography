@@ -4315,7 +4315,7 @@ def _():
     assert names[0].startswith("Original") and len(names) > 50
     phone = P.Phone(TMP / "phone")
 
-    def same_as_pc():
+    def same_as_pc(screen=True):
         """The saved JPEG is what the PC makes of the same settings, and the screen shows the same."""
         e = phone.edit
         phone.save(str(TMP / "phone.jpg"))
@@ -4323,6 +4323,8 @@ def _():
         B.develop_one(src, {"params": params, "steps": e["steps"], "raw_wb": e["raw_wb"]}, TMP / "pc.jpg")
         saved, pc = cv2.imread(str(TMP / "phone.jpg")), cv2.imread(str(TMP / "pc.jpg"))
         assert np.array_equal(saved, pc)
+        if not screen:
+            return
         screen = cv2.imdecode(np.frombuffer(phone.preview(), np.uint8), 1)
         assert screen.shape == saved.shape and cv2.absdiff(screen, saved).mean() < 2
         where, part = phone.area(0.3, 0.2, 0.6, 0.7, 2000)
@@ -4366,6 +4368,50 @@ def _():
     same_as_pc()
     assert cv2.imdecode(np.frombuffer(phone.look_picture(names[5]), np.uint8), 1).shape[1] == P.THUMB
     assert phone.original() and phone.thumbnail()
+    # effects, detail, curves and grading
+    for k, v in dict(glow=40, halation=30, vignette=-60, clarity=25, dehaze=20, sharpen=60, nr_lum=30, nr_color=40).items():
+        phone.slide(k, v)
+    phone.slide("grade.high.0", 40)
+    phone.slide("grade.high.1", 50)
+    st = json.loads(phone.curve("rgb", "[[0, 10], [120, 150], [255, 250]]", False))
+    assert st["curves"]["rgb"] == [[0, 10], [120, 150], [255, 250]] and st["curves"]["r"] == [[0, 0], [255, 255]]
+    phone.curve("b", "[[0, 0], [90, 70], [255, 255]]")
+    assert st["values"]["grade.high.1"] == 50
+    same_as_pc()
+    phone.slide("grain", 50)                                           # finer than the screen, so only the file is compared
+    same_as_pc(screen=False)
+    phone.step(-1)
+    # the frame: while it is chosen the whole photo is on the screen; a crop never shows empty corners
+    size = lambda pic: cv2.imdecode(np.frombuffer(pic, np.uint8), 1).shape[1::-1]
+    whole = tuple(st["whole"])
+    n = len(phone.history)
+    st = json.loads(phone.frame(True))
+    assert st["crop"] == [0, 0, 1, 1] and len(phone.history) == n
+    phone.crop(0.1, 0.2, 0.9, 0.8)
+    st = json.loads(phone.slide("angle", 30, False))
+    small = st["crop"]
+    assert small[0] > 0.1 and size(phone.preview(True)) == whole
+    st = json.loads(phone.slide("angle", 0.5, False))                  # the crop comes back with the slider
+    assert st["crop"][0] < small[0]
+    st = json.loads(phone.slide("angle", 7))
+    assert P.R.crop_inside(*whole, 7, st["crop"]) and size(phone.preview()) == whole == size(phone.original())
+    assert abs(np.divide(*size(phone.thumbnail())) - st["width"] / st["height"]) < 0.02
+    framed = st["view"]
+    st = json.loads(phone.frame(False))
+    assert st["view"] != framed and size(phone.preview()) == (st["width"], st["height"]) == size(phone.original())
+    same_as_pc()
+    st = json.loads(phone.aspect("1:1"))
+    assert abs(st["width"] - st["height"]) <= 1 and st["ratio"] == 1
+    phone.slide("persp_v", 6)
+    phone.pick_neutral(0.5, 0.5)
+    same_as_pc()
+    assert json.loads(phone.aspect("Free"))["ratio"] == 0
+    st = json.loads(phone.level("none"))
+    assert (st["width"], st["height"]) == whole and phone.edit["params"]["crop"] is None
+    assert json.loads(phone.level("level"))["said"] and json.loads(phone.level("upright"))["said"]
+    phone.level("none")
+    phone.crop(0.3, 0.1, 0.8, 0.9)
+    same_as_pc()
     # NDVI needs the plain colours: the photo is read again, and once more after it
     assert json.loads(phone.use_look(next(n for n in names if n.startswith("NDVI"))))["reloaded"]
     assert json.loads(phone.step(-1))["reloaded"]
@@ -4390,7 +4436,8 @@ def _():
     src = TMP / "phone_in.jpg"
     phone.use_look(names[1])
     same_as_pc()
-    assert json.loads(phone.save(str(TMP / "small.jpg"), 300, 80, False))["width"] == 300
+    done = json.loads(phone.save(str(TMP / "small.jpg"), 300, 80, False))
+    assert max(done["width"], done["height"]) == 300
     return "the saved JPEGs are the PC's, pixel for pixel"
 
 

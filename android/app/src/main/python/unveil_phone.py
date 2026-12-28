@@ -27,9 +27,11 @@ import cv2  # noqa: E402
 import unveil  # noqa: E402,F401  (finds the engine)
 import ir_color as C  # noqa: E402
 import ir_files  # noqa: E402
+import ir_grade as G  # noqa: E402
 import ir_hotpixel_fix as H  # noqa: E402
-from unveil import batch as B, core, export_opts as EO, library as LB  # noqa: E402
-from unveil.recipe import SWAPS, look_params  # noqa: E402
+import ir_retouch as R  # noqa: E402
+from unveil import batch as B, core, export_opts as EO, lenses as LN, library as LB  # noqa: E402
+from unveil.recipe import ASPECTS, CAMERA, CURVE_NAMES, GRADE_ZONES, RETOUCH, SWAPS, look_params  # noqa: E402
 
 PREVIEW, QUICK, THUMB, TILE = 1800, 900, 240, 2000     # long edges, in pixels
 UNDO_STEPS = 100
@@ -49,14 +51,33 @@ SECTIONS = [
     ("Foliage", [("Foliage hue", "foliage_hue", -180, 180, 1, 0, "°"),
                  ("Foliage saturation", "foliage_sat", -100, 100, 1, 0, ""),
                  ("Foliage lightness", "foliage_light", -100, 100, 1, 0, "")]),
+    ("Grading", [("Overlap", "grade_blend", 0, 100, 1, 0, ""), ("Balance", "grade_balance", -100, 100, 1, 0, "")]),
+    ("Glow", [("IR film glow", "glow", 0, 100, 1, 0, "%"), ("Glow size", "glow_radius", 0.1, 3, 0.1, 1, "%"),
+              ("Halation", "halation", 0, 100, 1, 0, "%"), ("Halation size", "halation_radius", 0.3, 3, 0.1, 1, "")]),
+    ("Grain", [("Grain", "grain", 0, 100, 1, 0, "%"), ("Grain size", "grain_size", 0.5, 4, 0.1, 1, ""),
+               ("Grain colour", "grain_color", 0, 100, 1, 0, "%")]),
+    ("Vignette", [("Vignette", "vignette", -100, 100, 1, 0, ""), ("Vignette size", "vignette_size", 0, 100, 1, 0, ""),
+                  ("Vignette softness", "vignette_feather", 0, 100, 1, 0, "")]),
+    ("Toning", [("Shadows blue/yellow", "shadow_tone", -100, 100, 1, 0, ""),
+                ("Highlights blue/yellow", "highlight_tone", -100, 100, 1, 0, "")]),
+    ("Detail", [("Clarity", "clarity", -100, 100, 1, 0, ""), ("Texture", "texture", -100, 100, 1, 0, ""),
+                ("Dehaze", "dehaze", -100, 100, 1, 0, ""), ("Sharpen", "sharpen", 0, 150, 1, 0, ""),
+                ("Sharpen radius", "sharpen_radius", 0.5, 3, 0.1, 1, " px"),
+                ("Sharpen edges only", "sharpen_mask", 0, 100, 1, 0, "")]),
+    ("Noise", [("Noise: brightness", "nr_lum", 0, 100, 1, 0, ""), ("Noise: colour", "nr_color", 0, 100, 1, 0, ""),
+               ("Defringe", "defringe", 0, 100, 1, 0, ""), ("Fringe width", "defringe_radius", 1, 10, 0.5, 1, " px")]),
+    ("Frame", [("Straighten", "angle", -45, 45, 0.05, 2, "°"), ("Vertical tilt", "persp_v", -30, 30, 0.1, 1, "°"),
+               ("Horizontal tilt", "persp_h", -30, 30, 0.1, 1, "°")]),
 ]
+FRAME = ("angle", "persp_v", "persp_h")
+GRADE_SLIDERS = [(0, "Hue", 0, 360, "°"), (1, "Strength", 0, 100, ""), (2, "Brightness", -100, 100, "")]
 RANGE_SLIDERS = [("hue", "Hue", -180, 180, "°"), ("sat", "Saturation", -100, 100, ""), ("light", "Lightness", -100, 100, "")]
 SWITCHES = [("auto_levels", "Auto levels"), ("auto_color", "Neutral midtones"), ("mono", "Black and white")]
 
 
 def _get(params, key):
     for k in key.split("."):
-        params = params[k]
+        params = params[int(k) if isinstance(params, list) else k]
     return params
 
 
@@ -64,15 +85,18 @@ def _put(params, key, value):
     *way, last = key.split(".")
     for k in way:
         params = params[k]
-    params[last] = value
+    params[int(last) if isinstance(params, list) else last] = value
 
 
 def _controls(p):
     """Where the app's controls stand for these settings."""
     rows = [[float(x) for x in r] for r in p["mixer"]]
     keys = [r[1] for _, rs in SECTIONS for r in rs] + [f"ranges.{r}.{k[0]}" for r in C.RANGES for k in RANGE_SLIDERS]
+    keys += [f"grade.{z}.{k[0]}" for z in GRADE_ZONES for k in GRADE_SLIDERS]
     return dict(values={k: float(_get(p, k)) for k in keys + ["look_amount", "swap_amount"]},
                 switches={k: bool(p[k]) for k, _ in SWITCHES},
+                curves={c: [[float(x), float(y)] for x, y in G.curve_points(p["curves"].get(c))] for c in CURVE_NAMES},
+                aspect=p["aspect"] if p["aspect"] in ASPECTS else "Original",
                 swap=next((n for n, m in SWAPS if [[float(x) for x in r] for r in m] == rows), ""))
 
 
@@ -86,8 +110,11 @@ def choices():
     sections = [dict(name=n, sliders=[slider(*r) for r in rows]) for n, rows in SECTIONS]
     ranges = [dict(name=r, sliders=[slider(n, f"ranges.{r}.{k}", lo, hi, 1, 0, u) for k, n, lo, hi, u in RANGE_SLIDERS])
               for r in C.RANGES]
+    zones = [dict(name=name, sliders=[slider(n, f"grade.{z}.{k}", lo, hi, 1, 0, u) for k, n, lo, hi, u in GRADE_SLIDERS])
+             for z, name in GRADE_ZONES.items()]
     return json.dumps(dict(
-        sections=sections, ranges=ranges, amount=slider("Look strength", "look_amount", 0, 150, 1, 0, "%"),
+        sections=sections, ranges=ranges, zones=zones, aspects=list(ASPECTS),
+        curves=[dict(tag=c, name=n) for c, n in CURVE_NAMES.items()], amount=slider("Look strength", "look_amount", 0, 150, 1, 0, "%"),
         swap_amount=slider("Swap amount", "swap_amount", 0, 100, 1, 0, "%"),
         switches=[dict(key=k, name=n) for k, n in SWITCHES], swaps=[n for n, _ in SWAPS],
         cleaning=list(CLEANING), white_balances=RAW_WB, version=core.VERSION,
@@ -154,9 +181,15 @@ class Phone:
         self.close()
 
     def close(self):
-        self.path = self.base = self.small = self.quick = self.analysis = self.loaded = None
+        self.path = self.base = self.whole = self.loaded = self.meta = self.noise = None
+        self.framing = False                                   # the whole photo is on the screen, to crop it
+        self._unframe()
         self.edit, self.history, self.at, self.id = {}, [], 0, ""
         self._recipe, self._measured = None, {}
+
+    def _unframe(self):
+        """Forget the photo as straightened and cropped, and what was measured on it."""
+        self.work = self.small = self.quick = self.analysis = self._framed = self._recipe = None
 
     # ---- opening
     def open(self, path, name=""):
@@ -168,7 +201,9 @@ class Phone:
         self.edit = saved or self._new_edit()
         self.name = name or path.name
         with _Watch() as w:
+            self.meta = LN.meta_for(path)
             self._load(path)
+            self._frame()
         self.path = path
         self.history, self.at = [copy.deepcopy(self.edit)], 0
         return self._state(took=w.result(), edited=saved is not None)
@@ -205,32 +240,152 @@ class Phone:
         if self.loaded == self._wanted():
             return False
         # keep nothing of the last one while the next is worked out
-        self.base = self.small = self.quick = self.analysis = self.loaded = self._recipe = None
+        self.base = self.whole = self.loaded = self.noise = None
+        self._unframe()
         wb, cleaning, gamut = self._wanted() or (RAW_WB[0], "Off", "clip")
         how = CLEANING[cleaning]
         hr = C.RAW_HEADROOM if self.is_raw else 1.0
         self.base, info = C.load_photo(path, self.map, raw_wb=core.RAW_WB_CHOICES[wb], headroom=hr, soft_gamut=gamut == "soft",
                                        clean=bool(how), denoise="hq" if how == "hq" else True)
         self.headroom = hr
-        self.small = _shrunk(self.base, PREVIEW)
-        self.quick = _shrunk(self.small, QUICK)
-        self.analysis = C.to_float(_shrunk(self.base, 900))     # as unveil/batch.py measures it: same result as when saving
+        self.whole = _shrunk(self.base, PREVIEW)
         self.loaded = self._wanted()
         return True
+
+    # ---- the frame: straightened, tilted and cropped
+    def _geometry(self):
+        """(angle, crop, tilt) as they are used on this photo."""
+        p, (h, w) = self.edit["params"], self.base.shape[:2]
+        if p.get("spots_ref") and R.place(0, 0, p["spots_ref"], w, h) is None:
+            return 0.0, None, None                             # made on a photo of another shape
+        return float(p["angle"] or 0), p["crop"], C.persp_of(p, LN.focal35(self.meta))
+
+    def _view(self):
+        """What the pictures on the screen show; a new one when anything before the colours changes."""
+        p = self.edit["params"]
+        return json.dumps([self.framing, self.loaded, [p[k] for k in RETOUCH + CAMERA]], default=str)
+
+    def _frame(self):
+        """The photo as straightened and cropped, unless it is already. While the crop is being chosen
+        only small copies of it, which takes no time."""
+        view = self._view()
+        if self._framed == view:
+            return
+        self._unframe()
+        if self.framing:
+            angle, crop, tilt = self._geometry()
+            self.small = R.apply_geometry(self.whole, angle, [0, 0, 1, 1], tilt)
+            self.analysis = C.to_float(_shrunk(R.apply_geometry(self.whole, angle, crop, tilt), 900))
+        else:
+            p = self.edit["params"]
+            self.work = C.prepare(self.base, p, (), LN.prepare_extras(p, self.meta))
+            self.small = _shrunk(self.work, PREVIEW)
+            self.analysis = C.to_float(_shrunk(self.work, 900))    # as unveil/batch.py measures it: same result as when saving
+        self.quick = _shrunk(self.small, QUICK)
+        self._framed = view
+
+    def _size(self):
+        """Width and height of the finished photo."""
+        h, w = self.base.shape[:2]
+        angle, crop, tilt = self._geometry()
+        return (w, h) if R.is_identity(w, h, angle, crop, tilt) else R.geometry(w, h, angle, crop, tilt)[1:]
+
+    def _crop(self):
+        """The crop on the whole (turned) photo, also when none was chosen."""
+        h, w = self.base.shape[:2]
+        angle, crop, tilt = self._geometry()
+        if crop:
+            return [float(v) for v in crop]
+        return R.auto_crop(w, h, angle, persp=tilt) if abs(angle) > 1e-3 or tilt else [0.0, 0.0, 1.0, 1.0]
+
+    def _set_crop(self, crop):
+        """Keep this crop, made smaller where it would show empty corners."""
+        h, w = self.base.shape[:2]
+        p = self.edit["params"]
+        angle, _, tilt = self._geometry()
+        crop = R.fit_crop(w, h, angle, crop, tilt)
+        whole = [round(v, 5) for v in crop] == [0, 0, 1, 1] and abs(angle) < 1e-3 and not tilt
+        p["crop"] = None if whole else [round(float(v), 6) for v in crop]
+
+    def _own_frame(self):
+        """This photo's shape goes with its crop: on a photo of another shape it isn't used."""
+        h, w = self.base.shape[:2]
+        p = self.edit["params"]
+        if not p["spots_ref"] or R.place(0, 0, p["spots_ref"], w, h) is None:
+            p.update(spots=[], skin_area=[], spots_ref=[w, h])
+
+    def frame(self, on):
+        """Show the whole photo to choose its crop, or the result again."""
+        self.framing = bool(on)
+        return self._done()
+
+    def crop(self, x0, y0, x1, y1):
+        self._own_frame()
+        self._set_crop([x0, y0, x1, y1])
+        return self._done()
+
+    def _ratio(self):
+        a = ASPECTS.get(self.edit["params"]["aspect"], "orig")
+        return self.base.shape[1] / self.base.shape[0] if a == "orig" else a
+
+    def aspect(self, name):
+        """The shape of the crop: the largest one that fits."""
+        self._own_frame()
+        self.edit["params"]["aspect"] = name
+        h, w = self.base.shape[:2]
+        angle, _, tilt = self._geometry()
+        if self._ratio():
+            self._set_crop(R.auto_crop(w, h, angle, self._ratio(), tilt))
+        return self._done()
+
+    def _turn(self, **to):
+        """Turn or tilt; a crop gets smaller where it must. Sliding back gives it back: it starts from the last step."""
+        self._own_frame()
+        p = self.edit["params"]
+        p.update(to)
+        crop = self.history[self.at]["params"]["crop"]
+        p["crop"] = crop
+        if crop:
+            self._set_crop(crop)
+
+    def level(self, how):
+        """Straighten by the photo's long lines. how: "level", "upright", or "none" to put it all back."""
+        self._own_frame()
+        said = ""
+        if how == "none":
+            self.edit["params"].update(angle=0.0, crop=None, aspect="Original", persp_v=0.0, persp_h=0.0)
+        elif how == "level":
+            angle = R.auto_straighten(self.whole)
+            if angle is None:
+                said = "Couldn't find a clear horizon or upright lines to level by"
+            else:
+                self._turn(angle=float(angle))
+                said = f"Turned {angle:+.2f}°"
+        else:
+            found = R.auto_perspective(self.whole, "vertical", LN.focal35(self.meta))
+            if not found:
+                said = "Couldn't find enough straight lines to go by"
+            else:
+                angle, tilt, _ = found
+                self.edit["params"].update(angle=float(angle), persp_v=float(tilt), persp_h=0.0, crop=None)
+                said = f"Tilted {tilt:+.1f}°, turned {angle:+.2f}°"
+        return self._done(said=said)
 
     # ---- changing
     def _state(self, **more):
         e = self.edit
         h, w = self.base.shape[:2]
+        width, height = self._size()
         return json.dumps(dict(
-            more, **_controls(e["params"]), id=self.id, name=self.name, raw=self.is_raw, width=w, height=h, look=e["look"],
+            more, **_controls(e["params"]), id=self.id, name=self.name, raw=self.is_raw, width=width, height=height,
+            whole=[w, h], framing=self.framing, crop=self._crop(), ratio=self._ratio() or 0, view=self._view(), look=e["look"],
             filter=e["filter"], white_balance=e["raw_wb"], cleaning=e["cleaning"], changed=self._changed(),
             undo=self.at > 0, redo=self.at < len(self.history) - 1))
 
     def _changed(self):
         new = self._new_edit(self.edit["filter"])
         return any(self.edit[k] != new[k] for k in ("look", "steps", "cleaning", "raw_wb")) or \
-            C.merge_params(self.edit["params"]) != C.merge_params(new["params"])
+            dict(C.merge_params(self.edit["params"]), spots_ref=None) != C.merge_params(new["params"])
 
     def _done(self, load=True, **more):
         """A change is complete: follow the swap, load the photo again if it needs it, remember and store it."""
@@ -238,6 +393,7 @@ class Phone:
         self._recipe = None
         with _Watch() as w:
             again = load and self._load(self.path)
+            self._frame()
         if self.edit != self.history[self.at]:
             self.history[self.at + 1:] = [copy.deepcopy(self.edit)]
             self.history = self.history[-UNDO_STEPS:]
@@ -250,7 +406,17 @@ class Phone:
                             dict(self.edit, name=self.name, when=time.strftime("%Y-%m-%d %H:%M:%S"), version=core.VERSION))
 
     def slide(self, key, value, done=True):
-        _put(self.edit["params"], key, float(value))
+        if key in FRAME:
+            self._turn(**{key: float(value)})
+        else:
+            _put(self.edit["params"], key, float(value))
+        self._recipe = None
+        return self._done() if done else self._state()
+
+    def curve(self, channel, points, done=True):
+        """points: [[x, y], ...], 0 to 255, as JSON."""
+        p = self.edit["params"]
+        p["curves"] = G.curves_in_use(dict(p["curves"], **{channel: json.loads(points)}))
         self._recipe = None
         return self._done() if done else self._state()
 
@@ -289,9 +455,11 @@ class Phone:
 
     def pick_neutral(self, x, y):
         """Make the place at x, y (0 to 1) neutral grey."""
-        h, w = self.base.shape[:2]
+        self._frame()
+        img = self.small if self.framing else self.work
+        h, w = img.shape[:2]
         ix, iy, r = int(min(max(x, 0), 1) * (w - 1)), int(min(max(y, 0), 1) * (h - 1)), max(3, w // 400)
-        part = C.to_float(self.base[max(0, iy - r):iy + r + 1, max(0, ix - r):ix + r + 1])
+        part = C.to_float(img[max(0, iy - r):iy + r + 1, max(0, ix - r):ix + r + 1])
         gains = C.pick_neutral(part, part.shape[1] // 2, part.shape[0] // 2, r)
         self.edit["params"].update(wb=[float(g) for g in gains], temp=0, tint=0)
         return self._done()
@@ -314,36 +482,46 @@ class Phone:
     def _steps(self, quick=False):
         """The recipe and what it measures on the photo, worked out once per change. quick: measured on a
         smaller copy, while a slider moves."""
+        self._frame()
         if self._recipe is None:
             self._recipe = C.build_steps(self.edit["params"], self.edit["steps"], self.headroom), {}
         steps, measured = self._recipe
         if quick not in measured:
             h, w = self.base.shape[:2]
-            part = json.dumps([C.measured_part(steps), self.loaded], default=str)
+            part = json.dumps([C.measured_part(steps), self._framed], default=str)
             if self._measured.get(quick, ("", None))[0] != part:
                 img = _shrunk(self.analysis, 400) if quick else self.analysis
-                self._measured[quick] = part, C.measure(steps, img, w, C.mask_context(self.edit["params"], w, h, None))
-            measured[quick] = self._measured[quick][1]
+                where = C.mask_context(self.edit["params"], w, h, LN.focal35(self.meta))
+                self._measured[quick] = part, C.measure(steps, img, self._size()[0], where)
+            measured[quick] = dict(self._measured[quick][1])
+            if self.edit["params"]["nr_lum"] or self.edit["params"]["nr_color"]:
+                if self.noise is None:
+                    self.noise = LN.noise_model(self.base, self.meta)
+                measured[quick]["nlf"] = self.noise
         return steps, measured[quick]
+
+    def _coloured(self, img, steps, ctx):
+        """A small copy of what is on the screen, in the photo's colours."""
+        w, h = self.base.shape[1::-1] if self.framing else self._size()
+        return C.run_steps_banded(C.to_float(img), steps, dict(ctx, scale=img.shape[1] / w, full_width=w, full_height=h, origin=(0, 0)))
 
     def preview(self, quick=False):
         steps, ctx = self._steps(quick)
-        img = self.quick if quick else self.small
-        ctx = dict(ctx, scale=img.shape[1] / self.base.shape[1], origin=(0, 0))
-        return _jpeg(C.run_steps_banded(C.to_float(img), steps, ctx), 85 if quick else 92)
+        return _jpeg(self._coloured(self.quick if quick else self.small, steps, ctx), 85 if quick else 92)
 
     def original(self):
         """The photo before any colouring (only its exposure is right)."""
+        self._frame()
         steps = C.build_steps(dict(C.default_params(), gamut=self.edit["params"]["gamut"]), [], self.headroom)
-        ctx = C.measure(steps, self.analysis, self.base.shape[1])
-        return _jpeg(C.run_steps_banded(C.to_float(self.small), steps, dict(ctx, scale=self.small.shape[1] / self.base.shape[1],
-                                                                            origin=(0, 0))))
+        return _jpeg(self._coloured(self.small, steps, C.measure(steps, self.analysis, self._size()[0])))
 
     def area(self, x0, y0, x1, y1, pixels):
         """The part between x0, y0 and x1, y1 (0 to 1) sharp enough for a screen `pixels` wide:
         ([x0, y0, x1, y1] really shown, its JPEG)."""
-        h, w = self.base.shape[:2]
         steps, ctx = self._steps()
+        if self.framing:
+            raise RuntimeError("the crop is being chosen")
+        h, w = self.work.shape[:2]
         n = max(1, int((x1 - x0) * w / max(pixels, 1)))            # blocks of n x n of the photo's pixels
         while max((x1 - x0) * w, (y1 - y0) * h) / n > TILE:
             n += 1
@@ -352,7 +530,7 @@ class Phone:
         c, d = min(sw, max(a + 1, int(x1 * sw + 1))), min(sh, max(b + 1, int(y1 * sh + 1)))
         m = min(300, C.step_margin(steps, w, 1 / n)) + 2
         l, t, r, u = max(0, a - m), max(0, b - m), min(sw, c + m), min(sh, d + m)
-        part = self.base[t * n:u * n, l * n:r * n]
+        part = self.work[t * n:u * n, l * n:r * n]
         if n > 1:
             part = cv2.resize(part, (r - l, u - t), interpolation=cv2.INTER_AREA)
         out = C.run_steps_banded(C.to_float(part), steps, dict(ctx, scale=1 / n, full_width=w, full_height=h, origin=(l, t)))
@@ -361,26 +539,27 @@ class Phone:
     def look_picture(self, name):
         """A small picture of the photo in this look."""
         params, steps = look_params(ALL_LOOKS[name], self.edit["params"])
-        small = _shrunk(self.analysis, THUMB)
+        self._frame()
+        small, (w, h) = _shrunk(self.analysis, THUMB), self._size()
         steps = C.build_steps(params, steps, self.headroom)
-        ctx = C.measure(steps, small, self.base.shape[1])
-        return _jpeg(C.run_steps(small.copy(), steps, dict(ctx, scale=small.shape[1] / self.base.shape[1],
-                                                           full_width=self.base.shape[1], origin=(0, 0))), 80)
+        ctx = C.measure(steps, small, w)
+        return _jpeg(C.run_steps(small.copy(), steps, dict(ctx, scale=small.shape[1] / w, full_width=w, full_height=h,
+                                                           origin=(0, 0))), 80)
 
     def thumbnail(self):
-        """The photo as it is now, for the list of recent photos."""
-        return _jpeg(_shrunk(cv2.imdecode(_np(self.preview(True)), cv2.IMREAD_COLOR)[..., ::-1].copy(), 480), 85)
+        """The finished photo as it is now, for the list of recent photos."""
+        steps, ctx = self._steps()
+        small, (w, h) = _shrunk(self.analysis, 480), self._size()
+        return _jpeg(C.run_steps_banded(small.copy(), steps, dict(ctx, scale=small.shape[1] / w, full_width=w, full_height=h,
+                                                                  origin=(0, 0))), 85)
 
     # ---- saving
     def save(self, out, long_edge=0, quality=95, place=True):
         """The whole photo as a JPEG, by the same work as Save on the PC. place: keep where it was taken."""
+        if self.work is not self.base:
+            self._unframe()                                    # made again after it: less memory now
         with _Watch() as w:
             done = B.render(self.base, self.edit["params"], self.edit["steps"], self.path, self.headroom)
             done = B.resize_long(done, int(long_edge))
             EO.save_photo(Path(out), done, self.path, dict(EO.DEFAULTS, meta="all" if place else "camera"), int(quality))
         return json.dumps(w.result(bytes=os.path.getsize(out), width=done.shape[1], height=done.shape[0]))
-
-
-def _np(data):
-    import numpy as np
-    return np.frombuffer(data, np.uint8)

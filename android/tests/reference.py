@@ -29,6 +29,11 @@ CASES = [                                    # what to call on the engine after 
      ["slide", "foliage_hue", 15.0]],
     [["use_filter", "590"], ["pick_neutral", 0.5, 0.8], ["swap", "Red <> Blue"], ["switch", "auto_levels", True]],
     [["clean", "High quality"], ["use_look", "Film - Kodak Portra 400"], ["slide", "ranges.Reds.sat", -40.0]],
+    [["use_look", "Swap + infrared film glow (LifePixel film glow)"], ["aspect", "3:2"], ["crop", 0.1, 0.15, 0.85, 0.9],
+     ["slide", "angle", 4.0], ["slide", "persp_v", 5.0], ["curve", "rgb", "[[0, 12], [110, 140], [255, 248]]"]],
+    [["slide", "vignette", -40.0], ["slide", "halation", 40.0], ["slide", "grain", 40.0], ["slide", "clarity", 30.0],
+     ["slide", "dehaze", 25.0], ["slide", "sharpen", 60.0], ["slide", "nr_lum", 40.0], ["slide", "nr_color", 40.0],
+     ["slide", "defringe", 30.0], ["slide", "grade.shadows.0", 220.0], ["slide", "grade.shadows.1", 50.0]],
 ]
 
 

@@ -9,7 +9,7 @@ from . import batch as BT
 from . import core
 from .core import C, F, R
 from .batch import DT_BASE_EV, RAW_ENGINES  # noqa: F401  (used by the parts)
-from .recipe import SWAPS, RETOUCH, PER_PHOTO, LOOK_DETAIL, CAMERA, DETAIL  # noqa: F401
+from .recipe import ASPECTS, CURVE_NAMES, GRADE_ZONES, SWAPS, RETOUCH, PER_PHOTO, LOOK_DETAIL, CAMERA, DETAIL  # noqa: F401
 from .widgets import set_tip
 
 PANEL_MIN = 300                  # the settings on the right are at least this wide
@@ -24,8 +24,6 @@ def lens_key(params, dust):
 # applying a look keeps the photo's own settings and its camera / lens settings; detail and tone
 # settings are kept only when the look doesn't have its own (built-in looks don't)
 KEEP_ON_LOOK = PER_PHOTO + DETAIL
-ASPECTS = {"Original": "orig", "Free": None, "1:1": 1.0, "3:2": 1.5, "2:3": 2 / 3, "4:3": 4 / 3, "3:4": 0.75,
-           "5:4": 1.25, "4:5": 0.8, "16:9": 16 / 9, "9:16": 9 / 16, "2:1": 2.0}
 SPOT_KINDS = {"Heal": "heal", "Clone": "clone", "Dust shadow": "dust", "Red eye": "eye"}
 NO_SOURCE = ("dust", "eye")            # these copy nothing from elsewhere
 TONE_CURVES = {"Clip (as before)": "clip", "Sigmoid (darktable-style)": "sigmoid", "Soft highlights": "soft"}
@@ -124,8 +122,6 @@ def _tip(row, text):
     for wdg in row.widgets()[:2]:
         set_tip(wdg, text + "\n\nDouble-click to reset.")
     return row
-GRADE_ZONES = {"shadows": "Shadows", "mid": "Midtones", "high": "Highlights", "all": "Everything"}
-CURVE_NAMES = {"rgb": "All", "r": "Red", "g": "Green", "b": "Blue"}
 POINT_SLIDERS = (("Range", "range", 1, 100, "{:.0f}"), ("Hue", "hue", -180, 180, "{:+.0f}°"),
                  ("Saturation", "sat", -100, 100, "{:+.0f}"), ("Lightness", "light", -100, 100, "{:+.0f}"))
 MOST_POINTS = 8

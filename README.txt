@@ -23,6 +23,14 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.29
+  Unveil for Android: more of Develop
+  - Crop: drag the corners or edges, choose a shape, straighten and tilt, by hand or automatically.
+  - Curves for all colours, red, green and blue, and colour grading for shadows, midtones and
+    highlights.
+  - Glow, halation, grain, vignette, clarity, texture, dehaze, sharpening, noise and coloured edges.
+  - Nothing changes in the PC program.
+
 New in 1.28
   Unveil for Android, a first version
   - Open a RAW photo or a JPEG on the phone, clean it, choose a look or swap channels, change

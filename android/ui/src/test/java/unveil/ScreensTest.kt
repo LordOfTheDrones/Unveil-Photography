@@ -165,7 +165,7 @@ class ScreensTest {
     @Test
     fun cleaningAndFilter() {
         open()
-        screen.runOnUiThread { model.show(Tab.CLEAN) }
+        screen.runOnUiThread { model.show(Tab.DETAIL) }
         tap("Off")
         settle()
         assertEquals("Off", model.edit!!.cleaning)
@@ -178,6 +178,87 @@ class ScreensTest {
         assertEquals("590", model.edit!!.filter)
         assertEquals("LifePixel Super Color 590nm", model.edit!!.whiteBalance)
         shot("12 filter")
+    }
+
+    @Test
+    fun crop() {
+        open()
+        val whole = model.edit!!.width to model.edit!!.height
+        screen.runOnUiThread { model.show(Tab.CROP) }
+        settle()
+        assertTrue(model.edit!!.framing)
+        shot("20 crop")
+        val box = screen.onNode(hasContentDescription("The crop", substring = true))
+        box.performTouchInput { swipe(Offset(width - 45f, center.y), Offset(width * 0.7f, center.y)) }
+        settle()
+        val e = model.edit!!
+        assertTrue("${e.width}", e.width in whole.first / 2 until whole.first * 9 / 10)
+        assertEquals("the shape stays", whole.first.toFloat() / whole.second, e.width.toFloat() / e.height, 0.01f)
+        assertNull(model.framing)
+        screen.onNodeWithText("1:1").performScrollTo().performClick()
+        settle()
+        assertTrue(kotlin.math.abs(model.edit!!.width - model.edit!!.height) <= 1)
+        screen.onNode(hasContentDescription("Straighten")).performTouchInput { swipe(center, Offset(width * 0.6f, centerY)) }
+        settle()
+        assertTrue(model.edit!!.values["angle"]!! in 5f..12f)
+        shot("21 turned")
+        screen.runOnUiThread { model.show(Tab.EFFECTS) }
+        settle()
+        assertFalse(model.edit!!.framing)
+        assertEquals("the picture has the shape of the crop", 1f, model.picture!!.width.toFloat() / model.picture!!.height, 0.01f)
+        assertEquals(1f, model.original!!.width.toFloat() / model.original!!.height, 0.01f)
+        shot("22 cropped")
+        screen.runOnUiThread { model.show(Tab.CROP) }
+        settle()
+        screen.onNodeWithText("Reset crop").performScrollTo().performClick()
+        settle()
+        assertEquals(whole, model.edit!!.width to model.edit!!.height)
+        screen.onNodeWithContentDescription("Back to the start").performClick()
+        settle()
+        assertEquals(Tab.LOOKS, model.tab)
+    }
+
+    @Test
+    fun cropByHand() {
+        val room = androidx.compose.ui.geometry.Size(300f, 200f)
+        val box = androidx.compose.ui.geometry.Rect(50f, 50f, 200f, 150f)
+        fun check(x: Int, y: Int, by: Offset, ratio: Float) = dragged(box, Hold(x, y), by, room, ratio, 20f).also {
+            assertTrue("$it", it.left >= -0.01f && it.top >= -0.01f && it.right <= 300.01f && it.bottom <= 200.01f && it.width >= 19.9f)
+            if (ratio > 0) assertEquals(ratio, it.width / it.height, 0.01f)
+        }
+        assertEquals(Offset(150f, 100f), check(0, 0, Offset(900f, 900f), 0f).topLeft)
+        assertEquals(Offset(200f, 150f), check(-1, -1, Offset(-30f, -900f), 1.5f).bottomRight)
+        for (x in -1..1) for (y in -1..1) for (dx in listOf(-500f, -20f, 15f, 500f)) for (dy in listOf(-500f, 10f, 500f))
+            for (ratio in listOf(0f, 1.5f)) check(x, y, Offset(dx, dy), ratio)
+        assertEquals(Hold(1, 0), holdAt(box, Offset(205f, 100f), 20f))
+        assertEquals(Hold(0, 0), holdAt(box, Offset(120f, 100f), 20f))
+        assertNull(holdAt(box, Offset(5f, 5f), 20f))
+    }
+
+    @Test
+    fun curves() {
+        // as curve_table in engine/ir_grade.py draws it
+        val line = listOf(Point(0f, 10f), Point(60f, 40f), Point(150f, 200f), Point(255f, 240f))
+        for ((x, y) in listOf(0f to 10.000f, 20f to 14.434f, 60f to 40.000f, 100f to 109.708f, 149f to 199.326f, 200f to 227.326f, 254f to 239.995f))
+            assertEquals(y, curveAt(line, x), 0.05f)
+        open()
+        screen.runOnUiThread { model.show(Tab.CURVES) }
+        settle()
+        val curve = screen.onNode(hasContentDescription("Curve"))
+        curve.performTouchInput { swipe(center, Offset(center.x, height * 0.3f)) }
+        settle()
+        assertEquals(3, model.edit!!.curves["rgb"]!!.size)
+        assertTrue(model.edit!!.curves["rgb"]!![1].y > 160)
+        assertNull(model.bending)
+        tap("Blue")
+        curve.performTouchInput { swipe(Offset(width * 0.3f, height * 0.7f), Offset(width * 0.35f, height * 0.85f)) }
+        shot("23 curves")
+        tap("Remove point")
+        settle()
+        assertEquals(2, model.edit!!.curves["b"]!!.size)
+        screen.onNodeWithContentDescription("Undo").performClick()
+        settle()
+        assertEquals(3, model.edit!!.curves["b"]!!.size)
     }
 
     @Test
