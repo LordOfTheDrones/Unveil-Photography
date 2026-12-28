@@ -34,14 +34,16 @@ class SaveOptions(val longEdge: Int, val quality: Int, val place: Boolean)
  *  phone is turned. Screens read it and call it on the main thread; the engine works in the background. */
 class Model(private val context: Context, private val makeEngine: () -> Phone) {
     private val main = Handler(Looper.getMainLooper())
-    private val worker = Worker()
+    private val worker = Worker { now -> ui { updating = now } }
     private val photos = Photos(context)
     private val prefs = context.getSharedPreferences("unveil", Context.MODE_PRIVATE)
     private lateinit var engine: Phone                       // only used on the worker's thread
 
     var choices by mutableStateOf<Choices?>(null); private set
     var edit by mutableStateOf<Edit?>(null); private set     // null: no photo is open
-    var busy by mutableStateOf<String?>(null); private set   // a job to wait for, in words
+    private val jobs = mutableStateListOf<String>()
+    val busy get() = jobs.lastOrNull()                       // a job to wait for, in words
+    var updating by mutableStateOf(false); private set       // the photo on the screen is behind the settings
     var picture by mutableStateOf<Bitmap?>(null); private set
     var original by mutableStateOf<Bitmap?>(null); private set
     var area by mutableStateOf<Area?>(null); private set
@@ -84,7 +86,7 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
 
     /** Work that must be done, with words while it runs. */
     private fun job(words: String?, failed: (Throwable) -> Unit = {}, work: () -> Unit) {
-        if (words != null) busy = words
+        if (words != null) jobs.add(words)
         worker.run {
             try {
                 work()
@@ -92,7 +94,7 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
                 Log.e(TAG, words ?: "work", e)
                 ui { note = Note("${words ?: "That"} didn't work: ${plain(e)}"); failed(e) }
             }
-            if (words != null) ui { if (busy == words) busy = null }
+            if (words != null) ui { jobs.remove(words) }
         }
     }
 

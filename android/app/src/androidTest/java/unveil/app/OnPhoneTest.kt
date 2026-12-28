@@ -144,6 +144,7 @@ class OnPhoneTest {
         screen.onNodeWithText("Save").performClick()
         settle("save")
         screen.onAllNodesWithText("Save").onLast().performClick()
+        screen.waitUntil("Saving...", 5_000) { screen.onAllNodesWithText("Saving...").fetchSemanticsNodes().isNotEmpty() }
         screen.waitUntil("it is saved", 120_000) { model.note != null }
         settle("saved")
         val at = model.note!!.share

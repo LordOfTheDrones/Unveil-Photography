@@ -14,6 +14,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -61,6 +62,10 @@ class ScreensTest {
 
     private fun shot(name: String) {
         settle()
+        draw(name)
+    }
+
+    private fun draw(name: String) {
         val windows = screen.onAllNodes(isRoot()).fetchSemanticsNodes().map { (it.root as ViewRootForTest).view.rootView }.distinct()
         val picture = Bitmap.createBitmap(windows[0].width, windows[0].height, Bitmap.Config.ARGB_8888)
         screen.runOnUiThread {
@@ -259,6 +264,39 @@ class ScreensTest {
         screen.onNodeWithContentDescription("Undo").performClick()
         settle()
         assertEquals(3, model.edit!!.curves["b"]!!.size)
+    }
+
+    /** While `what` is held up these words are on the screen, and gone after it. */
+    private fun waits(words: String, picture: String, what: () -> Unit) {
+        val engine = (screen.activity.application as TestApp).engine
+        val hold = java.util.concurrent.CountDownLatch(1)
+        engine.hold = hold
+        try {
+            what()
+            screen.waitUntil(words, 10_000) { screen.onAllNodes(hasText(words)).fetchSemanticsNodes().isNotEmpty() }
+            draw(picture)
+        } finally {
+            engine.hold = null
+            hold.countDown()
+        }
+        settle()
+        screen.waitUntil("$words is gone", 10_000) { screen.onAllNodes(hasText(words)).fetchSemanticsNodes().isEmpty() }
+    }
+
+    @Test
+    fun messagesWhileItWorks() {
+        settle()
+        waits("Opening...", "30 opening") { screen.runOnUiThread { model.open(photo) } }
+        waits("Updating the photo...", "31 updating") { tap(model.choices!!.looks[1].name) }
+        waits("Updating the photo...", "32 crop") { screen.runOnUiThread { model.show(Tab.CROP) } }
+        screen.runOnUiThread { model.show(Tab.DETAIL) }
+        settle()
+        waits("Cleaning...", "33 cleaning") { tap("High quality") }
+        waits("Updating the photo...", "34 undo") { screen.onNodeWithContentDescription("Undo").performClick() }
+        waits("Saving...", "35 saving") {
+            tap("Save")
+            screen.onAllNodes(hasText("Save")).onLast().performClick()
+        }
     }
 
     @Test

@@ -13,9 +13,14 @@ class ComputerEngine(folder: File) : Phone {
     private val to = process.outputStream.bufferedWriter()
     private val from = process.inputStream.bufferedReader()
 
+    /** Wait for this before every call, as if the work took long (for the test of the messages). */
+    @Volatile
+    var hold: java.util.concurrent.CountDownLatch? = null
+
     override fun choices() = call("choices") as String
 
     override fun call(method: String, vararg args: Any): Any {
+        hold?.await()
         to.write(JSONObject().put("method", method).put("args", JSONArray(args.toList())).toString() + "\n")
         to.flush()
         val a = JSONObject(from.readLine() ?: error("the engine stopped"))

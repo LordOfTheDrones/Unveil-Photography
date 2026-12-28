@@ -11,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -52,9 +53,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 /** Everything on the screen: the start screen, or the open photo with its tools. */
 @Composable
@@ -83,11 +88,29 @@ fun App(model: Model) = UnveilTheme {
 @Composable
 private fun Busy(words: String, overPhoto: Boolean) {
     Box(Modifier.fillMaxSize().background(Skin.background.copy(alpha = if (overPhoto) 0.55f else 0.85f)).noTouch(), Alignment.Center) {
-        Surface(shape = MaterialTheme.shapes.medium, color = Skin.panel) {
-            Row(Modifier.padding(20.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
-                Text("$words...")
-            }
+        Waiting(words)
+    }
+}
+
+/** Over the photo while it catches up with a change, when that takes long enough to notice. Everything still works. */
+@Composable
+private fun BoxScope.Updating(model: Model) {
+    var shown by remember { mutableStateOf(false) }
+    val now = model.updating && model.busy == null
+    LaunchedEffect(now) {
+        delay(if (now) 300 else 150)             // no flicker: not for quick changes, and not off between two steps of one
+        shown = now
+    }
+    if (shown && model.busy == null) Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp)) { Waiting("Updating the photo") }
+}
+
+@Composable
+private fun Waiting(words: String) {
+    Surface(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, shape = MaterialTheme.shapes.extraLarge, color = Skin.field,
+        shadowElevation = 6.dp) {
+        Row(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.5.dp)
+            Text("$words...", style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -156,7 +179,7 @@ private fun Editor(model: Model) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val side = minOf(maxWidth * 0.45f, 400.dp)
             if (maxWidth > maxHeight) Row {
-                PhotoView(model, Modifier.weight(1f).fillMaxHeight())
+                Box(Modifier.weight(1f).fillMaxHeight()) { PhotoView(model, Modifier.fillMaxSize()); Updating(model) }
                 Column(Modifier.width(side).fillMaxHeight().background(Skin.panel)) {
                     Tabs(model)
                     Panel(model, Modifier.fillMaxSize())
@@ -164,7 +187,7 @@ private fun Editor(model: Model) {
             } else {
                 val room = minOf(maxHeight * 0.42f, 340.dp)
                 Column {
-                    PhotoView(model, Modifier.weight(1f).fillMaxWidth())
+                    Box(Modifier.weight(1f).fillMaxWidth()) { PhotoView(model, Modifier.fillMaxSize()); Updating(model) }
                     Column(Modifier.fillMaxWidth().background(Skin.panel)) {
                         Tabs(model)
                         Panel(model, Modifier.fillMaxWidth().height(room))
