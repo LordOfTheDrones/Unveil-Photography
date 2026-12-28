@@ -11262,11 +11262,12 @@ def _wording_texts():
                 b = len(e.text.rstrip())
                 want[e.id] = e.text[:b] + ", in quite a few more words than before" + ("" if e.inside or e.style == "bat" else ' and "it\'s" quoted') + e.text[b:]
         src = T.read(PROG, file)
+        crlf = "\r\n" in src                                     # (Git on Windows may give every file these)
         new = T.change(file, src, want)                          # (it checks that nothing else is different)
         again = T.find(PROG, {file: new})
         bare = lambda t: re.sub(r"\{[^{}]*\}", "{}", t)          # (a choice's own words name its token)
         assert {bare(e.text) for e in again if e.file == file} >= {bare(t) for t in want.values()}, file
-        assert new.count("\r\n") == src.count("\r\n") and (not file.startswith("setup/") or new.isascii())
+        assert new.count("\r\n") == new.count("\n") * crlf and (not file.startswith("setup/") or new.isascii())
         changed += len(want)
     e = by["Open {files} photos in GIMP at once?"][0]
     assert T.problems(e, "Open {file} photos?")[0] and T.problems(e, "Open } photos?")[0] and "{files}" in T.problems(e, "Open them?")[1]

@@ -294,6 +294,7 @@ $('save').onclick = () => { const a = el('a'); a.href = '/unveil-wording.json'; 
 const flush = async () => { for (const [id, s] of [...saving]) await save(by.get(id), s.value); };
 async function whole(what, note) {
   for (const b of ['put', 'take']) $(b).disabled = true;
+  $('boxsaid').textContent = 'Working on it: a few seconds...';
   const a = await ask(what); if (a.error) return changes(a.error);
   await start(); changes(note(a.n));
 }

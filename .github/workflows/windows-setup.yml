@@ -61,8 +61,24 @@ jobs:
         run: |
           echo ["wording editor: finds the texts and leaves the rest alone; new wording changes nothing else in the code", "wording editor: changes are kept, put into the code and taken out again; other websites can't reach it", "wording editor: the pictures show Unveil with the new wording (needs Qt)"]> "%RUNNER_TEMP%\only.json"
           set /p PY=<setup\python_path.txt
-          "%PY%" tests\run_tests.py --only "%RUNNER_TEMP%\only.json" || exit /b 1
           "%PY%" tests\wording_pictures.py "%RUNNER_TEMP%\shots"
+          set BAD=%ERRORLEVEL%
+          "%PY%" tests\run_tests.py --only "%RUNNER_TEMP%\only.json" || exit /b 1
+          exit /b %BAD%
+      - name: The wording editor's page, started as people start it
+        shell: powershell
+        working-directory: Unveil folder
+        run: |
+          $p = Start-Process cmd -ArgumentList '/c tools\Edit_wording.bat --quiet' -PassThru
+          $said = "no answer"
+          foreach ($i in 1..40) {
+            Start-Sleep 1
+            try { $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/ -TimeoutSec 5; $said = $r.StatusCode; break } catch { }
+          }
+          taskkill /T /F /PID $p.Id | Out-Null
+          "The page: $said"
+          if ($said -ne 200) { exit 1 }
+          exit 0
       - name: The pictures, as text in this log
         if: always()
         shell: powershell
