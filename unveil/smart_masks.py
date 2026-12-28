@@ -19,7 +19,8 @@ from . import core, models
 
 _AILIA = "https://storage.googleapis.com/ailia-models/segment-anything-2.1/"
 PACK = models.Pack("masks", "Smart masks", (
-    models.File(S.SKY_MODEL, "", "54bbc88ccd6282ce5af494b882df5f80810dc1d0ff843d3fbb49e1689130e528", 12488619),
+    models.File(S.SKY_MODELS[0], "", "54bbc88ccd6282ce5af494b882df5f80810dc1d0ff843d3fbb49e1689130e528", 12488619),
+    models.File(S.SKY_MODELS[1], "", "12bc4ecbd4c2b8eea1b3fc8c71dad23c09dd914378173fd4e1bd0653bb1a0444", 12488619),
     models.File(S.SUBJECT_MODEL, "https://github.com/danielgatis/rembg/releases/download/v0.0.0/silueta.onnx",
                 "75da6c8d2f8096ec743d071951be73b4a8bc7b3e51d9a6625d63644f90ffeedb", 44173029),
     models.File(S.OBJECT_MODELS[0], _AILIA + "image_encoder_hiera_t_2.1.onnx",
@@ -30,10 +31,10 @@ PACK = models.Pack("masks", "Smart masks", (
                 "06e2b968c94398578825347389bb59653016ebf2e0abee59eb614f0301356643", 16940065)),
     licence="Apache 2.0 (subject and objects), AGPL-3.0 (sky, ships with Unveil)",
     credit="Subject: Silueta, a smaller U-2-Net (Xuebin Qin and others). Objects: Segment Anything 2.1 by Meta, "
-           "converted by axinc-ai. Sky: YOLO26 by Ultralytics.",
+           "converted by axinc-ai. Sky: YOLO26 by Ultralytics, for nights trained further for Unveil.",
     link="https://github.com/xuebinqin/U-2-Net  https://github.com/facebookresearch/sam2  "
          "https://github.com/ultralytics/ultralytics")
-NEEDS = {"sky": (S.SKY_MODEL,), "subject": (S.SUBJECT_MODEL,), "background": (S.SUBJECT_MODEL,), "object": S.OBJECT_MODELS}
+NEEDS = {"sky": S.SKY_MODELS, "subject": (S.SUBJECT_MODEL,), "background": (S.SUBJECT_MODEL,), "object": S.OBJECT_MODELS}
 NAMES = {"sky": "Sky", "subject": "Subject", "background": "Background", "object": "Object"}
 
 

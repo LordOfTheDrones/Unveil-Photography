@@ -133,6 +133,7 @@ One pass over what feels slow in the whole program, measured on Windows before a
 - [x] Crop, straighten and tilt, curves, colour grading, effects and detail (1.30, M)
 - [x] Masks (brush, gradient, ellipse, range) and retouching (1.30, L)
 - [x] Smart masks: sky, subject, background and objects (1.31, M)
+- [x] A sky mask that works on photos taken at night, on the phone and on the PC (1.32, M)
 - [ ] The rest of Develop: the tone equalizer, single colours, protecting skin, lens correction (L)
 - [ ] The Library: folders, ratings and keywords (L)
 - [ ] Saving as TIFF or HDR, and more than one photo at once (M)

@@ -22,7 +22,7 @@ from collections import OrderedDict
 import cv2
 import numpy as np
 
-SKY_MODEL = "sky_yolo26s_ade20k_fp16.onnx"
+SKY_MODELS = ("sky_yolo26s_ade20k_fp16.onnx", "sky_night_yolo26s_fp16.onnx")   # as it was made, and trained further on starry nights
 SUBJECT_MODEL = "silueta.onnx"
 OBJECT_MODELS = ("sam2.1_tiny_image.onnx", "sam2.1_tiny_prompt.onnx", "sam2.1_tiny_mask.onnx")
 KINDS = ("sky", "subject", "background", "object")
@@ -73,7 +73,7 @@ def _up(m, x):
 
 # ---------------------------------------------------------------- finding things
 def find_sky(x, run):
-    """0..1 mask of the sky. x: a working_copy()."""
+    """0..1 mask of the sky: all that either model finds. x: a working_copy()."""
     size, cls = 640, 2                                     # ADE20K's class number for sky
     g = cv2.cvtColor(balanced(x), cv2.COLOR_RGB2GRAY)
     h, w = g.shape
@@ -81,8 +81,13 @@ def find_sky(x, run):
     nh, nw = max(1, round(h * s)), max(1, round(w * s))
     page = np.full((size, size), 114 / 255, np.float32)
     page[:nh, :nw] = cv2.resize(g, (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
-    y = run(SKY_MODEL, {"images": np.repeat(page[None, None], 3, 1)})[0].reshape(size, size)
-    m = (y[:nh, :nw] == cls).astype(np.float32)
+    page = {"images": np.repeat(page[None, None], 3, 1)}
+    found = [run(name, page)[0].reshape(size, size)[:nh, :nw] == cls for name in SKY_MODELS]
+    m = np.logical_or(*found).astype(np.float32)
+    if 8 < nh < size:                                      # the last rows also see the grey beside the photo
+        m[-4:] = m[-5]
+    if 8 < nw < size:
+        m[:, -4:] = m[:, -5:-4]
     return redraw_edge(x, _up(cv2.GaussianBlur(m, (0, 0), 0.8), x))
 
 

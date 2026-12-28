@@ -90,7 +90,8 @@ class PythonEngine(context: Context) : Phone {
         // the files the engine reads itself come out of the app once after each update
         val folder = File(context.noBackupFilesDir, "shipped").apply { mkdirs() }
         val updated = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
-        for (name in listOf("hotpixels_D90.npz", "face_detection_yunet_2023mar.onnx", "sky_yolo26s_ade20k_fp16.onnx", "sam2.1_tiny_no_memory.npy")) {
+        for (name in listOf("hotpixels_D90.npz", "face_detection_yunet_2023mar.onnx", "sky_yolo26s_ade20k_fp16.onnx",
+            "sky_night_yolo26s_fp16.onnx", "sam2.1_tiny_no_memory.npy")) {
             val file = File(folder, name)
             if (file.lastModified() > updated) continue
             val part = File(folder, "part")

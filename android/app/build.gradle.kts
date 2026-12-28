@@ -35,7 +35,8 @@ val engine by tasks.registering(Sync::class) {
 }
 val data by tasks.registering(Sync::class) {
     from(program.resolve("hotpixels_D90.npz"), program.resolve("Models/face_detection_yunet_2023mar.onnx"),
-        program.resolve("Models/sky_yolo26s_ade20k_fp16.onnx"), program.resolve("Models/sam2.1_tiny_no_memory.npy"),
+        program.resolve("Models/sky_yolo26s_ade20k_fp16.onnx"), program.resolve("Models/sky_night_yolo26s_fp16.onnx"),
+        program.resolve("Models/sam2.1_tiny_no_memory.npy"),
         program.resolve("Models/sky_yolo26s_LICENSE.txt"), program.resolve("Models/sam2.1_LICENSE.txt"))
     from(program.resolve("LICENSE")) { rename { "LICENCE.txt" } }
     from(rootDir.resolve("LICENCES.txt"))

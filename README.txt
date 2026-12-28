@@ -23,6 +23,12 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.32
+  The sky mask works at night, in the PC program and in Unveil for Android
+  - A second model, trained for Unveil on photos turned into nights, finds starry skies and the
+    Milky Way, where the first often found nothing. Both come with Unveil (12 MB each).
+  - Masks you made before stay as they are. To find the sky again, make a new sky mask.
+
 New in 1.31
   Unveil for Android: smart masks
   - Masks > New mask finds the sky, the subject, the background, or an object you draw a box around
@@ -680,7 +686,8 @@ Credits
   SFace, by Yaoyao Zhong and others, from OpenCV Zoo, Apache 2.0 licence.
   Maps: Natural Earth (public domain)
   and, if turned on, (c) OpenStreetMap contributors (openstreetmap.org/copyright).
-  Sky masks: YOLO26 by Ultralytics, AGPL-3.0 (Models/sky_yolo26s_LICENSE.txt). Subject
+  Sky masks: YOLO26 by Ultralytics, one of the two trained further for Unveil, AGPL-3.0
+  (Models/sky_yolo26s_LICENSE.txt), with photos from Open Images (CC BY 2.0). Subject
   masks: Silueta / U-2-Net. Object masks: Segment Anything 2.1 by Meta. Both Apache 2.0.
   README.md lists the other sources.
   Unveil is not affiliated with or endorsed by Kolari Vision, LifePixel, Rob Shea,

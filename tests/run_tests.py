@@ -9511,14 +9511,14 @@ def _():
         S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready = real
 
 
-@check("Smart masks: the sky model that comes with Unveil is whole, and finds a sky (needs ONNX Runtime)")
+@check("Smart masks: the sky models that come with Unveil are whole, and find a sky by day and at night (needs ONNX Runtime)")
 def _():
     import hashlib
     import ir_smart as S
     from unveil import models as MD, smart_masks as SM
-    f = SM.PACK.files[0]
-    data = MD.path_of(f).read_bytes()
-    assert len(data) == f.size and hashlib.sha256(data).hexdigest() == f.sha256
+    for f in SM.PACK.files[:2]:
+        data = MD.path_of(f).read_bytes()
+        assert f.name in S.SKY_MODELS and len(data) == f.size and hashlib.sha256(data).hexdigest() == f.sha256
     assert S._no_memory().shape == (1, 256, 1, 1)
     if not MD.runtime_ready():
         raise _Skip("ONNX Runtime not installed here")
@@ -9529,6 +9529,16 @@ def _():
     img = np.where(yy < 240 + 25 * np.sin(xx / 70), 0.7 - 0.0006 * yy + 0.15 * soft, 0.08 + 0.3 * rough)
     m = S.find_sky(np.repeat(img[..., None], 3, 2).astype(np.float32), MD.run)
     assert m.shape == (400, 600) and m[:180].mean() > 0.8 and m[320:].mean() < 0.2, (m[:180].mean(), m[320:].mean())
+    # at night: stars and a band of the Milky Way over a dark ridge
+    h, w = 600, 900
+    yy, xx = np.mgrid[:h, :w].astype(np.float32)
+    ridge = 420 + 40 * np.sin(xx / 90) + 25 * np.sin(xx / 37)
+    stars = np.zeros((h, w), np.float32)
+    stars[rng.integers(0, h, 2500), rng.integers(0, w, 2500)] = rng.uniform(0.5, 6, 2500)
+    sky = 0.1 + 0.1 * yy / h + 0.12 * np.exp(-((xx - yy / 2 - 300) / 90) ** 2) + cv2.GaussianBlur(stars, (0, 0), 0.9)
+    img = np.clip(np.where(yy < ridge, sky, 0.015) + rng.normal(0, 0.008, (h, w)), 0, 1)
+    m = S.find_sky(np.repeat(img[..., None], 3, 2).astype(np.float32), MD.run)
+    assert m[yy < ridge].mean() > 0.9 and m[yy > ridge].mean() < 0.1, (m[yy < ridge].mean(), m[yy > ridge].mean())
 
 
 @check("Develop: smart mask buttons, picking an object, pasting to another photo, undo (needs Qt)")
