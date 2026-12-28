@@ -34,7 +34,7 @@ val engine by tasks.registering(Sync::class) {
     into(made.resolve("python"))
 }
 val data by tasks.registering(Sync::class) {
-    from(program.resolve("hotpixels_D90.npz"))
+    from(program.resolve("hotpixels_D90.npz"), program.resolve("Models/face_detection_yunet_2023mar.onnx"))
     from(program.resolve("LICENSE")) { rename { "LICENCE.txt" } }
     from(rootDir.resolve("LICENCES.txt"))
     into(made.resolve("assets"))

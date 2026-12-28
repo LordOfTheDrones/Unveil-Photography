@@ -19,8 +19,11 @@ class PythonEngine(context: Context) : Phone {
     private val phone: PyObject
 
     init {
-        val map = File(context.filesDir, "hotpixels_D90.npz")
-        context.assets.open(map.name).use { from -> map.outputStream().use { from.copyTo(it) } }
+        fun unpacked(name: String) = File(context.filesDir, name).also { file ->
+            context.assets.open(name).use { from -> file.outputStream().use { from.copyTo(it) } }
+        }
+        val map = unpacked("hotpixels_D90.npz")
+        unpacked("face_detection_yunet_2023mar.onnx")          // Find blemishes looks for it in this folder
         phone = module.callAttr("Phone", context.filesDir.path, map.path)
     }
 

@@ -1,5 +1,6 @@
 package unveil
 
+import androidx.compose.ui.geometry.Offset
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -47,6 +48,12 @@ class Choices(json: String) {
     val zones = j.getJSONArray("zones").objects { Group(it) }
     val aspects = j.getJSONArray("aspects").strings()
     val curves = j.getJSONArray("curves").objects { it.getString("tag") to it.getString("name") }
+    val spotKinds = j.getJSONArray("spot_kinds").objects { it.getString("tag") to it.getString("name") }
+    val tools = j.getJSONArray("tools").objects { Slider(it) }.associateBy { it.key }
+    val maskSliders = j.getJSONArray("mask_sliders").objects { Slider(it) }
+    val maskOwn = j.getJSONArray("mask_own").objects { Slider(it) }
+    val maskRange = j.getJSONArray("mask_range").objects { Slider(it) }
+    val channels = j.getJSONArray("channels").objects { it.getString("tag") to it.getString("name") }
     val amount = Slider(j.getJSONObject("amount"))
     val swapAmount = Slider(j.getJSONObject("swap_amount"))
     val switches = j.getJSONArray("switches").objects { it.getString("key") to it.getString("name") }
@@ -64,6 +71,25 @@ class Choices(json: String) {
     }
 
     fun section(name: String) = sections.first { it.name == name }
+}
+
+/** A removed spot, in pixels of the finished photo; the place it copies from, if it has one. */
+class Spot(j: JSONObject) {
+    val kind: String = j.getString("kind")
+    val at = Offset(j.getDouble("x").toFloat(), j.getDouble("y").toFloat())
+    val r = j.getDouble("r").toFloat()
+    val source = if (j.has("sx")) Offset(j.getDouble("sx").toFloat(), j.getDouble("sy").toFloat()) else null
+}
+
+/** Part of a photo with changes of its own. */
+class Mask(j: JSONObject) {
+    val name: String = j.getString("name")
+    val on = j.getBoolean("on")
+    val invert = j.getBoolean("invert")
+    val channel: String = j.getString("channel")
+    val strokes = j.getInt("strokes")
+    val shapes = j.getJSONArray("shapes").objects { Shape.of(it) }
+    val values: Map<String, Float> = j.getJSONObject("values").let { v -> v.keys().asSequence().associateWith { v.getDouble(it).toFloat() } }
 }
 
 /** The open photo and where its controls stand. */
@@ -98,6 +124,12 @@ class Edit(json: String) {
         c.keys().asSequence().associateWith { k -> c.getJSONArray(k).let { p ->
             List(p.length()) { i -> p.getJSONArray(i).let { Point(it.getDouble(0).toFloat(), it.getDouble(1).toFloat()) } } } }
     }
+
+    val spots = j.getJSONArray("spots").objects { Spot(it) }
+    val masks = j.getJSONArray("masks").objects { Mask(it) }
+
+    /** The spot or mask the change was about: -1 for none any more, null when it was about something else. */
+    val at: Int? = if (j.has("at")) j.getInt("at") else null
 
     /** What the engine has to say about the change, if anything. */
     val said: String = j.optString("said")

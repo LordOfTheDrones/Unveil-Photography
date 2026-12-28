@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
@@ -140,6 +141,29 @@ class OnPhoneTest {
         assertEquals(3, model.edit!!.curves["rgb"]!!.size)
         screen.runOnUiThread { model.show(Tab.EFFECTS) }
         settle("effects")
+
+        val photo = screen.onNode(hasContentDescription("The photo", substring = true))
+        screen.runOnUiThread { model.show(Tab.RETOUCH) }
+        settle()
+        photo.performTouchInput { down(center); up() }
+        settle()
+        assertEquals("heal", model.edit!!.spots.single().kind)
+        screen.onNodeWithText("Fill area").performClick()
+        photo.performTouchInput { swipe(center + Offset(-200f, 60f), center + Offset(-60f, 60f)) }
+        settle("retouch")
+        assertEquals("fill", model.edit!!.spots.last().kind)
+        screen.onNodeWithText("Find blemishes on faces").performScrollTo().performClick()
+        settle()
+        assertEquals("No face found", model.note!!.text)
+        screen.runOnUiThread { model.show(Tab.MASKS); model.addMask("gradient") }
+        settle()
+        photo.performTouchInput { swipe(center, center + Offset(120f, 60f)) }      // the middle of the gradient
+        settle("masks")
+        assertEquals(1, model.edit!!.masks.single().shapes.size)
+        screen.runOnUiThread { model.slidMask(model.choices!!.maskSliders[0], 0.8f) }
+        settle("mask")
+        assertTrue(!model.showMask)
+        screen.runOnUiThread { model.note = null }
 
         screen.onNodeWithText("Save").performClick()
         settle("save")

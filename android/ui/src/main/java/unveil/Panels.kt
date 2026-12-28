@@ -28,11 +28,18 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
@@ -58,7 +65,9 @@ fun Panel(model: Model, modifier: Modifier) {
                     Tab.CURVES -> Curves(model, choices, edit)
                     Tab.COLOUR -> Colour(model, choices, edit)
                     Tab.EFFECTS -> Effects(model, choices)
-                    else -> Detail(model, choices, edit)
+                    Tab.DETAIL -> Detail(model, choices, edit)
+                    Tab.RETOUCH -> Retouch(model, choices, edit)
+                    else -> Masks(model, choices, edit)
                 }
             }
         }
@@ -178,6 +187,86 @@ private fun Detail(model: Model, choices: Choices, edit: Edit) {
     choices.section("Detail").sliders.forEach { SliderRow(model, it) }
     Title("Noise and edges")
     choices.section("Noise").sliders.forEach { SliderRow(model, it) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Retouch(model: Model, choices: Choices, edit: Edit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+        (choices.spotKinds + ("fill" to "Fill area")).forEach { (tag, name) -> Chip(name, model.spotKind == tag) { model.useSpot(tag) } }
+    }
+    Hint(when (model.spotKind) {
+        "heal" -> "Tap each spot. It is healed with texture from the dashed circle; drag either circle to move it."
+        "clone" -> "Tap each spot. It is covered with an exact copy of the dashed circle; drag either circle to move it."
+        "dust" -> "Tap a shadow of dust on the sensor. Only the darkening goes, the detail under it stays."
+        "eye" -> "Tap a red or glowing pupil."
+        else -> "Paint over what should go."
+    } + " Two fingers zoom.")
+    val spot = edit.spots.getOrNull(model.spot)
+    if (model.spotKind == "fill") ToolSlider(model, choices, "fill")
+    else ToolSlider(model, choices, "spot") { if (spot != null && spot.kind != "fill") model.sizeSpot(model.spot) }
+    FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton({ model.removeSpot(model.spot) }, enabled = spot != null) { Text("Remove circle") }
+        if (spot?.kind == "fill") OutlinedButton({ model.fillAgain(model.spot) }) { Text("Fill another way") }
+        OutlinedButton({ model.findBlemishes() }) { Text("Find blemishes on faces") }
+        if (edit.spots.size > 1) OutlinedButton({ model.removeSpot(-1) }) { Text("Remove all ${edit.spots.size}") }
+    }
+}
+
+/** A slider of the app's own (Choices.tools). */
+@Composable
+private fun ToolSlider(model: Model, choices: Choices, key: String, done: () -> Unit = {}) =
+    SliderRow(choices.tools.getValue(key), model.tool(key), { model.setTool(key, it) }) { typed -> typed?.let { model.setTool(key, it) }; done() }
+
+private val NEW_MASKS = listOf("brush" to "Brush", "gradient" to "Gradient", "ellipse" to "Ellipse", "range" to "Brightness or colour")
+
+@Composable
+private fun Masks(model: Model, choices: Choices, edit: Edit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+        AddMenu("New mask", NEW_MASKS) { model.addMask(it) }
+        edit.masks.forEachIndexed { i, m -> Chip(if (m.on) m.name else "${m.name} (off)", i == model.mask) { model.chooseMask(i) } }
+    }
+    val mask = edit.masks.getOrNull(model.mask)
+    if (mask == null) {
+        Hint("A mask changes only part of the photo: what you paint, a gradient, an ellipse, or a range of brightness or colour.")
+        return
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+        Finger.entries.forEach { f ->
+            if (f != Finger.MOVE || mask.shapes.isNotEmpty()) Chip(f.label, model.finger == f) { model.finger = f }
+        }
+        AddMenu("Add shape", NEW_MASKS.subList(1, 3)) { model.addShape(it) }
+    }
+    if (model.finger != Finger.MOVE) listOf("brush", "soft", "flow").forEach { ToolSlider(model, choices, it) }
+    SwitchRow("Show the mask in red", model.showMask) { model.showMask(it) }
+    choices.maskSliders.forEach { MaskSlider(model, it) }
+    Title("The mask")
+    choices.maskOwn.forEach { MaskSlider(model, it) }
+    ChoiceRow("Only where", choices.channels.first { it.first == mask.channel }.second, choices.channels.map { it.second }) {
+        model.maskChannel(choices.channels[it].first)
+    }
+    if (mask.channel != "none") choices.maskRange.forEach { MaskSlider(model, it) }
+    SwitchRow("Everywhere else instead", mask.invert) { model.switchMask("invert", it) }
+    SwitchRow("Use this mask", mask.on) { model.switchMask("on", it) }
+    Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+        OutlinedButton({ model.removeMask() }) { Text("Remove mask") }
+        if (mask.shapes.any { it.at == model.shape }) OutlinedButton({ model.removeShape() }) { Text("Remove shape") }
+    }
+}
+
+@Composable
+private fun MaskSlider(model: Model, slider: Slider) =
+    SliderRow(slider, model.maskValue(slider), { model.slideMask(slider, it) }) { model.slidMask(slider, it ?: model.maskValue(slider)) }
+
+@Composable
+private fun AddMenu(name: String, what: List<Pair<String, String>>, add: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        AssistChip({ open = true }, { Text("+ $name") })
+        DropdownMenu(open, { open = false }) {
+            what.forEach { (tag, label) -> DropdownMenuItem({ Text(label) }, { open = false; add(tag) }) }
+        }
+    }
 }
 
 @Composable

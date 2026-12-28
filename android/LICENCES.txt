@@ -11,6 +11,7 @@ Adobe DNG SDK 1.4, Copyright (c) 2005 Adobe Systems Incorporated (MIT licence).
 Its source, as used here, is in rawpy 0.28.0 on https://pypi.org/project/rawpy (external/LibRaw).
 
 OpenCV 5.0, https://opencv.org: Apache License 2.0. Built for Android by the Flet project, https://flet.dev
+YuNet, the face finder of Find blemishes, https://github.com/opencv/opencv_zoo: Copyright (c) 2020 Shiqi Yu, MIT licence.
 NumPy 2.5, https://numpy.org: Copyright (c) 2005-2026 NumPy Developers, BSD 3-Clause licence.
 Pillow 13, https://python-pillow.github.io: Copyright (c) 2010 Jeffrey A. Clark and contributors, and
 Copyright (c) 1995-2011 Fredrik Lundh and contributors, MIT-CMU licence.
@@ -36,7 +37,7 @@ PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR B
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
 OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-MIT licence (Chaquopy, Adobe DNG SDK; Pillow's is alike)
+MIT licence (Chaquopy, YuNet, Adobe DNG SDK; Pillow's is alike)
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
 documentation files (the "Software"), to deal in the Software without restriction, including without limitation
 the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and

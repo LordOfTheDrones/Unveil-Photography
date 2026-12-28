@@ -266,6 +266,192 @@ class ScreensTest {
         assertEquals(3, model.edit!!.curves["b"]!!.size)
     }
 
+    private val photoView get() = screen.onNode(hasContentDescription("The photo", substring = true))
+
+    /** Where a part of the photo (0 to 1) is in the view, while it isn't zoomed. */
+    private fun androidx.compose.ui.test.TouchInjectionScope.on(x: Float, y: Float): Offset {
+        val e = model.edit!!
+        val fit = minOf(width.toFloat() / e.width, height.toFloat() / e.height)
+        return Offset((width - e.width * fit) / 2 + x * e.width * fit, (height - e.height * fit) / 2 + y * e.height * fit)
+    }
+
+    private fun assertAt(x: Float, y: Float, at: Offset) {
+        val e = model.edit!!
+        assertEquals("across", x, at.x / e.width, 0.02f)
+        assertEquals("down", y, at.y / e.height, 0.02f)
+    }
+
+    @Test
+    fun retouch() {
+        open()
+        screen.runOnUiThread { model.show(Tab.RETOUCH) }
+        settle()
+        screen.onNodeWithText("Remove circle").assertIsNotEnabled()
+        photoView.performTouchInput { down(on(0.4f, 0.5f)); up() }
+        shot("40 heal")
+        val healed = model.edit!!.spots.single()
+        assertEquals("heal", healed.kind)
+        assertAt(0.4f, 0.5f, healed.at)
+        assertNotNull(healed.source)
+        assertEquals(0, model.spot)
+
+        // the circle, then the place it copies from, are dragged; its size follows the slider
+        photoView.performTouchInput { swipe(on(0.4f, 0.5f), on(0.6f, 0.4f)) }
+        settle()
+        assertAt(0.6f, 0.4f, model.edit!!.spots.single().at)
+        val from = model.edit!!.spots[0].source!!
+        val e = model.edit!!
+        photoView.performTouchInput { swipe(on(from.x / e.width, from.y / e.height), on(0.3f, 0.3f)) }
+        settle()
+        assertAt(0.3f, 0.3f, model.edit!!.spots.single().source!!)
+        assertAt(0.6f, 0.4f, model.edit!!.spots.single().at)
+        screen.onNode(hasContentDescription(model.choices!!.tools.getValue("spot").name)).performTouchInput { swipe(center, Offset(width * 0.8f, centerY)) }
+        settle()
+        assertTrue(model.edit!!.spots[0].r > healed.r)
+        assertEquals(model.tool("spot") / 100 * model.edit!!.wholeWidth, model.edit!!.spots[0].r, 2f)
+
+        // two fingers zoom and add nothing
+        photoView.performTouchInput {
+            down(0, center - Offset(60f, 0f)); down(1, center + Offset(60f, 0f))
+            repeat(10) { updatePointerBy(0, Offset(-20f, 0f)); updatePointerBy(1, Offset(20f, 0f)); move() }
+            up(0); up(1)
+        }
+        settle()
+        screen.mainClock.advanceTimeBy(400)
+        settle()
+        assertEquals(1, model.edit!!.spots.size)
+        assertNotNull(model.area)
+        shot("41 zoomed")
+        screen.runOnUiThread { model.open(photo) }              // (not zoomed again)
+        settle()
+        screen.runOnUiThread { model.show(Tab.RETOUCH) }
+        settle()
+
+        tap("Fill area")
+        photoView.performTouchInput {
+            down(on(0.2f, 0.7f)); moveTo(on(0.25f, 0.72f)); moveTo(on(0.3f, 0.7f))
+        }
+        screen.mainClock.advanceTimeBy(100)
+        draw("42 painting")
+        photoView.performTouchInput { up() }
+        settle()
+        assertEquals("fill", model.edit!!.spots.last().kind)
+        assertEquals(1, model.spot)
+        shot("43 filled")
+        screen.onNodeWithText("Fill another way").performScrollTo().performClick()
+        settle()
+        assertEquals(2, model.edit!!.spots.size)
+        screen.onNodeWithText("Remove circle").performScrollTo().performClick()
+        settle()
+        assertEquals(1, model.edit!!.spots.size)
+        screen.onNodeWithContentDescription("Undo").performClick()
+        settle()
+        screen.onNodeWithText("Find blemishes on faces").performScrollTo().performClick()
+        settle()
+        assertNotNull("it says that there is no face", model.note)
+        shot("44 no face")
+        screen.onNodeWithText("Remove all 2").performScrollTo().performClick()
+        settle()
+        assertTrue(model.edit!!.spots.isEmpty())
+    }
+
+    @Test
+    fun masks() {
+        open()
+        screen.runOnUiThread { model.show(Tab.MASKS) }
+        shot("50 no masks")
+        tap("+ New mask")
+        screen.waitForIdle()
+        tap("Gradient")
+        settle()
+        assertEquals(0, model.mask)
+        assertTrue(model.showMask)
+        shot("51 gradient")
+        val before = model.edit!!.masks[0].shapes.single()
+        assertEquals(before.at, model.shape)
+        val e = model.edit!!
+        photoView.performTouchInput { swipe(on(before.a.x / e.width, before.a.y / e.height), on(0.3f, 0.2f)) }
+        settle()
+        assertAt(0.3f, 0.2f, model.edit!!.masks[0].shapes[0].a)
+        assertEquals(before.b.x, model.edit!!.masks[0].shapes[0].b.x, 2f)
+        assertNull(model.shaping)
+
+        // the first change hides the red, and is one step to undo
+        val bright = model.choices!!.maskSliders.first { it.key == "exposure" }
+        screen.onNode(hasContentDescription(bright.name)).performScrollTo().performTouchInput { swipe(center, Offset(width * 0.7f, centerY)) }
+        settle()
+        val v = model.edit!!.masks[0].values["exposure"]!!
+        assertTrue("$v", v > 0.3f)
+        assertFalse(model.showMask)
+        assertTrue(model.moving.isEmpty())
+        shot("52 brighter")
+        screen.onNodeWithContentDescription("Undo").performClick()
+        settle()
+        assertEquals(0f, model.edit!!.masks[0].values["exposure"])
+        screen.onNodeWithContentDescription("Redo").performClick()
+        settle()
+
+        // painted
+        tap("+ New mask")
+        screen.waitForIdle()
+        tap("Brush")
+        settle()
+        assertEquals(1, model.mask)
+        assertEquals(Finger.PAINT, model.finger)
+        photoView.performTouchInput { swipe(on(0.3f, 0.7f), on(0.7f, 0.6f)) }
+        settle()
+        assertEquals(1, model.edit!!.masks[1].strokes)
+        shot("53 painted")
+        tap("Erase")
+        photoView.performTouchInput { down(on(0.5f, 0.65f)); up() }
+        settle()
+        assertEquals(2, model.edit!!.masks[1].strokes)
+        tap("+ Add shape")
+        screen.waitForIdle()
+        tap("Ellipse")
+        settle()
+        assertEquals(Finger.MOVE, model.finger)
+        val round = model.edit!!.masks[1].shapes.single()
+        photoView.performTouchInput {
+            val at = round.handles.getValue(Shape.Handle.RX)
+            swipe(on(at.x / e.width, at.y / e.height), on(round.a.x / e.width + 0.3f, round.a.y / e.height + 0.1f))
+        }
+        settle()
+        assertTrue(model.edit!!.masks[1].shapes[0].angle in 5f..30f)
+        shot("54 ellipse")
+        screen.onNodeWithText("Everywhere else instead").performScrollTo()
+        shot("55 the mask's own")
+        screen.onNodeWithText("Remove shape").performScrollTo().performClick()
+        settle()
+        assertTrue(model.edit!!.masks[1].shapes.isEmpty())
+
+        // leaving the tab leaves the red; undoing a mask leaves another chosen
+        screen.runOnUiThread { model.show(Tab.LIGHT) }
+        shot("56 light")
+        screen.runOnUiThread { model.show(Tab.MASKS) }
+        settle()
+        repeat(4) { screen.onNodeWithContentDescription("Undo").performClick(); settle() }
+        assertTrue("${model.mask}", model.mask < model.edit!!.masks.size)
+        shot("57 undone")
+        repeat(5) { if (model.edit!!.undo) { screen.onNodeWithContentDescription("Undo").performClick(); settle() } }
+        assertEquals(-1, model.mask)
+        shot("58 all undone")
+    }
+
+    @Test
+    fun shapesByHand() {
+        val g = Shape(0, true, Offset(10f, 10f), Offset(10f, 90f))
+        assertEquals(Offset(15f, 55f), g.dragged(Shape.Handle.MIDDLE, Offset(5f, 5f)).handles[Shape.Handle.MIDDLE])
+        assertEquals(g.a, g.dragged(Shape.Handle.B, Offset(3f, 0f)).a)
+        val o = Shape(0, false, Offset(100f, 100f), rx = 50f, ry = 20f, feather = 0.4f)
+        val turned = o.dragged(Shape.Handle.RX, Offset(-50f, 60f))
+        assertEquals(90f, turned.angle, 0.01f)
+        assertEquals(60f, turned.rx, 0.01f)
+        assertEquals(35f, o.dragged(Shape.Handle.RY, Offset(0f, 15f)).ry, 0.01f)
+        assertEquals(0.2f, o.dragged(Shape.Handle.FEATHER, Offset(10f, 0f)).feather, 0.01f)
+        for (s in listOf(g, turned)) assertEquals(s, Shape.of(org.json.JSONObject(s.json()).put("at", 0)))
+    }
+
     /** While `what` is held up these words are on the screen, and gone after it. */
     private fun waits(words: String, picture: String, what: () -> Unit) {
         val engine = (screen.activity.application as TestApp).engine

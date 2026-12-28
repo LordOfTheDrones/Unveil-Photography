@@ -4294,6 +4294,7 @@ def _():
 def _():
     import importlib.util
     import json
+    import math
     import types
     from unveil import batch as B
     where = Path(__file__).resolve().parents[1] / "android/app/src/main/python/unveil_phone.py"
@@ -4412,6 +4413,84 @@ def _():
     phone.level("none")
     phone.crop(0.3, 0.1, 0.8, 0.9)
     same_as_pc()
+    # spots: found again where the finger was, also on a turned and cropped photo; one step to undo each
+    phone.slide("angle", 5)
+    near = lambda a, b: math.hypot(a[0] - b[0], a[1] - b[1]) < 0.1
+    n, plain = len(phone.history), phone.preview()
+    st = json.loads(phone.add_spot("heal", 100, 120, 1.5))
+    sp = st["spots"][st["at"]]
+    assert near((sp["x"], sp["y"]), (100, 120)) and abs(sp["r"] - 0.015 * whole[0]) < 0.02 and "sx" in sp
+    st = json.loads(phone.move_spot(0, True, 150, 60))
+    assert near((st["spots"][0]["sx"], st["spots"][0]["sy"]), (150, 60)) and near((st["spots"][0]["x"], st["spots"][0]["y"]), (100, 120))
+    for kind in ("clone", "dust", "eye"):
+        st = json.loads(phone.add_spot(kind, 60, 200, 2))
+    assert [k["kind"] for k in st["spots"]] == ["heal", "clone", "dust", "eye"] and st["said"]
+    st = json.loads(phone.size_spot(2, 3))
+    assert abs(st["spots"][2]["r"] - 0.03 * whole[0]) < 0.02
+    st = json.loads(phone.fill("[[200, 80], [215, 90], [230, 85]]", 2))
+    assert st["spots"][st["at"]]["kind"] == "fill" and len(st["spots"]) == 5
+    assert len(json.loads(phone.fill("[[230, 85], [240, 100]]", 2))["spots"]) == 5          # it goes on where the last one ended
+    phone.fill_again(4)
+    assert phone.preview() != plain and len(phone.history) == n + 9
+    same_as_pc()
+    assert len(json.loads(phone.remove_spot(1))["spots"]) == 4 and json.loads(phone.remove_spot(-1))["spots"] == []
+    assert phone.preview() == plain
+    assert json.loads(phone.find_blemishes())["said"] == "No face found"
+    # masks: shown in red until they are hidden, and never in what is saved
+    st = json.loads(phone.add_mask("gradient"))
+    g = st["masks"][st["at"]]["shapes"][0]
+    w1, h1 = st["width"], st["height"]
+    assert near((g["x1"], g["y1"]), (w1 / 2, h1 / 4)) and near((g["x2"], g["y2"]), (w1 / 2, h1 * 0.6))
+    red = lambda pic: cv2.imdecode(np.frombuffer(pic, np.uint8), 1).astype(int)
+    d = red(phone.preview()) - red(plain)
+    assert d[:20, :, 2].mean() > 30 and abs(d[-20:]).mean() < 2
+    json.loads(phone.show_mask(-1))
+    assert abs(red(phone.preview()) - red(plain)).mean() < 0.5
+    n = len(phone.history)
+    phone.set_shape(0, 0, json.dumps(dict(g, x1=30, y1=40)), False)
+    assert len(phone.history) == n
+    st = json.loads(phone.set_shape(0, 0, json.dumps(dict(g, x1=20, y1=50))))
+    assert near((st["masks"][0]["shapes"][0]["x1"], st["masks"][0]["shapes"][0]["y1"]), (20, 50)) and len(phone.history) == n + 1
+    phone.set_mask(0, "exposure", -1.5)
+    phone.add_mask("brush")
+    phone.show_mask(-1)
+    dark = phone.preview()
+    phone.set_mask(1, "saturation", 60)
+    assert phone.preview() == dark                                       # nothing painted yet: it works nowhere
+    st = json.loads(phone.paint(1, "[[50, 60], [120, 90], [160, 200]]", False, 6, 50, 80))
+    assert st["masks"][1]["strokes"] == 1 and phone.preview() != dark
+    phone.paint(1, "[[120, 90]]", True, 2, 0, 100)
+    phone.set_mask(1, "clarity", 40)
+    st = json.loads(phone.add_mask("ellipse"))
+    st = json.loads(phone.set_shape(2, 0, json.dumps(dict(st["masks"][2]["shapes"][0], rx=60, ry=30, angle=25, feather=0.5))))
+    e = st["masks"][2]["shapes"][0]
+    assert abs(e["rx"] - 60) < 0.1 and abs(e["ry"] - 30) < 0.1 and abs(e["angle"] - 25) < 0.1 and e["feather"] == 0.5
+    phone.set_mask(2, "temp", 80)
+    phone.set_mask(2, "mask_blur", 4)
+    phone.switch_mask(2, "invert", True)
+    phone.add_mask("range")
+    st = json.loads(phone.mask_channel(3, "hue"))
+    assert st["masks"][3]["channel"] == "hue" and st["masks"][3]["values"]["range.lo"] == 50
+    st = json.loads(phone.set_mask(3, "range.hi", 90))
+    assert abs(st["masks"][3]["values"]["range.hi"] - 90) < 1e-6 and phone.edit["params"]["local"][3]["range"]["hi"] == 324
+    phone.set_mask(3, "opacity", 60)
+    phone.set_mask(3, "hue", 40)
+    phone.set_mask(3, "dehaze", 30)
+    st = json.loads(phone.show_mask(-1))
+    same_as_pc()
+    assert phone.look_picture(names[5])
+    # the mask stays where it is on the photo while its crop is chosen
+    phone.show_mask(0)
+    phone.frame(True)
+    assert size(phone.preview()) == whole
+    phone.frame(False)
+    phone.show_mask(-1)
+    off = phone.preview()
+    assert not json.loads(phone.switch_mask(0, "on", False))["masks"][0]["on"] and phone.preview() != off
+    st = json.loads(phone.add_shape(0, "ellipse"))
+    assert [k["at"] for k in st["masks"][0]["shapes"]] == [0, 1]
+    assert [k["type"] for k in json.loads(phone.remove_shape(0, 0))["masks"][0]["shapes"]] == ["ellipse"]
+    assert len(json.loads(phone.remove_mask(0))["masks"]) == 3
     # NDVI needs the plain colours: the photo is read again, and once more after it
     assert json.loads(phone.use_look(next(n for n in names if n.startswith("NDVI"))))["reloaded"]
     assert json.loads(phone.step(-1))["reloaded"]
@@ -4427,6 +4506,8 @@ def _():
     assert phone.edit == before
     file = next((TMP / "phone" / "edits").glob("*.json"))
     file.write_text('{"params": {"mixer": 3}}')
+    assert not json.loads(P.Phone(TMP / "phone").open(src))["edited"]
+    file.write_text('{"params": {"spots": [{"x": "here"}], "spots_ref": [620, 400]}}')
     assert not json.loads(P.Phone(TMP / "phone").open(src))["edited"]
     # a JPEG: nothing to clean, no white balance to develop with
     cv2.imwrite(str(TMP / "phone_in.jpg"), cv2.GaussianBlur(cv2.imread(str(TMP / "pc.jpg")), (0, 0), 2))

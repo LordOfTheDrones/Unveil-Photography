@@ -34,6 +34,11 @@ CASES = [                                    # what to call on the engine after 
     [["slide", "vignette", -40.0], ["slide", "halation", 40.0], ["slide", "grain", 40.0], ["slide", "clarity", 30.0],
      ["slide", "dehaze", 25.0], ["slide", "sharpen", 60.0], ["slide", "nr_lum", 40.0], ["slide", "nr_color", 40.0],
      ["slide", "defringe", 30.0], ["slide", "grade.shadows.0", 220.0], ["slide", "grade.shadows.1", 50.0]],
+    [["add_spot", "heal", 2400.0, 2000.0, 1.0], ["add_spot", "clone", 3600.0, 2900.0, 1.5], ["add_spot", "dust", 4000.0, 700.0, 1.0],
+     ["fill", "[[1200, 2800], [1500, 2880], [1800, 2800]]", 1.0]],
+    [["add_mask", "gradient"], ["set_mask", 0, "exposure", 0.8, True], ["add_mask", "ellipse"], ["set_mask", 1, "clarity", 40.0, True],
+     ["switch_mask", 1, "invert", True], ["add_mask", "brush"], ["paint", 2, "[[1800, 2800], [4200, 2400]]", False, 5.0, 50.0, 80.0],
+     ["set_mask", 2, "hue", 40.0, True], ["show_mask", -1]],
 ]
 
 

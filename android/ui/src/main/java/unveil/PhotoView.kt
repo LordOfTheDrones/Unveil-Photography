@@ -47,7 +47,7 @@ fun PhotoView(model: Model, modifier: Modifier = Modifier) {
     val photo = shape.toSize()
     val picking by rememberUpdatedState(model.picking)
 
-    val fit = if (room == Size.Zero) 0f else min(room.width / photo.width, room.height / photo.height)
+    val fit by rememberUpdatedState(if (room == Size.Zero) 0f else min(room.width / photo.width, room.height / photo.height))
 
     /** Where the whole photo is, in pixels of the view. */
     fun place(): Rect {
@@ -96,11 +96,26 @@ fun PhotoView(model: Model, modifier: Modifier = Modifier) {
         }
         return
     }
+    val tool = remember(model.tab, edit.id) {
+        when (model.tab) {
+            Tab.RETOUCH -> RetouchTool(model)
+            Tab.MASKS -> MaskTool(model)
+            else -> null
+        }
+    }
     Canvas(modifier.clipToBounds().onSizeChanged { room = it.toSize() }
-        .semantics { contentDescription = "The photo. Hold to see it as it was, pinch to zoom." }
-        .pointerInput(key) { detectTransformGestures { at, by, times, _ -> change(at - by, by, times) } }
-        .pointerInput(key) {
-            detectTapGestures(
+        .semantics { contentDescription = when (model.tab) {
+            Tab.RETOUCH -> "The photo. Tap a spot to remove it, pinch to zoom."
+            Tab.MASKS -> "The photo. Paint or drag the mask with one finger, pinch to zoom."
+            else -> "The photo. Hold to see it as it was, pinch to zoom."
+        } }
+        .pointerInput(key, tool) {
+            if (tool == null) detectTransformGestures { at, by, times, _ -> change(at - by, by, times) }
+            else detectTool(tool, { at -> place().let { p -> Offset((at.x - p.left) / (fit * zoom), (at.y - p.top) / (fit * zoom)) } },
+                { fit * zoom }, ::change)
+        }
+        .pointerInput(key, tool) {
+            if (tool == null) detectTapGestures(
                 onPress = { tryAwaitRelease(); holding = false },
                 onLongPress = { if (!picking) holding = true },
                 onDoubleTap = { at ->
@@ -118,6 +133,7 @@ fun PhotoView(model: Model, modifier: Modifier = Modifier) {
         val part = model.area
         if (part != null && !holding) put(part.picture, Rect(p.left + part.left * p.width, p.top + part.top * p.height,
             p.left + part.right * p.width, p.top + part.bottom * p.height))
+        tool?.run { draw({ at -> Offset(p.left + at.x * fit * zoom, p.top + at.y * fit * zoom) }, fit * zoom) }
     }
 }
 

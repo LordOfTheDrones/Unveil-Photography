@@ -44,10 +44,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /** A slider with its name and value. Tap the value to type one or to put it back. */
+@Composable
+fun SliderRow(model: Model, slider: unveil.Slider) =
+    SliderRow(slider, model.value(slider), { model.slide(slider, it) }) { model.slid(slider, it ?: model.value(slider)) }
+
+/** move: while a finger drags it. done: it is let go (null), or this value was typed. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SliderRow(model: Model, slider: unveil.Slider) {
-    val value = model.value(slider)
+fun SliderRow(slider: unveil.Slider, value: Float, move: (Float) -> Unit, done: (Float?) -> Unit) {
     var typing by rememberSaveable(slider.key) { mutableStateOf(false) }
     val moved = slider.round(value) != slider.round(slider.default)
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
@@ -57,7 +61,7 @@ fun SliderRow(model: Model, slider: unveil.Slider) {
                 color = if (moved) Skin.gold else Skin.muted, style = MaterialTheme.typography.bodyMedium)
         }
         val touch = remember { MutableInteractionSource() }
-        Slider(value.coerceIn(slider.lo, slider.hi), { model.slide(slider, it) }, onValueChangeFinished = { model.slid(slider) },
+        Slider(value.coerceIn(slider.lo, slider.hi), { move(it) }, onValueChangeFinished = { done(null) },
             valueRange = slider.lo..slider.hi, interactionSource = touch,
             modifier = Modifier.fillMaxWidth().heightIn(max = 36.dp).semantics { contentDescription = slider.name },
             thumb = { Box(Modifier.size(22.dp).background(Skin.accent, CircleShape)) },
@@ -67,7 +71,7 @@ fun SliderRow(model: Model, slider: unveil.Slider) {
                         inactiveTrackColor = Skin.track))
             })
     }
-    if (typing) TypeValue(slider, value, { typing = false }) { typing = false; model.slid(slider, it) }
+    if (typing) TypeValue(slider, value, { typing = false }) { typing = false; done(it) }
 }
 
 @Composable

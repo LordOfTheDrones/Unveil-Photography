@@ -26,15 +26,19 @@ _unpack_opencv()
 import cv2  # noqa: E402
 import unveil  # noqa: E402,F401  (finds the engine)
 import ir_color as C  # noqa: E402
+import ir_faces  # noqa: E402
 import ir_files  # noqa: E402
 import ir_grade as G  # noqa: E402
 import ir_hotpixel_fix as H  # noqa: E402
+import ir_redeye  # noqa: E402
 import ir_retouch as R  # noqa: E402
-from unveil import batch as B, core, export_opts as EO, lenses as LN, library as LB  # noqa: E402
-from unveil.recipe import ASPECTS, CAMERA, CURVE_NAMES, GRADE_ZONES, RETOUCH, SWAPS, look_params  # noqa: E402
+import ir_tone as T  # noqa: E402
+from unveil import batch as B, core, export_opts as EO, lenses as LN, library as LB, on_photo as OP  # noqa: E402
+from unveil.recipe import ASPECTS, CAMERA, CURVE_NAMES, GRADE_ZONES, SWAPS, look_params  # noqa: E402
 
 PREVIEW, QUICK, THUMB, TILE = 1800, 900, 240, 2000     # long edges, in pixels
 UNDO_STEPS = 100
+RED = [[[1.0, 0.1, 0.1]]]                    # over the photo, where a mask works
 CLEANING = {"Off": "", "Standard": "standard", "High quality": "hq"}
 ALL_LOOKS = {p["name"]: p for p in C.BUILTIN_PRESETS}
 ORIGINAL = C.BUILTIN_PRESETS[0]["name"]
@@ -72,6 +76,18 @@ SECTIONS = [
 FRAME = ("angle", "persp_v", "persp_h")
 GRADE_SLIDERS = [(0, "Hue", 0, 360, "°"), (1, "Strength", 0, 100, ""), (2, "Brightness", -100, 100, "")]
 RANGE_SLIDERS = [("hue", "Hue", -180, 180, "°"), ("sat", "Saturation", -100, 100, ""), ("light", "Lightness", -100, 100, "")]
+# the sliders of one mask; a range of brightness or colour has its own scale (see _mask)
+MASK_SLIDERS = [(n, k, lo, hi, 0.05 if k == "exposure" else 1, 2 if k == "exposure" else 0,
+                 " EV" if k == "exposure" else "°" if k == "hue" else "") for n, k, lo, hi, *_ in OP.ADJ_SLIDERS]
+MASK_OWN = [("Strength", "opacity", 0, 100, 1, 0, "%", 100), ("Mask blur", "mask_blur", 0, 50, 1, 0, " px", 0)]
+MASK_RANGE = [("From", "range.lo", 0, 100, 1, 0, "%", 0), ("To", "range.hi", 0, 100, 1, 0, "%", 100),
+              ("Range softness", "range.feather", 0, 50, 1, 0, "%", 10)]
+# what a finger paints with, kept by the app itself; sizes are the radius in % of the photo's width
+TOOLS = [("Spot size", "spot", 0.05, 5, 0.05, 2, "%", 0.5), ("Brush size", "fill", 0.1, 20, 0.1, 1, "%", 1.5),
+         ("Brush size", "brush", 0.2, 25, 0.1, 1, "%", 5), ("Brush softness", "soft", 0, 100, 1, 0, "%", 50),
+         ("Brush strength", "flow", 5, 100, 1, 0, "%", 100)]
+SHAPES = {"brush": "Brush", "gradient": "Gradient", "ellipse": "Ellipse", "range": "Range"}
+SHOWN = ("spots", "spots_ref", "angle", "crop", "persp_v", "persp_h") + CAMERA      # what comes before the colours
 SWITCHES = [("auto_levels", "Auto levels"), ("auto_color", "Neutral midtones"), ("mono", "Black and white")]
 
 
@@ -104,16 +120,19 @@ def choices():
     """Everything the app lists: sliders, looks, filters, white balances..."""
     default = C.default_params()
 
-    def slider(name, key, lo, hi, step, digits, unit):
+    def slider(name, key, lo, hi, step, digits, unit, at=None):
         return dict(name=name, key=key, lo=lo, hi=hi, step=step, digits=digits, unit=unit,
-                    default=float(_get(default, key)), signed=lo < 0)
+                    default=float(_get(default, key) if at is None else at), signed=lo < 0)
     sections = [dict(name=n, sliders=[slider(*r) for r in rows]) for n, rows in SECTIONS]
     ranges = [dict(name=r, sliders=[slider(n, f"ranges.{r}.{k}", lo, hi, 1, 0, u) for k, n, lo, hi, u in RANGE_SLIDERS])
               for r in C.RANGES]
     zones = [dict(name=name, sliders=[slider(n, f"grade.{z}.{k}", lo, hi, 1, 0, u) for k, n, lo, hi, u in GRADE_SLIDERS])
              for z, name in GRADE_ZONES.items()]
     return json.dumps(dict(
-        sections=sections, ranges=ranges, zones=zones, aspects=list(ASPECTS),
+        sections=sections, ranges=ranges, zones=zones, spot_kinds=[dict(tag=k, name=n) for n, k in OP.SPOT_KINDS.items()],
+        tools=[slider(*t) for t in TOOLS], mask_sliders=[slider(*m, 0) for m in MASK_SLIDERS],
+        mask_own=[slider(*m) for m in MASK_OWN], mask_range=[slider(*m) for m in MASK_RANGE],
+        channels=[dict(tag=k, name=n) for n, k in OP.RANGE_CHANNELS.items()], aspects=list(ASPECTS),
         curves=[dict(tag=c, name=n) for c, n in CURVE_NAMES.items()], amount=slider("Look strength", "look_amount", 0, 150, 1, 0, "%"),
         swap_amount=slider("Swap amount", "swap_amount", 0, 100, 1, 0, "%"),
         switches=[dict(key=k, name=n) for k, n in SWITCHES], swaps=[n for n, _ in SWAPS],
@@ -178,10 +197,13 @@ class Phone:
     def __init__(self, folder, hotpixel_map=None):
         self.edits = Path(folder) / "edits"
         self.map = str(hotpixel_map) if hotpixel_map else None
+        if Path(folder) not in ir_faces.FOLDERS:
+            ir_faces.FOLDERS.append(Path(folder))              # where the app puts the model that finds faces
         self.close()
 
     def close(self):
-        self.path = self.base = self.whole = self.loaded = self.meta = self.noise = None
+        self.path = self.base = self.whole = self.loaded = self.meta = self.noise = self.healed = None
+        self._healed_as, self.mask_shown = "", None
         self.framing = False                                   # the whole photo is on the screen, to crop it
         self._unframe()
         self.edit, self.history, self.at, self.id = {}, [], 0, ""
@@ -203,7 +225,16 @@ class Phone:
         with _Watch() as w:
             self.meta = LN.meta_for(path)
             self._load(path)
-            self._frame()
+            try:
+                self._frame()
+                self._state()
+            except Exception as e:                   # noqa: BLE001  (spots or masks that can't be used)
+                if saved is None:
+                    raise
+                core.alog(f"Android: the edit of {self.id} can't be used: {e}", "warning")
+                saved, self.edit = None, self._new_edit()
+                self._load(path)
+                self._frame()
         self.path = path
         self.history, self.at = [copy.deepcopy(self.edit)], 0
         return self._state(took=w.result(), edited=saved is not None)
@@ -240,7 +271,8 @@ class Phone:
         if self.loaded == self._wanted():
             return False
         # keep nothing of the last one while the next is worked out
-        self.base = self.whole = self.loaded = self.noise = None
+        self.base = self.whole = self.loaded = self.noise = self.healed = None
+        self._healed_as = ""
         self._unframe()
         wb, cleaning, gamut = self._wanted() or (RAW_WB[0], "Off", "clip")
         how = CLEANING[cleaning]
@@ -248,7 +280,6 @@ class Phone:
         self.base, info = C.load_photo(path, self.map, raw_wb=core.RAW_WB_CHOICES[wb], headroom=hr, soft_gamut=gamut == "soft",
                                        clean=bool(how), denoise="hq" if how == "hq" else True)
         self.headroom = hr
-        self.whole = _shrunk(self.base, PREVIEW)
         self.loaded = self._wanted()
         return True
 
@@ -263,7 +294,7 @@ class Phone:
     def _view(self):
         """What the pictures on the screen show; a new one when anything before the colours changes."""
         p = self.edit["params"]
-        return json.dumps([self.framing, self.loaded, [p[k] for k in RETOUCH + CAMERA]], default=str)
+        return json.dumps([self.framing, self.loaded, [p[k] for k in SHOWN]], default=str)
 
     def _frame(self):
         """The photo as straightened and cropped, unless it is already. While the crop is being chosen
@@ -272,13 +303,20 @@ class Phone:
         if self._framed == view:
             return
         self._unframe()
+        p = self.edit["params"]
+        spots = json.dumps([self.loaded, p["spots"], p["spots_ref"], [p[k] for k in CAMERA]], default=str)
+        if self._healed_as != spots:                           # they are done before the photo is turned and cropped
+            self.healed = self.whole = None
+            self.healed = C.prepare(self.base, dict(p, angle=0.0, crop=None, persp_v=0.0, persp_h=0.0), (),
+                                    LN.prepare_extras(p, self.meta))
+            self.whole = _shrunk(self.healed, PREVIEW)
+            self._healed_as = spots
         if self.framing:
             angle, crop, tilt = self._geometry()
             self.small = R.apply_geometry(self.whole, angle, [0, 0, 1, 1], tilt)
             self.analysis = C.to_float(_shrunk(R.apply_geometry(self.whole, angle, crop, tilt), 900))
         else:
-            p = self.edit["params"]
-            self.work = C.prepare(self.base, p, (), LN.prepare_extras(p, self.meta))
+            self.work = R.apply_geometry(self.healed, *self._geometry())
             self.small = _shrunk(self.work, PREVIEW)
             self.analysis = C.to_float(_shrunk(self.work, 900))    # as unveil/batch.py measures it: same result as when saving
         self.quick = _shrunk(self.small, QUICK)
@@ -379,8 +417,193 @@ class Phone:
         return json.dumps(dict(
             more, **_controls(e["params"]), id=self.id, name=self.name, raw=self.is_raw, width=width, height=height,
             whole=[w, h], framing=self.framing, crop=self._crop(), ratio=self._ratio() or 0, view=self._view(), look=e["look"],
+            spots=self._spots(), masks=self._masks(),
             filter=e["filter"], white_balance=e["raw_wb"], cleaning=e["cleaning"], changed=self._changed(),
             undo=self.at > 0, redo=self.at < len(self.history) - 1))
+
+    # ---- retouching and masks; places are in pixels of the finished photo
+    def _places(self):
+        """Where spots and masks are on the finished photo."""
+        h, w = self.base.shape[:2]
+        p = self.edit["params"]
+        angle, crop, tilt = self._geometry()
+        turned = None if R.is_identity(w, h, angle, crop, tilt) else R.geometry(w, h, angle, crop, tilt)[0]
+        return OP.Places(w, h, p["spots_ref"], turned)
+
+    def _spots(self):
+        spots = self.edit["params"]["spots"]
+        return [dict(x=x, y=y, r=r, kind=kind, **({} if sx is None else dict(sx=sx, sy=sy)))
+                for x, y, r, sx, sy, kind in self._places().spots_view(spots)] if spots else []
+
+    def _spot_size(self, places, percent):
+        return round(float(percent) / 100 * places.w / places.k, 2)
+
+    def add_spot(self, kind, x, y, percent):
+        """percent: the radius, in % of the photo's width."""
+        self._own_frame()
+        places, spots, said = self._places(), self.edit["params"]["spots"], ""
+        bx, by = places.to_base(x, y)
+        r = self._spot_size(places, percent) * places.k
+        if kind == "eye":
+            got = ir_redeye.find_pupil(self.base, bx, by, r)
+            bx, by, r = got or (bx, by, r)
+            said = "" if got else "No clear edge to that pupil, so the circle's size was used"
+        sx, sy = places.kept(bx, by)
+        spot = {"x": sx, "y": sy, "r": round(r / places.k, 2), "kind": kind}
+        if kind not in OP.NO_SOURCE:
+            places.find_source(spot, self.base, spots)
+        spots.append(spot)
+        return self._done(at=len(spots) - 1, said=said)
+
+    def move_spot(self, i, source, x, y):
+        """Move a spot, or the place it copies from."""
+        sx, sy = self._places().store(x, y)
+        self.edit["params"]["spots"][i].update({"sx": sx, "sy": sy} if source else {"x": sx, "y": sy})
+        return self._done(at=i)
+
+    def size_spot(self, i, percent):
+        self.edit["params"]["spots"][i]["r"] = self._spot_size(self._places(), percent)
+        return self._done(at=i)
+
+    def fill(self, points, percent):
+        """Fill what was painted over. points: [[x, y], ...] as JSON."""
+        self._own_frame()
+        done = self._places().add_fill(self.edit["params"]["spots"], json.loads(points), percent)
+        return self._done(at=done[0] if done else -1)
+
+    def fill_again(self, i):
+        """Fill the area another way."""
+        spot = self.edit["params"]["spots"][i]
+        spot["try"] = int(spot.get("try", 0)) + 1
+        return self._done(at=i)
+
+    def remove_spot(self, i):
+        """i: which one; -1 for all."""
+        spots = self.edit["params"]["spots"]
+        spots[:] = [] if i < 0 else [s for k, s in enumerate(spots) if k != i]
+        return self._done(at=-1)
+
+    def find_blemishes(self):
+        self._own_frame()
+        if not ir_faces.available():
+            return self._done(said="Finding faces doesn't work on this phone")
+        got = OP.find_blemishes(self.base)
+        faces = f"{len(got)} face{'' if len(got) == 1 else 's'}"
+        if not got:
+            return self._done(said="No face found")
+        spots = self.edit["params"]["spots"]
+        new = OP.new_blemishes(got, self._places(), spots)
+        spots += new
+        if new:
+            return self._done(said=f"Healed {len(new)} spot{'' if len(new) == 1 else 's'} on {faces}")
+        small = all(w < ir_faces.SPOT_FACE for w, _marks in got)
+        return self._done(said=f"Found {faces}, " + ("too small to see blemishes on" if small else "but no more blemishes"))
+
+    def _masks(self):
+        """The masks, with their shapes as they are on the finished photo."""
+        local = self.edit["params"]["local"]
+        places = self._places() if local else None
+        out = []
+        for a in local:
+            rng = a.get("range") or {}
+            hue = rng.get("channel") == "hue"
+            k = 1 / 3.6 if hue else 100.0
+            values = {s[1]: float(a.get(s[1], 0)) for s in MASK_SLIDERS}
+            values.update({"opacity": float(a.get("opacity", 100)), "mask_blur": float(a.get("mask_blur", 0)),
+                           "range.lo": float(rng.get("lo", 0)) * k, "range.hi": float(rng.get("hi", 360 if hue else 1)) * k,
+                           "range.feather": float(rng.get("feather", 36 if hue else 0.1)) * k})
+            shapes = [dict(places.shape_to_view(s), at=j) for j, s in enumerate(a.get("shapes") or [])
+                      if s.get("type") in ("gradient", "ellipse")]
+            brush = OP.brush_shape(a)
+            out.append(dict(name=a.get("name", "Mask"), on=bool(a.get("on", True)), invert=bool(a.get("invert")),
+                            channel=rng.get("channel", "none"), values=values, shapes=shapes, strokes=len(brush["strokes"]) if brush else 0))
+        return out
+
+    def _new_shape(self, kind):
+        """A gradient or ellipse in the middle of the finished photo, to be dragged where it belongs."""
+        w, h = self._size()
+        if kind == "gradient":
+            view = {"type": kind, "x1": w / 2, "y1": h * 0.25, "x2": w / 2, "y2": h * 0.6}
+        else:
+            view = {"type": kind, "x": w / 2, "y": h / 2, "rx": min(w, h) * 0.3, "ry": min(w, h) * 0.3, "feather": 0.3}
+        return self._places().shape_to_store(view)
+
+    def add_mask(self, kind):
+        """A new mask that starts with this (SHAPES). It changes nothing yet, so it is shown in red."""
+        self._own_frame()
+        local = self.edit["params"]["local"]
+        a = OP.new_adjustment(local, SHAPES[kind])
+        if kind == "range":
+            a["range"] = {"channel": "lum", "lo": 0.6, "hi": 1.0, "feather": 0.1}
+        elif kind != "brush":
+            a["shapes"].append(self._new_shape(kind))
+        else:
+            OP.brush_shape(a, create=True)                     # an empty one: nothing is chosen before the first stroke
+        self.mask_shown = len(local) - 1
+        return self._done(at=len(local) - 1)
+
+    def add_shape(self, i, kind):
+        self.edit["params"]["local"][i]["shapes"].append(self._new_shape(kind))
+        return self._done(at=i)
+
+    def remove_mask(self, i):
+        del self.edit["params"]["local"][i]
+        self.mask_shown = None
+        return self._done(at=-1)
+
+    def set_shape(self, i, j, view, done=True):
+        """A gradient or ellipse was dragged. view: as in the state, as JSON."""
+        self.edit["params"]["local"][i]["shapes"][j] = self._places().shape_to_store(json.loads(view))
+        self._recipe = None
+        return self._done(at=i) if done else self._state()
+
+    def remove_shape(self, i, j):
+        del self.edit["params"]["local"][i]["shapes"][j]
+        return self._done(at=i)
+
+    def paint(self, i, points, erase, percent, soft, flow):
+        """A brush stroke for a mask. points: [[x, y], ...] as JSON; soft and flow in %."""
+        a = self.edit["params"]["local"][i]
+        OP.brush_shape(a, create=True)["strokes"].append(
+            self._places().stroke(json.loads(points), erase, percent, float(soft) / 100, float(flow) / 100))
+        return self._done(at=i)
+
+    def set_mask(self, i, key, value, done=True):
+        """A slider of a mask."""
+        a = self.edit["params"]["local"][i]
+        if key.startswith("range."):
+            rng = a.setdefault("range", {"channel": "none"})
+            rng[key[6:]] = float(value) * (3.6 if rng.get("channel") == "hue" else 0.01)
+        else:
+            a[key] = float(value)
+        self._recipe = None
+        return self._done(at=i) if done else self._state()
+
+    def switch_mask(self, i, key, on):
+        """key: "on" or "invert"."""
+        self.edit["params"]["local"][i][key] = bool(on)
+        return self._done(at=i)
+
+    def mask_channel(self, i, channel):
+        OP.set_channel(self.edit["params"]["local"][i], channel)
+        return self._done(at=i)
+
+    def show_mask(self, i):
+        """Show in red where a mask works, on every picture from now on; -1 for none."""
+        self.mask_shown = i if i >= 0 else None
+        return self._state()
+
+    def _with_mask(self, out, img, steps, ctx):
+        """The finished picture `out` of `img`, with the mask that is shown in red over it."""
+        local = self.edit["params"]["local"]
+        if self.mask_shown is None or self.mask_shown >= len(local):
+            return out
+        # where it works can depend on the colours before it: those of the masks above it too
+        at = next((k for k, s in enumerate(steps) if s.get("op") == "local"), len(steps))
+        under = C.run_steps_banded(img, steps[:at], ctx)
+        under = T.op_local(under, [a for a in local[:self.mask_shown] if a.get("on", True)], ctx)
+        m = 0.55 * T.mask_preview(local[self.mask_shown], under, ctx)[..., None]
+        return (out * (1 - m) + RED * m).astype("float32")
 
     def _changed(self):
         new = self._new_edit(self.edit["filter"])
@@ -503,7 +726,11 @@ class Phone:
     def _coloured(self, img, steps, ctx):
         """A small copy of what is on the screen, in the photo's colours."""
         w, h = self.base.shape[1::-1] if self.framing else self._size()
-        return C.run_steps_banded(C.to_float(img), steps, dict(ctx, scale=img.shape[1] / w, full_width=w, full_height=h, origin=(0, 0)))
+        ctx = dict(ctx, scale=img.shape[1] / w, full_width=w, full_height=h, origin=(0, 0))
+        if self.framing:                                       # masks: the whole photo is shown, not the crop
+            ctx.update(C.mask_context(dict(self.edit["params"], crop=[0, 0, 1, 1]), w, h, LN.focal35(self.meta)))
+        img = C.to_float(img)
+        return self._with_mask(C.run_steps_banded(img, steps, ctx), img, steps, ctx)
 
     def preview(self, quick=False):
         steps, ctx = self._steps(quick)
@@ -513,7 +740,8 @@ class Phone:
         """The photo before any colouring (only its exposure is right)."""
         self._frame()
         steps = C.build_steps(dict(C.default_params(), gamut=self.edit["params"]["gamut"]), [], self.headroom)
-        return _jpeg(self._coloured(self.small, steps, C.measure(steps, self.analysis, self._size()[0])))
+        return _jpeg(C.run_steps_banded(C.to_float(self.small), steps, dict(C.measure(steps, self.analysis, self._size()[0]),
+                                                                            scale=self.small.shape[1] / self._size()[0], origin=(0, 0))))
 
     def area(self, x0, y0, x1, y1, pixels):
         """The part between x0, y0 and x1, y1 (0 to 1) sharp enough for a screen `pixels` wide:
@@ -533,7 +761,8 @@ class Phone:
         part = self.work[t * n:u * n, l * n:r * n]
         if n > 1:
             part = cv2.resize(part, (r - l, u - t), interpolation=cv2.INTER_AREA)
-        out = C.run_steps_banded(C.to_float(part), steps, dict(ctx, scale=1 / n, full_width=w, full_height=h, origin=(l, t)))
+        part, ctx = C.to_float(part), dict(ctx, scale=1 / n, full_width=w, full_height=h, origin=(l, t))
+        out = self._with_mask(C.run_steps_banded(part, steps, ctx), part, steps, ctx)
         return json.dumps([a * n / w, b * n / h, c * n / w, d * n / h]), _jpeg(out[b - t:d - t, a - l:c - l], 92)
 
     def look_picture(self, name):
@@ -542,7 +771,7 @@ class Phone:
         self._frame()
         small, (w, h) = _shrunk(self.analysis, THUMB), self._size()
         steps = C.build_steps(params, steps, self.headroom)
-        ctx = C.measure(steps, small, w)
+        ctx = C.measure(steps, small, w, C.mask_context(params, *self.base.shape[1::-1], LN.focal35(self.meta)))
         return _jpeg(C.run_steps(small.copy(), steps, dict(ctx, scale=small.shape[1] / w, full_width=w, full_height=h,
                                                            origin=(0, 0))), 80)
 
@@ -558,6 +787,8 @@ class Phone:
         """The whole photo as a JPEG, by the same work as Save on the PC. place: keep where it was taken."""
         if self.work is not self.base:
             self._unframe()                                    # made again after it: less memory now
+        if self.healed is not self.base:
+            self.healed, self._healed_as = None, ""
         with _Watch() as w:
             done = B.render(self.base, self.edit["params"], self.edit["steps"], self.path, self.headroom)
             done = B.resize_long(done, int(long_edge))

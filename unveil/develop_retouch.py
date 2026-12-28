@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import math
 import threading
 from pathlib import Path
 
@@ -14,6 +13,7 @@ import ir_redeye as RE
 from . import core
 from . import shortcuts as SC
 from . import dustmap as DM
+from . import on_photo as OP
 from .core import R
 from .develop_common import NO_SOURCE, SPOT_KINDS
 
@@ -31,16 +31,15 @@ class RetouchPart:
         h, w = self.base.shape[:2]
         return w, h
 
+    def places(self):
+        """Where spots and masks are on the picture that is shown (on_photo.Places)."""
+        return OP.Places(*self._base_wh(), self.params.get("spots_ref"), None if self.geom is None else self.geom[0])
+
     def _to_base(self, ix, iy):
-        if self.geom is None:
-            return float(ix), float(iy)
-        p = R.map_points(self.geom[0], [(ix, iy)], inverse=True)[0]
-        return float(p[0]), float(p[1])
+        return self.places().to_base(ix, iy)
 
     def _from_base(self, pts):
-        if self.geom is None or not len(pts):
-            return [(float(x), float(y)) for x, y in pts]
-        return [(float(x), float(y)) for x, y in R.map_points(self.geom[0], pts)]
+        return self.places().from_base(pts)
 
     def _set_geom(self):
         """The base -> preview transform for the photo now on screen."""
@@ -60,23 +59,7 @@ class RetouchPart:
         """[(x, y, r, source x, source y, kind)] on the preview, one per spot (same order)."""
         if self.base is None:
             return []
-        W, H_ = self._base_wh()
-        ref = self.params.get("spots_ref") or (W, H_)
-        out = []
-        for sp in self.params.get("spots") or []:
-            q = R.place(sp.get("x", 0), sp.get("y", 0), ref, W, H_)
-            if q is None:
-                out.append((-1e9, -1e9, 0, None, None, "heal"))
-                continue
-            kind = sp.get("kind", "heal")
-            pts = [(q[0], q[1])]
-            if kind not in NO_SOURCE + ("fill",) and "sx" in sp:
-                qs = R.place(sp["sx"], sp["sy"], ref, W, H_)
-                pts.append((qs[0], qs[1]))
-            mp = self._from_base(pts)
-            sx, sy = mp[1] if len(mp) > 1 else (None, None)
-            out.append((mp[0][0], mp[0][1], float(sp.get("r", 10)) * q[2], sx, sy, kind))
-        return out
+        return self.places().spots_view(self.params.get("spots"))
 
     def dust_view(self):
         if not self.dust_spots:
@@ -122,27 +105,18 @@ class RetouchPart:
                 "to fit it; right-click takes it back."))
         sp = {"x": round((bx - W / 2) / k, 2), "y": round((by - H_ / 2) / k, 2), "r": round(r / k, 2), "kind": kind}
         if kind not in NO_SOURCE:
-            self._find_source(sp, bx, by, r, k)
+            self._find_source(sp)
         self.params.setdefault("spots", []).append(sp)
         self.selected_spot = len(self.params["spots"]) - 1
         self._spot_history.append(("add", None))
         core.alog(f"Develop: {kind} spot at {bx:.0f},{by:.0f} r {r:.0f}")
         self._spots_changed()
 
-    def _find_source(self, sp, bx, by, r, k):
-        W, H_ = self._base_wh()
-        avoid = [(v[0], v[1], v[2]) for v in self._spots_base() if v is not None]
-        sx, sy = R.find_source(self._lc(), bx, by, r, avoid)
-        sp["sx"], sp["sy"] = round((sx - W / 2) / k, 2), round((sy - H_ / 2) / k, 2)
+    def _find_source(self, sp):
+        self.places().find_source(sp, self._lc(), self.params.get("spots"))
 
     def _spots_base(self):
-        W, H_ = self._base_wh()
-        ref = self.params.get("spots_ref") or (W, H_)
-        out = []
-        for sp in self.params.get("spots") or []:
-            q = R.place(sp.get("x", 0), sp.get("y", 0), ref, W, H_)
-            out.append(None if q is None else (q[0], q[1], float(sp.get("r", 10)) * q[2]))
-        return out
+        return self.places().spots_base(self.params.get("spots"))
 
     def select_spot(self, i):
         self.selected_spot = i
@@ -248,9 +222,8 @@ class RetouchPart:
         self._spot_history.append(("edit", (self.selected_spot, copy.deepcopy(sp))))
         sp["kind"] = kind
         if kind not in NO_SOURCE and "sx" not in sp:
-            ref, k = self._ref_scale()
-            W, H_ = self._base_wh()
-            self._find_source(sp, W / 2 + sp["x"] * k, H_ / 2 + sp["y"] * k, float(sp["r"]) * k, k)
+            self._ref_scale()
+            self._find_source(sp)
         self._spots_changed()
 
     def _spots_changed(self):
@@ -344,12 +317,7 @@ class RetouchPart:
         def work():
             got = None
             try:
-                faces = FA.find(img)
-                got = []
-                for f in faces:
-                    marks = FA.blemishes(img, f)
-                    keep_off = [m for g in faces for m in FA.avoid(g)] + marks
-                    got.append((float(f[2]), [(*m, *R.find_source(img, *m, [k for k in keep_off if k is not m])) for m in marks]))
+                got = OP.find_blemishes(img)
             except Exception as e:
                 core.alog(f"Develop: finding blemishes failed: {e}", "error", exc=True)
             self.bridge.message.emit("blemishes", (token, base, got))
@@ -368,13 +336,9 @@ class RetouchPart:
         if not got:
             self.status.emit("No face found. Click spots on the photo to remove them yourself.")
             return
-        have = [q for q in self._spots_base() if q is not None]
-        _, k = self._ref_scale()
-        W, H_ = self._base_wh()
-        new = [{"x": round((x - W / 2) / k, 2), "y": round((y - H_ / 2) / k, 2), "r": round(r / k, 2), "kind": "heal",
-                "sx": round((sx - W / 2) / k, 2), "sy": round((sy - H_ / 2) / k, 2)}
-               for _w, marks in got for x, y, r, sx, sy in marks
-               if not any(math.hypot(x - a, y - b) < max(r, c) for a, b, c in have)]
+        have = any(q is not None for q in self._spots_base())
+        self._ref_scale()
+        new = OP.new_blemishes(got, self.places(), self.params.get("spots"))
         core.alog(f"Develop: {len(new)} blemishes on {faces}")
         if not new:
             small = all(w < FA.SPOT_FACE for w, _m in got)
@@ -422,32 +386,18 @@ class RetouchPart:
         """Fill what this stroke covers; a stroke touching a filled area adds to it."""
         if self.base is None or not view_pts:
             return
-        _, k = self._ref_scale()
-        W, H_ = self._base_wh()
-        r = float(self.fill_size_row.value()) / 100.0 * W / max(k, 1e-9)
-        pts = []
-        for i, q in enumerate(view_pts):
-            q = self._store_pt(*q)
-            if not pts or i == len(view_pts) - 1 or math.hypot(q[0] - pts[-1][0], q[1] - pts[-1][1]) >= r * 0.2:
-                pts.append(q)
-        if all(abs(x) > W / 2 / k + r or abs(y) > H_ / 2 / k + r for x, y in pts):
+        self._ref_scale()
+        spots = self.params.setdefault("spots", [])
+        size = float(self.fill_size_row.value())
+        done = self.places().add_fill(spots, view_pts, size)
+        if done is None:
             self.fill_tool.busy = None
             return                                       # beside the photo
-        spots = self.params.setdefault("spots", [])
-        at = next((i for i in range(len(spots) - 1, -1, -1) if spots[i].get("kind") == "fill" and any(
-            math.hypot(spots[i]["x"] + a - x, spots[i]["y"] + b - y) < r + float(st["r"])
-            for st in spots[i]["strokes"] for a, b in st["pts"] for x, y in pts)), None)
-        if at is None:
-            x, y = pts[len(pts) // 2]
-            spots.append({"kind": "fill", "x": x, "y": y, "r": round(r, 2), "strokes": []})
-            at = len(spots) - 1
-            self._spot_history.append(("add", None))
-        else:
-            self._spot_history.append(("edit", (at, copy.deepcopy(spots[at]))))
+        at, before = done
         sp = spots[at]
-        sp["strokes"].append({"pts": [[round(x - sp["x"], 1), round(y - sp["y"], 1)] for x, y in pts], "r": round(r, 2)})
+        self._spot_history.append(("add", None) if before is None else ("edit", (at, before)))
         self.selected_spot = None
-        core.alog(f"Develop: fill, {len(sp['strokes'])} strokes, r {r:.0f}")
+        core.alog(f"Develop: fill, {len(sp['strokes'])} strokes, brush {size:g}%")
         self.status.emit("Filling the area...")
         self._spots_changed()
 

@@ -8,8 +8,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
-from . import shortcuts as SC, smart_masks as SM
-from .core import R
+from . import on_photo as OP, shortcuts as SC, smart_masks as SM
 from .develop_common import RANGE_CHANNELS, ADJ_SLIDERS
 
 Qt = QtCore.Qt
@@ -96,10 +95,7 @@ class MasksPart:
 
     def _new_adjustment(self, name):
         """An adjustment that changes nothing yet, added to the list and selected."""
-        a = {"name": f"{name} {len(self._adjs()) + 1}", "on": True, "shapes": [],
-             "range": {"channel": "none", "lo": 0.0, "hi": 1.0, "feather": 0.1},
-             "invert": False, "opacity": 100, "mask_blur": 0}
-        self._adjs().append(a)
+        a = OP.new_adjustment(self._adjs(), name)
         self.selected_adj = len(self._adjs()) - 1
         return a
 
@@ -156,14 +152,7 @@ class MasksPart:
         a = self._cur_adj()
         if a is None:
             return None
-        for sh in a.setdefault("shapes", []):
-            if sh.get("type") == "brush":
-                return sh
-        if not create:
-            return None
-        sh = {"type": "brush", "strokes": []}
-        a["shapes"].append(sh)
-        return sh
+        return OP.brush_shape(a, create)
 
     def brush_radius_view(self, row=None):
         """Brush radius in preview (image) pixels."""
@@ -204,19 +193,8 @@ class MasksPart:
 
     def _stroke(self, view_pts, erase, size, softness, strength=1.0):
         """A brush stroke on the preview as it is stored. size: radius in % of the photo's width."""
-        _, k = self._ref_scale()
-        W, _H = self._base_wh()
-        r_store = float(size) / 100.0 * W / max(k, 1e-9)
-        pts = []
-        for x, y in view_pts:
-            q = self._store_pt(x, y)
-            if not pts or math.hypot(q[0] - pts[-1][0], q[1] - pts[-1][1]) >= r_store * 0.2:
-                pts.append([round(q[0], 1), round(q[1], 1)])
-        last = self._store_pt(*view_pts[-1])
-        if len(view_pts) > 1 and (pts[-1][0], pts[-1][1]) != (round(last[0], 1), round(last[1], 1)):
-            pts.append([round(last[0], 1), round(last[1], 1)])
-        return {"pts": pts, "r": round(r_store, 2), "feather": round(softness, 3), "strength": round(strength, 3),
-                "erase": bool(erase)}
+        self._ref_scale()
+        return self.places().stroke(view_pts, erase, size, softness, strength)
 
     def brush_undo(self, *_):
         sh = self._brush_shape()
@@ -293,13 +271,7 @@ class MasksPart:
         if a is None:
             return
         ch = RANGE_CHANNELS.get(self.range_ch_box.currentText(), "none")
-        old = (a.get("range") or {}).get("channel")
-        if ch == "hue" and old != "hue":
-            a["range"] = {"channel": "hue", "lo": 180.0, "hi": 260.0, "feather": 30.0}
-        elif ch != "hue" and old == "hue":
-            a["range"] = {"channel": ch, "lo": 0.5, "hi": 1.0, "feather": 0.1}
-        else:
-            a.setdefault("range", {})["channel"] = ch
+        OP.set_channel(a, ch)
         self._show_adj()
         self.request(True)
 
@@ -323,45 +295,17 @@ class MasksPart:
         return list(a.get("shapes") or []) if a else []
 
     def _store_pt(self, x, y):
-        bx, by = self._to_base(x, y)
-        W, H_ = self._base_wh()
-        _, k = self._ref_scale()
-        return round((bx - W / 2) / k, 2), round((by - H_ / 2) / k, 2)
-
-    def _view_pt(self, dx, dy):
-        W, H_ = self._base_wh()
-        q = R.place(dx, dy, self.params.get("spots_ref") or (W, H_), W, H_)
-        if q is None:
-            return -1e9, -1e9
-        return self._from_base([(q[0], q[1])])[0]
+        self._ref_scale()
+        return self.places().store(x, y)
 
     def shape_to_view(self, sh):
         if self.base is None or sh.get("type") == "brush":
             return dict(sh)
-        if sh.get("type") == "gradient":
-            x1, y1 = self._view_pt(sh["x1"], sh["y1"])
-            x2, y2 = self._view_pt(sh["x2"], sh["y2"])
-            return {"type": "gradient", "x1": x1, "y1": y1, "x2": x2, "y2": y2}
-        a = math.radians(float(sh.get("angle", 0)))
-        cx, cy = self._view_pt(sh["x"], sh["y"])
-        ex, ey = self._view_pt(sh["x"] + math.cos(a) * sh["rx"], sh["y"] + math.sin(a) * sh["rx"])
-        fx, fy = self._view_pt(sh["x"] - math.sin(a) * sh["ry"], sh["y"] + math.cos(a) * sh["ry"])
-        return {"type": "ellipse", "x": cx, "y": cy, "rx": math.hypot(ex - cx, ey - cy),
-                "ry": math.hypot(fx - cx, fy - cy), "angle": math.degrees(math.atan2(ey - cy, ex - cx)),
-                "feather": float(sh.get("feather", 0.3)), "invert": sh.get("invert", False)}
+        return self.places().shape_to_view(sh)
 
     def _view_to_store(self, v):
-        if v["type"] == "gradient":
-            x1, y1 = self._store_pt(v["x1"], v["y1"])
-            x2, y2 = self._store_pt(v["x2"], v["y2"])
-            return {"type": "gradient", "x1": x1, "y1": y1, "x2": x2, "y2": y2}
-        a = math.radians(v.get("angle", 0))
-        cx, cy = self._store_pt(v["x"], v["y"])
-        ex, ey = self._store_pt(v["x"] + math.cos(a) * v["rx"], v["y"] + math.sin(a) * v["rx"])
-        fx, fy = self._store_pt(v["x"] - math.sin(a) * v["ry"], v["y"] + math.cos(a) * v["ry"])
-        return {"type": "ellipse", "x": cx, "y": cy, "rx": round(math.hypot(ex - cx, ey - cy), 2),
-                "ry": round(math.hypot(fx - cx, fy - cy), 2), "angle": round(math.degrees(math.atan2(ey - cy, ex - cx)), 2),
-                "feather": round(float(v.get("feather", 0.3)), 3), "invert": bool(v.get("invert", False))}
+        self._ref_scale()
+        return self.places().shape_to_store(v)
 
     def shape_added(self, v):
         a = self._cur_adj()

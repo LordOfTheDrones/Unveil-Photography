@@ -9,6 +9,7 @@ from . import batch as BT
 from . import core
 from .core import C, F, R
 from .batch import DT_BASE_EV, RAW_ENGINES  # noqa: F401  (used by the parts)
+from .on_photo import ADJ_SLIDERS, NO_SOURCE, RANGE_CHANNELS, SPOT_KINDS  # noqa: F401
 from .recipe import ASPECTS, CURVE_NAMES, GRADE_ZONES, SWAPS, RETOUCH, PER_PHOTO, LOOK_DETAIL, CAMERA, DETAIL  # noqa: F401
 from .widgets import set_tip
 
@@ -24,17 +25,7 @@ def lens_key(params, dust):
 # applying a look keeps the photo's own settings and its camera / lens settings; detail and tone
 # settings are kept only when the look doesn't have its own (built-in looks don't)
 KEEP_ON_LOOK = PER_PHOTO + DETAIL
-SPOT_KINDS = {"Heal": "heal", "Clone": "clone", "Dust shadow": "dust", "Red eye": "eye"}
-NO_SOURCE = ("dust", "eye")            # these copy nothing from elsewhere
 TONE_CURVES = {"Clip (as before)": "clip", "Sigmoid (darktable-style)": "sigmoid", "Soft highlights": "soft"}
-RANGE_CHANNELS = {"No colour range": "none", "Brightness": "lum", "Red channel": "r", "Green channel": "g",
-                  "Blue channel": "b", "Hue": "hue", "Saturation": "sat"}
-ADJ_SLIDERS = [("Exposure", "exposure", -3, 3, "{:+.2f} EV", 0.01), ("Contrast", "contrast", -100, 100, "{:+.0f}", None),
-               ("Highlights", "highlights", -100, 100, "{:+.0f}", None), ("Shadows", "shadows", -100, 100, "{:+.0f}", None),
-               ("Saturation", "saturation", -100, 100, "{:+.0f}", None), ("Hue", "hue", -180, 180, "{:+.0f}°", None),
-               ("Temperature", "temp", -100, 100, "{:+.0f}", None), ("Tint", "tint", -100, 100, "{:+.0f}", None),
-               ("Clarity", "clarity", -100, 100, "{:+.0f}", None), ("Dehaze", "dehaze", -100, 100, "{:+.0f}", None),
-               ("Sharpness", "sharpness", 0, 150, "{:.0f}", None)]
 ANALYSIS_SIZE = 900
 TOOLS = [("look", "Look", "Infrared looks and Photoshop actions"),
          ("adjust", "Adjust", "White balance, channel swap, tone, colour, effects and detail"),

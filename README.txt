@@ -23,6 +23,14 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.30
+  Unveil for Android: masks and retouching
+  - Retouch: tap spots to heal, clone, take away dust shadows or red eyes, paint over an area to
+    fill it, and find blemishes on faces.
+  - Masks: change only part of a photo, by brush, gradient, ellipse, or a range of brightness or
+    colour. One finger paints or drags, two fingers zoom.
+  - Nothing changes in the PC program.
+
 New in 1.29
   Unveil for Android: more of Develop
   - Crop: drag the corners or edges, choose a shape, straighten and tilt, by hand or automatically.

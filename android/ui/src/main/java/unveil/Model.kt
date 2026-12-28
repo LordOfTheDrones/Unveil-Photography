@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -19,8 +20,11 @@ import java.io.FileNotFoundException
 
 enum class Tab(val label: String) {
     LOOKS("Looks"), CROP("Crop"), BALANCE("Balance"), SWAP("Swap"), LIGHT("Light"), CURVES("Curves"), COLOUR("Colour"),
-    EFFECTS("Effects"), DETAIL("Detail")
+    EFFECTS("Effects"), DETAIL("Detail"), RETOUCH("Retouch"), MASKS("Masks")
 }
+
+/** What one finger does on the photo in the masks tab. */
+enum class Finger(val label: String) { MOVE("Move shapes"), PAINT("Paint"), ERASE("Erase") }
 
 /** Part of the photo at more detail than the whole one on the screen; the place in 0 to 1. */
 class Area(val left: Float, val top: Float, val right: Float, val bottom: Float, val picture: Bitmap)
@@ -55,6 +59,14 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
     var channel by mutableStateOf("rgb")                     // of the curves
     var bending by mutableStateOf<Pair<String, List<Point>>?>(null); private set     // a curve under a finger: its channel, its points
     var framing by mutableStateOf<FloatArray?>(null)         // the crop under a finger, or while the photo turns
+    var spotKind by mutableStateOf("heal"); private set      // of the next spots; "fill" paints over an area
+    var spot by mutableStateOf(-1)                           // the chosen spot
+    var mask by mutableStateOf(-1); private set              // the chosen mask
+    var shape by mutableStateOf(-1)                          // the chosen shape of it (Shape.at)
+    var finger by mutableStateOf(Finger.MOVE)
+    var showMask by mutableStateOf(false); private set
+    var shaping by mutableStateOf<Shape?>(null); private set // a shape under a finger
+    private val tools = mutableStateMapOf<String, Float>()   // sizes and so on, for all photos
     val moving = mutableStateMapOf<String, Float>()          // sliders under a finger, ahead of the engine
     val lookPictures = mutableStateMapOf<String, Bitmap>()
     val recent = mutableStateListOf<Recent>()
@@ -65,6 +77,8 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
     private var visible: FloatArray? = null
     private var pixels = 0
     @Volatile private var seen = ""                          // the view (Edit.view) the pictures show
+    private var maskSeen = -1                                // the mask that is red on the pictures
+    private var showsItself = false                          // it was turned on for a new mask, until that changes something
     private var looksOf: List<Any?>? = null
 
     /** Nothing is running or waiting (for tests). */
@@ -171,6 +185,11 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
         moving.clear()
         bending = null
         framing = null
+        spot = -1
+        mask = -1
+        maskSeen = -1
+        shaping = null
+        showMask = false
         if (tab == Tab.CROP) tab = Tab.LOOKS
         worker.run { if (::engine.isInitialized) engine.call("close") }
     }
@@ -184,15 +203,17 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
     /** The engine's new state; then the pictures that changed with it. */
     private fun take(e: Edit, pictures: Boolean = true) {
         edit = e
+        spot = if (e.at != null && tab == Tab.RETOUCH) e.at else if (spot < e.spots.size) spot else -1
+        if (mask >= e.masks.size) chooseMask(e.masks.size - 1)
         if (pictures) {
-            area = null
+            if (!detailed) area = null
             showWhole()
             remember()
         }
         showLooks()
     }
 
-    private fun change(words: String?, method: String, vararg args: Any, then: () -> Unit = {}) {
+    private fun change(words: String?, method: String, vararg args: Any, then: (Edit) -> Unit = {}) {
         val mine = opening
         job(words) {
             val e = Edit(engine.call(method, *args) as String)
@@ -203,15 +224,29 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
                 if (mine != opening) return@ui
                 e.took?.let { results.add("Read again (cleaning: ${e.cleaning}): $it") }
                 if (e.said.isNotEmpty()) note = Note(e.said)
-                then()
+                val same = edit?.let { it.framing == e.framing && it.width == e.width && it.height == e.height } == true
+                then(e)
                 new?.let { picture = it.first; original = it.second }
                 take(e, pictures = new == null)
                 if (new != null) {
-                    area = null
+                    if (!same || !detailed) area = null
                     showArea()
                     remember()
                 }
             }
+        }
+    }
+
+    /** In these tabs people work zoomed in: the old detail stays until the new comes. */
+    private val detailed get() = tab == Tab.RETOUCH || tab == Tab.MASKS
+
+    /** A quick picture after a change that isn't complete yet. */
+    private fun quick(method: String, vararg args: Any) {
+        area = null
+        show(Worker.Kind.QUICK) {
+            val e = Edit(engine.call(method, *args, false) as String)
+            val small = bitmap(engine.call("preview", true));
+            { picture = small; if (e.framing) framing = e.crop }
         }
     }
 
@@ -220,16 +255,11 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
         val v = slider.round(value)
         if (moving[slider.key] == v) return
         moving[slider.key] = v
-        area = null
-        show(Worker.Kind.QUICK) {
-            val e = Edit(engine.call("slide", slider.key, v.toDouble(), false) as String)
-            val quick = bitmap(engine.call("preview", true));
-            { picture = quick; if (e.framing) framing = e.crop }
-        }
+        quick("slide", slider.key, v.toDouble())
     }
 
     /** The slider is let go: now it is a step that can be undone. */
-    fun slid(slider: Slider, value: Float = moving[slider.key] ?: 0f) {
+    fun slid(slider: Slider, value: Float) {
         worker.drop(Worker.Kind.QUICK)
         val v = slider.round(value)
         moving[slider.key] = v
@@ -253,6 +283,117 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
             val quick = bitmap(engine.call("preview", true));
             { picture = quick }
         }
+    }
+
+    // ---- retouching
+    /** A slider of the app's own, such as the size of the brush. */
+    fun tool(key: String): Float = tools.getOrPut(key) { prefs.getFloat("tool.$key", choices!!.tools.getValue(key).default) }
+
+    fun setTool(key: String, value: Float) {
+        tools[key] = choices!!.tools.getValue(key).round(value)
+        prefs.edit().putFloat("tool.$key", tools[key]!!).apply()
+    }
+
+    fun useSpot(kind: String) {
+        spotKind = kind
+        spot = -1
+    }
+
+    /** Choose a spot; the size slider follows it. */
+    fun chooseSpot(i: Int) {
+        spot = i
+        val e = edit ?: return
+        e.spots.getOrNull(i)?.takeIf { it.kind != "fill" }?.let { tools["spot"] = choices!!.tools.getValue("spot").round(it.r / e.wholeWidth * 100) }
+    }
+
+    fun addSpot(at: Offset) = change(null, "add_spot", spotKind, at.x.toDouble(), at.y.toDouble(), tool("spot").toDouble())
+    fun moveSpot(i: Int, source: Boolean, to: Offset) = change(null, "move_spot", i, source, to.x.toDouble(), to.y.toDouble())
+    fun sizeSpot(i: Int) = change(null, "size_spot", i, tool("spot").toDouble())
+    fun removeSpot(i: Int) = change(null, "remove_spot", i)
+    fun fill(line: List<Offset>) = change("Filling the area", "fill", json(line), tool("fill").toDouble())
+    fun fillAgain(i: Int) = change("Filling the area", "fill_again", i)
+    fun findBlemishes() = change("Looking for faces", "find_blemishes")
+
+    private fun json(line: List<Offset>) = line.joinToString(",", "[", "]") { "[${it.x},${it.y}]" }
+
+    // ---- masks
+    fun chooseMask(i: Int) {
+        mask = i
+        shape = -1
+        val m = edit?.masks?.getOrNull(i)
+        finger = if (m != null && m.shapes.isEmpty() && m.strokes > 0) Finger.PAINT else Finger.MOVE
+        redMask()
+    }
+
+    fun showMask(on: Boolean) {
+        showMask = on
+        showsItself = false
+        redMask()
+    }
+
+    /** Let the engine show the mask that should be red, or none. */
+    private fun redMask() {
+        val want = if (tab == Tab.MASKS && showMask) mask else -1
+        if (want == maskSeen) return
+        maskSeen = want
+        if (edit != null) change(null, "show_mask", want)
+    }
+
+    fun addMask(kind: String) = change(null, "add_mask", kind) {
+        edit = it                                            // (choosing it looks at its shapes)
+        mask = it.at ?: -1
+        maskSeen = mask                                      // the engine shows a new one: it changes nothing yet
+        showMask = true
+        showsItself = true
+        shape = it.masks.getOrNull(mask)?.shapes?.lastOrNull()?.at ?: -1
+        finger = if (kind == "brush") Finger.PAINT else Finger.MOVE
+    }
+
+    fun addShape(kind: String) = change(null, "add_shape", mask, kind) {
+        finger = Finger.MOVE
+        shape = it.masks.getOrNull(mask)?.shapes?.lastOrNull()?.at ?: -1
+    }
+
+    fun removeMask() = change(null, "remove_mask", mask) { mask = -1; maskSeen = -1; shape = -1 }
+    fun removeShape() = change(null, "remove_shape", mask, shape) { shape = -1 }
+    fun switchMask(key: String, on: Boolean) = change(null, "switch_mask", mask, key, on)
+    fun maskChannel(tag: String) = change(null, "mask_channel", mask, tag)
+
+    fun paint(line: List<Offset>) = change(null, "paint", mask, json(line), finger == Finger.ERASE, tool("brush").toDouble(),
+        tool("soft").toDouble(), tool("flow").toDouble())
+
+    /** A shape is dragged; done: it is let go. */
+    fun drag(to: Shape, done: Boolean) {
+        shaping = to
+        if (done) {
+            worker.drop(Worker.Kind.QUICK)
+            change(null, "set_shape", mask, to.at, to.json(), true) { if (shaping == to) shaping = null }
+        } else quick("set_shape", mask, to.at, to.json())
+    }
+
+    fun maskValue(slider: Slider) = moving["mask.${slider.key}"] ?: edit?.masks?.getOrNull(mask)?.values?.get(slider.key) ?: slider.default
+
+    fun slideMask(slider: Slider, value: Float) {
+        val v = slider.round(value)
+        if (moving["mask.${slider.key}"] == v) return
+        moving["mask.${slider.key}"] = v
+        seen(slider)
+        quick("set_mask", mask, slider.key, v.toDouble())
+    }
+
+    fun slidMask(slider: Slider, value: Float) {
+        worker.drop(Worker.Kind.QUICK)
+        val v = slider.round(value)
+        moving["mask.${slider.key}"] = v
+        seen(slider)
+        change(null, "set_mask", mask, slider.key, v.toDouble(), true) {
+            if (moving["mask.${slider.key}"] == v) moving.remove("mask.${slider.key}")
+        }
+    }
+
+    /** The mask changes something now: that can be seen better without the red. */
+    private fun seen(slider: Slider) {
+        if (showsItself && slider in choices!!.maskSliders) showMask(false)
     }
 
     fun crop(to: FloatArray) {
@@ -310,6 +451,7 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
         picking = false
         if (edit != null && (new == Tab.CROP) != (was == Tab.CROP)) change(null, "frame", new == Tab.CROP)
         else showLooks()
+        if (new == Tab.MASKS && mask < 0 && edit?.masks?.isNotEmpty() == true) chooseMask(0) else redMask()
     }
 
     /** Small pictures of the photo in every look, one after another whenever there is nothing better to do. */
