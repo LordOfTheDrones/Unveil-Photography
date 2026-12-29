@@ -94,7 +94,7 @@ def groups(shots, untagged="", learn=False):
                               "meta": dict(good[0]["meta"], fnumber=f) if good else {},
                               "shape": max((s["shape"] for s in good), key=lambda x: x[1]) if learn and good else None})
         found = [(r["f"], r["result"]) for r in g["rows"] if r["result"] and r["f"]]
-        for f, res in () if learn else HS.across(found):
+        for f, res in HS.across(found):
             next(r for r in g["rows"] if r["f"] == f)["result"] = res
         out.append(g)
     return out
@@ -179,6 +179,9 @@ def learn_remarks(g):
     few = [f"f/{r['f']:g} ({r['few']})" for r in g["rows"] if r["few"] and r["f"]]
     if few:
         out.append(f"Too few photos at {_list(few)}.")
+    if rows and rows[-1]["f"] and rows[-1]["f"] < 2.8 and HS.level(rows[-1]["result"]["bright"]):
+        out.append("Wide open, a lens's dark corners can look like a hotspot. Learn from photos at f/4 or smaller too, "
+                   "to tell them apart.")
     if any(r["result"]["apart"] > HS.CLEAR for r in rows):
         out.append("The photos don't agree well yet: more of them, and more different ones, make this better.")
     if rows:

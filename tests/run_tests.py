@@ -6160,9 +6160,15 @@ def _():
         want = _glow(at, hot, blue)
         want -= np.median(want[24:30], axis=0)
         off = np.abs(got["profile"] - want)[2:36]
-        assert off.mean() < 0.02 and off.max() < 0.07, (hot, off.max(0))
+        assert off.mean() < 0.02 and off.max() < 0.07, (hot, off.max(0), off.mean())
         assert (got["colour"] > 6 and got["bright"] > 15) if hot else got["strength"] < HS.CLEAR, got
         assert got["apart"] < HS.CLEAR, got["apart"]
+    # something dark in the middle of some of the photos doesn't become a dip in the lens's light
+    some = [_ordinary(k) for k in range(12)]
+    for k, im in enumerate(some[:6]):
+        im[100:140, 160 + k:200 + k] *= 0.5
+    dip = HS.learn([HS.slopes(HS.light_in(C.to_gamma(im))[0], k) for k, im in enumerate(some)], 35)["profile"]
+    assert (np.diff(dip.mean(1)) < 1e-6).all() and dip[1].mean() > 0.2, dip.mean(1)
     assert HS.slopes(np.zeros((160, 240, 3), np.float32)) is None and HS.slopes(np.ones((160, 240, 3), np.float32)) is None
     # its flat field takes it off again, and tells a photo that has it from one that hasn't
     got = HS.learn([HS.slopes(HS.light_in(C.to_gamma(_ordinary(k)))[0], k) for k in range(12)], 35)

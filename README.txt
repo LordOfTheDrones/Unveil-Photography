@@ -34,6 +34,8 @@ New in 1.34
   - A lamp or window that lights the target from one side no longer ends up in new flat fields.
     Those you made before stay as they are: if the light came from one side, make them again
     from the same photos. The new ones get "(2)" in their name, and Automatic uses those.
+  - 1.34.1: Learn from my photos is more exact in the very middle, where a flat field could be a few
+    percent too dark, and in the corners. It no longer takes dark corners at wide apertures for a hotspot.
 
 New in 1.33
   Infrared hotspots: check a lens, and flat fields that choose themselves

@@ -226,13 +226,14 @@ def one_sided(lg):
 # (The idea of learning a camera's shading from many pictures is that of BaSiC, Peng et al. 2017,
 # doi 10.1038/ncomms14836; this is another way to do it and has none of its code.)
 WIDTHS = np.array([0.08, 0.13, 0.2, 0.32, 0.5, 0.75, 1.1])
+DARK = np.array([2.0, 4.0, 6.0])
 POINTS = 5000                     # measured in each photo
 LEAST = 8                         # photos that are needed; with 5 the middle was up to 15% off, with 8 mostly under 5%
 
 
 def slopes(light, seed=0):
     """How the light changes at POINTS places of a small linear picture, for learn(); None if there is too
-    little in it to measure. (POINTS, 2: across and down, 5: distance, direction, brightness, green, blue)"""
+    little in it to measure. (POINTS, 2: across and down, 6: distance, direction, brightness, green, blue, weight)"""
     h, w = light.shape[:2]
     top = light.max(-1)
     ok = (top < 0.9 * top.max()) & (light.min(-1) > max(3e-4, 0.03 * float(np.median(light))))
@@ -244,41 +245,60 @@ def slopes(light, seed=0):
     at = np.flatnonzero(ok)
     if len(at) < 0.1 * h * w:
         return None
-    at = np.random.default_rng(seed).choice(at, POINTS, replace=len(at) < POINTS)
+    # the middle, where a hotspot is, is a small part of the photo: more of the points go there, and
+    # each counts for less
+    much = 1 / np.maximum(r.ravel()[at], 0.05)
+    at = np.random.default_rng(seed).choice(at, POINTS, p=much / much.sum())
     lg = cv2.GaussianBlur(np.log(np.maximum(light, 1e-6)).astype(np.float32), (0, 0), 1.2)
     sig = np.dstack([lg.mean(-1), lg[..., 1] - lg[..., 0], lg[..., 2] - lg[..., 0]])
     half = math.hypot(w, h) / 2
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    out = np.empty((POINTS, 2, 5), np.float32)
+    out = np.empty((POINTS, 2, 6), np.float32)
     for i, (d, axis) in enumerate((((xx - (w - 1) / 2) / half, 1), ((yy - (h - 1) / 2) / half, 0))):
         out[:, i, 0] = r.ravel()[at]
         out[:, i, 1] = (d / np.maximum(r, 1e-6)).ravel()[at]
-        out[:, i, 2:] = (np.gradient(sig, axis=axis) * half).reshape(-1, 3)[at]
+        out[:, i, 5] = np.maximum(out[:, i, 0], 0.05)
+        out[:, i, 2:5] = (np.gradient(sig, axis=axis) * half).reshape(-1, 3)[at]
     return out
+
+
+def _not_below(G, b):
+    """The x >= 0 that is nearest to solving G x = b. For the brightness: a lens takes light away towards
+    the corners and a hotspot adds some in the middle, so it never gets brighter on the way out. What does
+    is in the photos, such as a dark subject in the middle of several."""
+    x = np.maximum(np.linalg.solve(G, b), 0)
+    for _ in range(300):
+        for i in range(len(b)):
+            x[i] = max(0.0, x[i] + (b[i] - G[i] @ x) / G[i, i])
+    return x
 
 
 def _learned(s):
     """(RINGS, 3) logarithm of red, green and blue by distance, from slopes() stacked."""
-    r, way = s[..., 0], s[..., 1]
-    A = (np.exp(-(r[..., None] / WIDTHS) ** 2) * (-2 * r[..., None] / WIDTHS ** 2) * way[..., None]).astype(np.float64)
-    n = len(WIDTHS)
-    at = (np.arange(RINGS) + 0.5) / RINGS
+    r, way = s[..., 0, None], s[..., 1, None]
+    at = ((np.arange(RINGS) + 0.5) / RINGS)[:, None]
+    glow = np.exp(-(r / WIDTHS) ** 2) * (-2 * r / WIDTHS ** 2) * way
+    dark = -DARK * r ** (DARK - 1) * way                   # darker corners, only for the brightness
+    both = np.concatenate([glow, dark], -1).astype(np.float64)
+    shapes = np.concatenate([np.exp(-(at / WIDTHS) ** 2), -at ** DARK], -1)
     curves = []
     for c in range(3):
-        y = s[..., 2 + c].astype(np.float64)
+        n = len(WIDTHS) + (0 if c else len(DARK))
+        A, y = both[..., :n], s[..., 2 + c].astype(np.float64)
         e = y - np.median(y, axis=1, keepdims=True)
         for _ in range(20):                                # edges count for less and less
             size = 0.7 * np.median(np.abs(e), axis=(1, 2), keepdims=True) + 1e-3
-            wt = 1 / (size ** 2 + e ** 2)
+            wt = s[..., 5] / (size ** 2 + e ** 2)
             tot = wt.sum(1, keepdims=True)
             am = (wt[..., None] * A).sum(1, keepdims=True) / tot[..., None]
             ym = (wt * y).sum(1, keepdims=True) / tot
             B, Y = (A - am).reshape(-1, n), (y - ym).ravel()
             BW = B * wt.reshape(-1, 1)
             G = BW.T @ B
-            x = np.linalg.solve(G + 3e-4 * np.trace(G) / n * np.eye(n), BW.T @ Y)
+            G += 3e-4 * np.trace(G) / n * np.eye(n)
+            x = np.linalg.solve(G, BW.T @ Y) if c else _not_below(G, BW.T @ Y)
             e = (Y - B @ x).reshape(y.shape)
-        f = np.exp(-(at[:, None] / WIDTHS) ** 2) @ x
+        f = shapes[:, :n] @ x
         curves.append(f - np.median(f[24:30]))
     lum, green, blue = curves
     red = lum - (green + blue) / 3
