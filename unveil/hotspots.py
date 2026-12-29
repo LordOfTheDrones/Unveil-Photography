@@ -172,6 +172,9 @@ def learn_verdict(g):
     name = lambda r: f"f/{r['f']:g}" if r["f"] else "an aperture that wasn't recorded"
     if not level:
         return f"Learned {_list([name(r) for r in rows])}. No hotspot to speak of, only the lens's darker corners."
+    if rows[-1]["f"] and rows[-1]["f"] < 2.8 and max(r["result"]["colour"] for r in rows) < HS.FAINT:
+        return (f"Learned {_list([name(r) for r in rows])}. The middle is brighter there, but that is probably only the "
+                "lens's darker corners, because the colours don't change.")
     return (f"Learned {_list([name(r) for r in rows])}. {WORDS[level]} hotspot at {name(worst)}: the middle is about "
             f"{res['bright']:.0f}% brighter, and red, green and blue differ by {res['colour']:.0f}%.")
 

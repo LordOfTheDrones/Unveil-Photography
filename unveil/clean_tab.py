@@ -16,6 +16,7 @@ from . import core
 from .core import H, L
 from .open_work import stopped
 from .hotspot_window import HotspotPanel, LearnPanel
+from .leak_window import LeakPanel
 from .widgets import FileList, Section, accent, button, choose_wb, even, hint, scroll_panel, wrap
 
 Qt = QtCore.Qt
@@ -168,11 +169,13 @@ class CleanTab(QtWidgets.QWidget):
         self.est_q_btn = button("Estimate queue", self.estimate_queue)
         ql.addWidget(wrap(self.add_q_btn, self.rm_q_btn, None, self.est_q_btn, self.run_q_btn))
         tabs.addTab(q, "Queue")
-        self.hotspot, self.learn = HotspotPanel(self), LearnPanel(self)
+        self.hotspot, self.learn, self.leak = HotspotPanel(self), LearnPanel(self), LeakPanel(self)
+        self.panels = {"hotspot": self.hotspot, "learn": self.learn, "leak": self.leak}
         self._pages = {}
         for panel, name, tip in (
                 (self.hotspot, "Check for a hotspot", "Measure a lens's infrared hotspot on photos of a plain target"),
-                (self.learn, "Learn a lens", "Learn a lens's hotspot and dark corners from ordinary photos")):
+                (self.learn, "Learn a lens", "Learn a lens's hotspot and dark corners from ordinary photos"),
+                (self.leak, "Light leaks", "Find infrared light that leaks into the camera, on photos with the lens cap on")):
             area = QtWidgets.QScrollArea()
             area.setWidgetResizable(True)
             area.setFrameShape(QtWidgets.QFrame.NoFrame)
@@ -266,7 +269,7 @@ class CleanTab(QtWidgets.QWidget):
             self._show_files()
         if self.runner.photos_renamed(new):
             self.refresh_queue()
-        for panel in (self.hotspot, self.learn):
+        for panel in self.panels.values():
             panel.photos_renamed(new)
 
     def _add_files_dialog(self):
@@ -484,7 +487,7 @@ class CleanTab(QtWidgets.QWidget):
 
     def busy_tasks(self):
         """What's in progress, for the close warning: [(text, finishes_by_itself)]."""
-        lens = [(f"{p.TITLE} (Clean tab)", True) for p in (self.hotspot, self.learn) if p.busy]
+        lens = [(f"{p.TITLE} (Clean tab)", True) for p in self.panels.values() if p.busy]
         if not self.runner.busy:
             return lens
         return lens + [{"fix": ("Cleaning photos (Clean tab)", True),
@@ -498,7 +501,7 @@ class CleanTab(QtWidgets.QWidget):
     def open_work(self):
         """The files picked, and how far cleaning is. (The queue and the settings are saved anyway.)"""
         d = {"files": [str(f) for f in self.files]} if self.files else {}
-        d.update({k: [str(f) for f in p.files] for k, p in (("hotspot", self.hotspot), ("learn", self.learn)) if p.files})
+        d.update({k: [str(f) for f in p.files] for k, p in self.panels.items() if p.files})
         run = getattr(self, "_run", None)
         if self.runner.busy and run and run["mode"] in ("fix", "queue", "watch"):
             d["running"] = {k: run[k] for k in ("mode", "done", "total") if k in run}
@@ -509,7 +512,7 @@ class CleanTab(QtWidgets.QWidget):
         if d.get("files"):
             self.files, _n = L.merge_selection(self.files, d["files"])
             self._show_files()
-        for k, panel in (("hotspot", self.hotspot), ("learn", self.learn)):
+        for k, panel in self.panels.items():
             if d.get(k):
                 panel.put_files(d[k])
         run = d.get("running")
@@ -525,8 +528,8 @@ class CleanTab(QtWidgets.QWidget):
             self.tabs.setCurrentIndex(1)
 
     def shutdown(self):
-        self.hotspot.stop()
-        self.learn.stop()
+        for panel in self.panels.values():
+            panel.stop()
         if self.save_timer.isActive():
             self._save()
         if self.runner.busy:

@@ -251,8 +251,8 @@ class LibraryTab(QtWidgets.QWidget):
         self.unrename_btn = button("Undo rename", self.undo_rename, "Give the photos of the last rename their old names back")
         self.unrename_btn.hide()
         self.send_btn = button("Send to...", self.send_menu,
-                               "Add the selected photos to a list elsewhere in Unveil: Check for a hotspot, Learn a lens "
-                               "or Hot-pixel map training. Add more from other folders as often as you like; their "
+                               "Add the selected photos to a list elsewhere in Unveil: Check for a hotspot, Learn a lens, "
+                               "Light leaks or Hot-pixel map training. Add more from other folders as often as you like; their "
                                "filter tags go with them")
         s.row(even(2, button("Clean selected...", self.clean_selected), self.batch_btn, (self.send_btn, 2),
                    button("Send to GIMP", self.send_gimp), button("Show in folder", self.show_in_folder),
@@ -1400,6 +1400,8 @@ class LibraryTab(QtWidgets.QWidget):
                  lambda: self._send_to_page(clean.hotspot)),
                 ("Learn a lens", "Clean tab. For ordinary photos, 8 or more at each aperture", len(clean.learn.files),
                  lambda: self._send_to_page(clean.learn)),
+                ("Light leaks", "Clean tab. For RAW photos taken with the lens cap on", len(clean.leak.files),
+                 lambda: self._send_to_page(clean.leak)),
                 ("Hot-pixel map training", "Settings tab. For ordinary photos, or dark frames taken with the cap on",
                  len(maps.photos), self._send_to_map)):
             menu.addAction(name + (f"  ({n} in the list)" if n else ""), fn).setToolTip(tip)

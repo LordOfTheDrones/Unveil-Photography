@@ -99,6 +99,13 @@ def checked(shots, groups, learned=False):
                                for r in g["rows"]]} for g in groups])
 
 
+def leaks(shots, cameras):
+    """The check for light leaks."""
+    from . import leaks as LS
+    add("leak", photos=[dict(about(s["path"], s["meta"]), left_out=s["problem"], found=s["found"]) for s in shots],
+        cameras=[{"camera": c["camera"], "where": c["where"], "verdict": LS.verdict(c), "remarks": LS.remarks(c)} for c in cameras])
+
+
 def flat_made(info, paths, fmap):
     add("flat", info=info, photos=[Path(p).name for p in paths], light=_shape(fmap))
 
@@ -148,6 +155,19 @@ def _check_words(d):
     return out
 
 
+def _leak_words(d):
+    out = []
+    for c in d["cameras"]:
+        out += [c["camera"], f"  {c['verdict']}"] + ([f"  {c['remarks']}"] if c["remarks"] else [])
+    out.append("  Each photo by itself:")
+    for p in d["photos"]:
+        m, e = p["found"], p.get("exposure")
+        out.append(f"    {_photo(p)}, {p.get('focal') or 0:g} mm" + (f", {e:.3g} s: " if e else ": ")
+                   + (f"left out, {p['left_out']}" if p["left_out"] else
+                      f"{m['level']:.2f}% of full brightness, red {m['red']:.2f} and blue {m['blue']:.2f} of green"))
+    return out
+
+
 def _photo(d):
     bits = [f"f/{d['fnumber']:g}" if d.get("fnumber") else "", f"ISO {d['iso']:g}" if d.get("iso") else "", d.get("taken") or ""]
     return f"{d['photo']} ({', '.join(b for b in bits if b)})"
@@ -186,7 +206,7 @@ def _corrected_words(d):
 
 
 _WORDS = {"check": ("Check for a hotspot", _check_words), "learn": ("Learned from ordinary photos", _check_words),
-          "flat": ("Flat field made", _flat_words),
+          "flat": ("Flat field made", _flat_words), "leak": ("Check for light leaks", _leak_words),
           "find": ("Find hotspot", _found_words), "corrected": ("Photo developed with a correction", _corrected_words)}
 
 

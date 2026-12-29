@@ -23,6 +23,15 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.38
+  Light leaks: does infrared light get into the camera?
+  - Clean > Light leaks measures RAW photos taken with the lens cap on: how strong a leak is, what it
+    looks like, whether it is probably infrared, and after how many seconds it starts to show.
+  - With photos at two or more zoom positions or with different lenses it also tells whether the
+    light comes in past the lens cap or into the camera itself.
+  - Send to... in the Library has it too, and Save report... includes it.
+  - Learn a lens no longer calls dark corners a hotspot when all photos were taken wide open.
+
 New in 1.37
   Send photos from the Library to the lists that measure them
   - Send to... in the Library (also in the right-click menu) adds the selected photos to Check for a

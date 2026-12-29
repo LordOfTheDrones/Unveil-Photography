@@ -60,6 +60,11 @@ class LensTools:
     TITLE, HEAD, TEXT = "Check for a hotspot", "Does this lens have an infrared hotspot?", HOW
     PICK, PICK_TIP = "Photos of a plain, evenly lit target", "The photos of the plain target, all apertures together"
     GO, LEARN = "Check", False
+    HEADS = (("Aperture", "", 150), ("Photos", "Photos that were measured", 70),
+             ("Hotspot", "None: below 3%. Faint: 3 to 5%. Clear: 5 to 15%. Strong: over 15%", 155),
+             ("Brighter", "How much brighter the middle is because of the hotspot", 75),
+             ("Colour", "How far red, green and blue are apart in the hotspot", 70))
+    LIST = "Hotspot at each aperture"
     WORKERS = 0                       # photos measured at the same time; 0: up to 4
 
     def _setup(self, lay, tag="", start=""):
@@ -88,14 +93,11 @@ class LensTools:
         self.filter_box.setAccessibleName("Filter of photos without a tag")
         self.filter_box.activated.connect(self._regroup)
         self.list = QtWidgets.QTreeWidget()
-        self.list.setHeaderLabels(["Aperture", "Photos", "Hotspot", "Brighter", "Colour"])
+        self.list.setHeaderLabels([name for name, _tip, _w in self.HEADS])
         self.list.setUniformRowHeights(True)
-        self.list.setAccessibleName("Hotspot at each aperture")
-        for i, tip in enumerate(("", "Photos that were measured", "None: below 3%. Faint: 3 to 5%. Clear: 5 to 15%. "
-                                 "Strong: over 15%", "How much brighter the middle is because of the hotspot",
-                                 "How far red, green and blue are apart in the hotspot")):
+        self.list.setAccessibleName(self.LIST)
+        for i, (_name, tip, w) in enumerate(self.HEADS):
             self.list.headerItem().setToolTip(i, tip)
-        for i, w in enumerate((150, 70, 155, 75, 70)):
             self.list.setColumnWidth(i, w)
         self.list.currentItemChanged.connect(self._show_row)
         self.picture = ScaledImage(120)
@@ -111,7 +113,8 @@ class LensTools:
         row.addWidget(side, 4)
         lay.addLayout(row, 3)
         lay.addWidget(wrap(self.pick_btn, self.folder_btn, self.remove_btn, self.clear_btn, None, self.count))
-        lay.addWidget(wrap(hint("Photos without a filter tag:", wrap=False), self.filter_box, None, self.go_btn))
+        self.filter_lbl = hint("Photos without a filter tag:", wrap=False)
+        lay.addWidget(wrap(self.filter_lbl, self.filter_box, None, self.go_btn))
         self.list.setMinimumHeight(120)
         lay.addWidget(self.list, 4)
         self.verdict = QtWidgets.QLabel("")
@@ -212,8 +215,14 @@ class LensTools:
         self.filter_box.setEnabled(not self.busy)
         self.report_btn.setEnabled(not self.busy)
         self.better_btn.setEnabled(not self.busy)
-        self.make_btn.setEnabled(not self.busy and bool(HT.can_make(self.groups)))
+        self.make_btn.setEnabled(not self.busy and self._can_make())
         self.bar.setVisible(self.busy)
+
+    def _can_make(self):
+        return bool(HT.can_make(self.groups))
+
+    def _actions(self):
+        return self.make_btn, self.better_btn, self.report_btn
 
     def _run(self, fn):
         if self.busy:
@@ -410,7 +419,7 @@ class _Window(QtWidgets.QDialog):
         lay = QtWidgets.QVBoxLayout(self)
         self._setup(lay, tag, start)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
-        for b in (self.make_btn, self.better_btn, self.report_btn):
+        for b in self._actions():
             bb.addButton(b, QtWidgets.QDialogButtonBox.ActionRole)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
@@ -429,7 +438,7 @@ class _Page(QtWidgets.QWidget):
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(4, 8, 4, 4)
         self._setup(lay)
-        lay.addWidget(wrap(None, self.make_btn, self.better_btn, self.report_btn))
+        lay.addWidget(wrap(None, *self._actions()))
 
 
 class HotspotDialog(LensTools, _Window):

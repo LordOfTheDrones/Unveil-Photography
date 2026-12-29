@@ -4151,6 +4151,106 @@ def _():
     return "3 lists, 2 folders"
 
 
+def _leak(level, x=0.6, y=0.4, size=0.25, rgb=(1.2, 1.0, 1.15), seed=0):
+    """A small picture of a light leak, as ir_leak measures them: level in % of full brightness."""
+    yy, xx = np.mgrid[:96, :144]
+    spot = np.exp(-((xx / 144 - x) ** 2 + ((yy / 96 - y) * 2 / 3) ** 2) / (2 * size ** 2))
+    noise = np.random.default_rng(seed).normal(0, 2e-5, (96, 144, 3))
+    return level / 100 * spot[..., None] * np.array(rgb) / np.mean(rgb) + noise
+
+
+@check("light leaks: measured above black without hot pixels; through the lens, into the body, or none")
+def _():
+    import types
+    import ir_leak as LK
+    # a sensor with a leak of 10% on the right, black at 2048, hot pixels, and red, green and blue of their own
+    h, w = 1000, 1500
+    spot = np.exp(-((np.mgrid[:h, :w][1] / w - 0.8) ** 2) / 0.02)
+    mos = 2048 + 0.1 * (16383 - 2048) * spot
+    cols = np.tile([[0, 1], [3, 2]], (h // 2, w // 2))
+    mos[cols == 2] = 2048 + (mos[cols == 2] - 2048) * 0.5
+    mos[np.random.default_rng(1).random((h, w)) < 0.002] = 16383
+    raw = types.SimpleNamespace(raw_image_visible=mos.astype(np.uint16), raw_colors_visible=cols, color_desc=b"RGBG",
+                                black_level_per_channel=[2048] * 4)
+    real = H.RawFrame
+    H.RawFrame = lambda p: types.SimpleNamespace(bayer=True, raw=raw, white=16383.0, close=lambda: None)
+    try:
+        pic, m, why = LK.look("x.CR3")
+    finally:
+        H.RawFrame = real
+    assert not why and pic.shape[1] == LK.SMALL and abs(m["at"][0] - 0.8) < 0.03, (why, pic.shape, m)
+    assert abs(pic[..., 1].max() - 0.1) < 0.004 and abs(m["blue"] - 0.5) < 0.03 and abs(m["red"] - 1) < 0.02, m
+    assert LK.look("x.jpg")[2] == "not a RAW photo"
+    # the same place at every zoom position: the body. Another place: through the lens
+    shot = lambda lens, focal, **k: ((p := _leak(**k)), LK.measure(p)["level"], lens, focal)
+    body = [shot("Zoom", f, level=v, seed=i) for i, (f, v) in enumerate(((24, 8), (24, 4), (240, 6)))]
+    front = [shot("Zoom", f, level=8, x=x, size=s, seed=i) for i, (f, x, s) in enumerate(((24, .8, .1), (50, .5, .2), (240, .1, .3)))]
+    assert LK.comes_in(body) == "body" and LK.comes_in(front) == "lens"
+    assert LK.comes_in(body[:2]) == "one" and LK.comes_in([shot("Zoom", 24, level=5), shot("Zoom", 28, level=5)]) == "one"
+    assert LK.comes_in([shot("", 0, level=5)]) == "body"                   # a body cap
+    assert LK.comes_in([shot("Zoom", f, level=0) for f in (24, 240)]) == ""
+    assert LK.comes_in([shot("A", 50, level=5), shot("B", 50, level=5)]) == "body"
+    assert LK.measure(_leak(0) + 0.01)["level"] < LK.FAINT                  # the sensor's own even glow
+    assert LK.infrared(LK.measure(_leak(5))) and not LK.infrared(LK.measure(_leak(5, rgb=(0.5, 1, 0.6))))
+    return f"10% leak measured as {100 * pic[..., 1].max():.1f}%"
+
+
+@check("Clean tab: Light leaks page says how strong and from where, what is left out, and is in the report (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    import ir_leak as LK
+    from unveil import hotspot_log as HL, leaks as LS, open_work as OW
+    from unveil.app import MainWindow
+    d = TMP / "capped"
+    d.mkdir()
+    rng = np.random.default_rng(3)
+    shots = {"a24.CR3": (_leak(20, x=.8, size=.1), 24.0), "b240.CR3": (_leak(8, x=.1, size=.3), 240.0),
+             "c24.CR3": (_leak(0.01), 24.0), "scene.CR3": (rng.random((96, 144, 3)) * 0.4, 24.0)}
+    for n in (*shots, "photo.jpg"):
+        (d / n).write_bytes(b"x")
+    real = LK._sensor, LS.LN.meta_for
+    LK._sensor = lambda p: shots[Path(p).name][0]
+    LS.LN.meta_for = lambda p: dict(camera="Test cam", lens="Zoom", fnumber=5.6, iso=1600, exposure=30.0,
+                                    focal=shots.get(Path(p).name, (0, 24.0))[1])
+    w = MainWindow()
+    try:
+        p = w.clean.leak
+
+        def check(files):
+            p.put_files(files)
+            p.go()
+            t = time.time()
+            while p.busy and time.time() - t < 20:
+                app.processEvents()
+                time.sleep(0.02)
+            assert not p.busy
+        assert w.clean.send_to(p, [d]) == 5 and w.clean.tabs.currentWidget().widget() is p
+        check(p.files)
+        said = p.verdict.text()
+        assert said.startswith("Strong light leak: up to 19%") and "a24.CR3" in said and "through the lens cap" in said, said
+        assert "infrared" in p.note.text() and "1 photo shows no leak" in p.note.text(), p.note.text()
+        rows = [p.file_list.item(i).text() for i in range(p.file_list.count())]
+        assert sum("left out" in r for r in rows) == 2 and any("ordinary photo" in r for r in rows), rows
+        assert p.list.topLevelItem(0).childCount() == 3 and p.make_btn.isHidden() and p.report_btn.isEnabled()
+        assert "Check for light leaks" in HL.report() and "Strong light leak" in HL.report()
+        got = OW.look({"tabs": {"Clean": w.clean.open_work()}})["tabs"]["Clean"]
+        assert len(got["leak"]) == 5 and "light leaks" in OW._clean(got)[0]
+        check([str(d / "c24.CR3")])
+        assert "No light leak found" in p.verdict.text() and not p.note.text()
+        check([str(d / "photo.jpg")])
+        assert "None of these photos" in p.note.text() and not p.verdict.text()
+    finally:
+        LK._sensor, LS.LN.meta_for = real
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+    return "1 camera, 2 zoom positions"
+
+
 @check("notifications: long cleaning, blur checks and map training notify; short or switched-off work doesn't (needs Qt)")
 def _():
     try:
@@ -6284,6 +6384,15 @@ def _():
     assert "came from one side" in HT.remarks(g), HT.remarks(g)
 
 
+@check("learning a lens: brighter in the middle wide open, with one colour, isn't called a hotspot")
+def _():
+    from unveil import hotspots as HT
+    row = lambda f, colour: {"f": f, "few": "", "result": {"strength": 10.0, "bright": 10.0, "colour": colour, "apart": 0}}
+    assert "darker corners" in HT.learn_verdict({"rows": [row(1.4, 2.0)]})
+    assert "Clear hotspot at f/1.4" in HT.learn_verdict({"rows": [row(1.4, 8.0)]})
+    assert "Clear hotspot" in HT.learn_verdict({"rows": [row(1.4, 0.0), row(8.0, 2.0)]})
+
+
 @check("Learn from my photos window: learns, makes the flat fields, and Find hotspot uses them (needs Qt)")
 def _():
     from PySide6 import QtWidgets
@@ -6436,7 +6545,8 @@ def _():
     HT.look = lambda f: (looked.append(Path(f)), real(f))[1]
     w.develop.flats_changed = lambda: told.append(1)
     try:
-        assert [clean.tabs.tabText(i) for i in range(clean.tabs.count())] == ["Log", "Queue", "Check for a hotspot", "Learn a lens"]
+        assert [clean.tabs.tabText(i) for i in range(clean.tabs.count())] == [
+            "Log", "Queue", "Check for a hotspot", "Learn a lens", "Light leaks"]
         assert not p.go_btn.isEnabled() and not p.make_btn.isEnabled()
         p.file_list.dropped.emit([str(a)])
         assert p.files == [str(f) for f in files[:2]] and not looked and "Added 2 photos" in p.note.text()

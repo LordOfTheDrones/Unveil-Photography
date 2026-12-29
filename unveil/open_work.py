@@ -133,7 +133,7 @@ def look(work):
     if "Develop" in tabs:
         tabs["Develop"]["gone"] = not there(tabs["Develop"].get("path"))
     d = tabs.get("Clean", {})
-    for k in ("files", "hotspot", "learn"):
+    for k in ("files", "hotspot", "learn", "leak"):
         if d.get(k):
             files = [f for f in d[k] if there(f)]
             d["missing"], d[k] = d.get("missing", 0) + len(d[k]) - len(files), files
@@ -167,11 +167,13 @@ def _clean(d):
     said, files, run = [], d.get("files") or [], d.get("running") or {}
     if files:
         said.append(f"{_n(len(files), 'file')} picked")
-    lens = [d.get(k) for k in ("hotspot", "learn") if d.get(k)]
+    lens = [d.get(k) for k in ("hotspot", "learn", "leak") if d.get(k)]
     if d.get("hotspot"):
         said.append(f"{_n(len(d['hotspot']))} to check for a hotspot")
     if d.get("learn"):
         said.append(f"{_n(len(d['learn']))} to learn a lens from")
+    if d.get("leak"):
+        said.append(f"{_n(len(d['leak']))} to check for light leaks")
     if d.get("missing"):
         said.append(f"{_n(d['missing'], 'file')} can't be found now")
     if run:
