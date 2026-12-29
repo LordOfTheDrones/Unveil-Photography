@@ -39,7 +39,7 @@ New in 1.33
     what was measured on each photo and which correction each saved photo got, before and after.
     It has photo names and camera settings, but no pictures and no folder names. Walls with a few
     marks are measured too, with a warning.
-  No reports to Microsoft, in the PC program and in Unveil for Android
+  1.33.2: no reports to Microsoft, in the PC program and in Unveil for Android
   - ONNX Runtime, the library by Microsoft that runs the optional AI models, tells Microsoft how it
     is used unless it is told not to. Unveil now switches that off. Your photos were never part of
     it. Nothing else in Unveil reports anything.
