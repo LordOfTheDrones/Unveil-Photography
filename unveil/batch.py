@@ -204,7 +204,7 @@ def render(base, params, action_steps, src, headroom=1.0, meta=None, dust=None, 
     meta = meta if meta is not None else LN.meta_for(src)
     if dust is None:
         dust = DM.spots_for(base, src) if params.get("auto_dust") else []
-    ex = extras if extras is not None else LN.prepare_extras(params, meta)
+    ex = extras if extras is not None else LN.prepare_extras(params, meta, src)
     stages = {}
     work = C.prepare(base, params, dust, ex, stages)
     params = SM.ready_to_render(params, stages.get("lens", base))

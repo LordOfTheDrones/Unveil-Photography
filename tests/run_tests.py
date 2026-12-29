@@ -5962,6 +5962,269 @@ def _():
         DS.forget(f2)
 
 
+def _wall(f, hot=0.0, blue=0.0, size=0.5, dark=0.5, tilt=0.15, seed=1, w=600, h=400):
+    """A plain target as a lens sees it, saved as f: darker corners, uneven light from one side, and
+    perhaps a hotspot (hot: more light in the middle, blue: more blue on top of that)."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    r = np.hypot(xx - (w - 1) / 2, yy - (h - 1) / 2) / (np.hypot(w, h) / 2)
+    lin = 0.3 * (1 - dark * r ** 2.5) * (1 + tilt * (xx / w - 0.5)) * (1 + 0.01 * np.random.default_rng(seed).standard_normal((h, w)))
+    glow = np.exp(-(r / (0.45 * size)) ** 2)
+    img = np.dstack([lin * (1 + hot * glow)] * 2 + [lin * (1 + (hot + blue) * glow)]).astype(np.float32)
+    img = (C.to_gamma(np.clip(img, 0, 1)) * 65535 + 0.5).astype(np.uint16)
+    if f is not None:
+        cv2.imwrite(str(f), img[..., ::-1])
+    return img
+
+
+def _shot_with(LN, f, fnumber, lens="EF35mm f/1.4L USM", focal=35.0, camera="Canon EOS R6m2"):
+    """What the photo says about itself (PNG files say nothing)."""
+    LN._META[(str(f), Path(f).stat().st_mtime)] = {"make": "Canon", "model": camera, "camera": camera, "lens": lens,
+                                                   "focal": focal, "focal35": focal, "fnumber": fnumber, "iso": 100.0,
+                                                   "lens_range": None, "focus_distance": None}
+
+
+@check("hotspot check: strength, colour and first aperture; dark corners and a lamp aren't taken for one")
+def _():
+    import ir_hotspot as HS
+    from unveil import hotspots as HT, lenses as LN, library as LB
+    d = TMP / "wall"
+    d.mkdir()
+
+    def shots(name, by_f, tag="590", **more):
+        out = []
+        for f, how in by_f.items():
+            for k in range(3):
+                p = d / f"{name}_{f}_{k}.png"
+                _wall(p, seed=k, **{**more, **how})
+                _shot_with(LN, p, f)
+                out.append(p)
+        LB.tags().set(out, tag)
+        return out
+    fine = shots("fine", {1.4: {"dark": 0.7}, 8: {"dark": 0.3}, 16: {"dark": 0.25}})
+    g, = HT.groups([HT.look(p) for p in fine])
+    assert all(r["result"]["strength"] < HS.FAINT for r in g["rows"]) and HT.verdict(g) == "No hotspot found at f/1.4 to f/16.", \
+        (HT.verdict(g), [r["result"]["rgb"] for r in g["rows"]])
+    hot = shots("hot", {2.8: {}, 8: {"hot": 0.08}, 16: {"hot": 0.2, "blue": 0.15}}, "720", dark=0.3)
+    gs = HT.groups([HT.look(p) for p in hot + fine])
+    assert [x["tag"] for x in gs] == ["590", "720"] and "720nm" in gs[1]["title"]
+    res = [r["result"] for r in gs[1]["rows"]]
+    assert res[0]["strength"] < HS.FAINT and abs(res[1]["bright"] - 8) < 2.5 and abs(res[2]["colour"] - 15) < 3, res
+    said = HT.verdict(gs[1])
+    assert said.startswith("Hotspot from f/8 (clear), strongest at f/16: the middle is ") and "more blue than" in said \
+        and said.endswith("None at f/2.8."), said
+    assert abs(res[2]["picture"][80, 120, 2] - 1.35) < 0.08 and abs(res[2]["picture"][80, 8, 2] - 1) < 0.06, \
+        (res[2]["picture"][80, 120], res[2]["picture"][80, 8])
+    # as strong wide open as stopped down: the lamp, not the lens
+    lamp = shots("lamp", {2: {}, 8: {}, 16: {}}, hot=0.15)
+    g, = HT.groups([HT.look(p) for p in lamp])
+    assert "more likely the light" in HT.verdict(g), (HT.verdict(g), [r["result"]["rgb"] for r in g["rows"]])
+    # what only shows wide open is the lens's darkening: a hotspot doesn't fade when the lens is stopped down
+    part = lambda v: {"rgb": [v, v, v], "strength": v, "bright": v}
+    assert [m["strength"] for _f, m in HS.across([(1.4, part(10.0)), (2.0, part(0.0)), (16.0, part(4.0))])] == [0, 0, 4]
+    # photos that can't be measured are left out and say why
+    img = _wall(None)
+    for name, im, why in (("white", np.full_like(img, 65535), "overexposed"), ("black", img // 200, "too dark"),
+                          ("busy", scene(600, 400, 5) // 2, "not a plain target")):
+        p = d / f"{name}.png"
+        cv2.imwrite(str(p), im)
+        _shot_with(LN, p, 8)
+        s = HT.look(p)
+        assert s["problem"] == why, (name, s["problem"])
+    (d / "broken.png").write_bytes(b"no picture")
+    s = HT.look(d / "broken.png")
+    g = HT.groups([s, HT.look(d / "busy.png")])
+    assert s["problem"] and all("None of these" in HT.verdict(x) for x in g) and not HT.can_make(g)
+
+
+@check("hotspot check: real lenses' darker corners, as measured for lensfun, aren't taken for a hotspot")
+def _():
+    import ir_hotspot as HS
+    r = (np.arange(HS.RINGS) + 0.5) / HS.RINGS
+    # (focal length, aperture, k1, k2, k3): the usual kinds of darkening, 1 + k1 r^2 + k2 r^4 + k3 r^6
+    for focal, k in ((35, (-0.35, 0.05, 0)), (85, (-0.1, -0.2, -0.3)), (24, (-0.8, 0.35, -0.1)), (50, (0, 0, -0.5)), (200, (0, 0, 0))):
+        v = 1 + k[0] * r ** 2 + k[1] * r ** 4 + k[2] * r ** 6
+        for hot in (0, 0.1):
+            y = np.log(v * (1 + hot * np.exp(-(r / 0.2) ** 2)))
+            got = HS.measure(np.stack([y] * 3, 1), focal)
+            assert abs(got["bright"] - 100 * hot) < 2.6 and got["colour"] < 0.1, (focal, k, hot, got["rgb"])
+
+
+@check("flat field, automatic: by camera, lens, filter, focal length and aperture; mixed in between; old edits stay")
+def _():
+    from unveil import batch as BT, hotspots as HT, lenses as LN, library as LB, ir_thumbs as IT
+    d = TMP / "autoflat"
+    d.mkdir()
+    before = {n for n, _i in LN.flats()}
+    shots = []
+    for f, hot in ((2.8, 0.0), (8, 0.1), (16, 0.3)):
+        for k in range(2):
+            p = d / f"t{f}_{k}.png"
+            _wall(p, hot, seed=k, dark=0.2, tilt=0)
+            _shot_with(LN, p, f)
+            shots.append(p)
+    LB.tags().set(shots, "590")
+    photo = d / "photo.png"
+    _wall(photo, 0.3, dark=0.2, tilt=0, seed=9)
+
+    def fits(f, tag="590", **more):
+        _shot_with(LN, photo, f, **more)
+        LB.tags().set([photo], tag)
+        return LN.flat_for(LN.meta_for(photo), photo)
+    try:
+        if not before:
+            assert fits(8) == (None, "no flat fields have been made yet")
+        gs = HT.groups([HT.look(p) for p in shots])
+        made, failed = HT.make_flats(gs)
+        assert not failed and [i["name"] for i in made] == [f"EF35mm f/1.4L USM 35mm 590nm f{f}" for f in ("2.8", "8", "16")] \
+            and made[0]["filter"] == "590", (made, failed)
+        flat, words = fits(16)
+        assert words == made[2]["name"] and np.array_equal(flat, LN.load_flat(words))
+        assert fits(7.1)[1] == made[1]["name"] and fits(18)[1] == made[2]["name"]
+        mix, words = fits(11)
+        a, b = LN.load_flat(made[1]["name"]), LN.load_flat(made[2]["name"])
+        assert words == "a mix of f/8 and f/16" and (mix >= np.minimum(a, b) - 1e-5).all() and (mix <= np.maximum(a, b) + 1e-5).all()
+        for got, why in ((fits(4.5), "f/4.5"), (fits(32), "f/32"), (fits(8, "720"), "720nm"), (fits(8, ""), "filter tag"),
+                         (fits(8, lens="RF50mm F1.8 STM"), "camera and lens"), (fits(8, camera="NIKON D90"), "camera and lens"),
+                         (fits(8, lens=""), "doesn't say"), (fits(None), "doesn't say"), (fits(8, focal=50.0), "50 mm")):
+            assert got[0] is None and why in got[1], (why, got[1])
+        # one made before the filter was kept: only for photos without a tag
+        old = dict(made[1], name="old one")
+        old.pop("filter")
+        np.savez_compressed(LN.flat_dir() / "old one.npz", map=a, info=json.dumps(old))
+        assert fits(8, "")[1] == "old one" and fits(8)[1] == made[1]["name"]
+        # the hotspot goes, also when saving many; a named one and none do what they did
+        fits(16)
+        img = C.load_photo(photo)[0]
+
+        def middle(rgb):
+            v = C.to_linear(C.to_float(rgb))[..., 1]
+            return v[190:210, 290:310].mean() / v[190:210, 90:110].mean()
+        meta = LN.meta_for(photo)
+        auto = C.merge_params({"flat_auto": True})
+        out = BT.render(img, auto, [], photo, meta=meta)
+        assert middle(img) > 1.25 and abs(middle(out) - 1) < 0.03, (middle(img), middle(out))
+        named = BT.render(img, C.merge_params({"flat": made[2]["name"]}), [], photo, meta=meta)
+        assert np.array_equal(out, named)
+        assert C.default_params()["flat_auto"] is False and LN.prepare_extras(C.default_params(), meta, photo)["flat"] is None
+        grey = LN.prepare_extras(dict(auto, mono_raw=True), meta, photo)["flat"]
+        assert np.allclose(grey[..., 0], grey[..., 2])
+        # thumbnails: another one once another flat field fits
+        got = (photo, {"params": auto, "steps": []})
+        assert abs(middle(IT.draw(*got, 300)) - 1) < 2 and IT._cache_file(got, d)
+        one = IT._cache_file(got, d)
+        LB.tags().set([photo], "720")
+        assert IT._cache_file(got, d) != one
+        # made again: a new name, and Automatic takes the newer one
+        again, _f = HT.make_flats(gs)
+        assert again[2]["name"] == made[2]["name"] + " (2)" and fits(16)[1] == again[2]["name"]
+        # test shots held upright are turned, not squashed
+        import ir_lens as L
+        up = np.ascontiguousarray(np.rot90(img))
+        assert np.abs(L.flat_from([img, up, img]) - L.flat_from([img])).max() < 0.03
+    finally:
+        for n, _i in LN.flats():
+            if n not in before:
+                LN.delete_flat(n)
+
+
+@check("Check for a hotspot window: measures, makes flat fields, and Automatic uses them in Develop (needs Qt)")
+def _():
+    from PySide6 import QtWidgets
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import develop_lens as DL, develop_store as DS, lenses as LN, library as LB
+    from unveil.app import MainWindow
+    from unveil.hotspot_window import HotspotDialog
+    d = TMP / "hotwindow"
+    d.mkdir()
+    before = {n for n, _i in LN.flats()}
+    files = []
+    for f, hot in ((4, 0.0), (16, 0.3)):
+        for k in range(3):
+            files.append(d / f"w{f}_{k}.png")
+            _wall(files[-1], hot, seed=k, dark=0.2, tilt=0)
+            _shot_with(LN, files[-1], f)
+    photo = d / "photo.png"
+    _wall(photo, 0.3, seed=8, dark=0.2, tilt=0)
+    _shot_with(LN, photo, 16)
+    LB.tags().set([photo], "720")
+
+    def wait(ok, secs=20):
+        t = time.time()
+        while not ok() and time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "took too long"
+    w = MainWindow()
+    dv = w.develop
+
+    def middle():
+        v = C.to_linear(C.to_float(dv.src))[..., 1]
+        return v[190:210, 290:310].mean() / v[190:210, 90:110].mean()
+    try:
+        dlg = HotspotDialog(w, files, "590")
+        wait(lambda: not dlg.busy)
+        top = dlg.list.topLevelItem(0)
+        assert top.childCount() == 2 and "590nm" in top.text(0) and top.child(0).text(2) == "None" \
+            and top.child(1).text(2) == "Strong" and dlg.list.currentItem() is top.child(1)
+        assert "Strong hotspot from f/16" in dlg.verdict.text() and dlg.picture._pm is not None
+        dlg.filter_box.setCurrentIndex(dlg.filter_box.findData("720"))
+        dlg._regroup()
+        wait(lambda: not dlg.busy)
+        assert "720nm" in dlg.list.topLevelItem(0).text(0)
+        dv.load(str(photo))
+        wait(lambda: not dv.loading and dv.src is not None)
+        was = middle()
+        dv.flat_box.setCurrentIndex(dv.flat_box.findData(DL.AUTO))
+        dv._flat_changed()
+        wait(lambda: "No flat field used" in dv.flat_lbl.text())
+        assert dv.params["flat_auto"] and abs(middle() - was) < 1e-6
+        dlg.make_flats()
+        wait(lambda: not dlg.busy)
+        assert dlg.made == 2 and "2 flat fields made" in dlg.note.text(), dlg.note.text()
+        dv.flats_changed()
+        wait(lambda: "In use:" in dv.flat_lbl.text())
+        assert was > 1.25 and abs(middle() - 1) < 0.03, (was, middle())
+        assert dv.flat_box.currentData() == DL.AUTO and dv.flat_box.count() >= 4
+        # another filter tag, set in the Library: none fits any more
+        LB.tags().set([photo], "590")
+        from unveil.widgets import photo_hub
+        photo_hub().looksChanged.emit([str(photo)])
+        wait(lambda: "No flat field used" in dv.flat_lbl.text())
+        assert abs(middle() - was) < 1e-6
+        # by hand, then none
+        name = next(n for n, i in LN.flats() if n not in before and i["fnumber"] == 16)
+        dv.flat_box.setCurrentIndex(dv.flat_box.findData(name))
+        dv._flat_changed()
+        assert dv.params["flat"] == name and not dv.params["flat_auto"]
+        wait(lambda: abs(middle() - 1) < 0.03)
+        assert not dv.flat_lbl.text()
+        dlg.close()
+        # from Develop's button and the Library's menu
+        real, seen = HotspotDialog.exec, []
+        HotspotDialog.exec = lambda s: (wait(lambda: not s.busy), seen.append(len(s.shots)), setattr(s, "made", 1))
+        try:
+            dv.check_hotspot()
+            w.library._selected = lambda: [{"path": f} for f in files] + [{"path": d / "film.mp4"}]
+            w.library.check_hotspot()
+        finally:
+            HotspotDialog.exec = real
+            del w.library._selected
+        assert seen == [0, 6], seen
+        # closed while it is measuring: nothing breaks
+        dlg = HotspotDialog(w, files, "590")
+        dlg.reject()
+        dlg.deleteLater()
+        import threading
+        wait(lambda: not any(t.name == "hotspot-check" for t in threading.enumerate()))
+        app.processEvents()
+    finally:
+        w.close()
+        DS.forget(photo)
+        for n, _i in LN.flats():
+            if n not in before:
+                LN.delete_flat(n)
+
+
 def _colour_scene(w=640, h=430):
     """Blue sky, orange leaves, a grey wall and a dark post, with a little noise (float RGB)."""
     a = np.empty((h, w, 3), np.float32)

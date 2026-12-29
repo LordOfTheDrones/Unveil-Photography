@@ -9,8 +9,12 @@ from PySide6 import QtWidgets
 
 from . import core
 from . import lenses as LN
+from . import library as LB
 from .core import C, R
-from .develop_common import TONE_CURVES
+from .develop_common import TONE_CURVES, lens_key
+from .hotspot_window import HotspotDialog
+
+AUTO = "\x01automatic"             # in the flat field list: the one that fits the photo
 
 
 class LensPart:
@@ -56,15 +60,16 @@ class LensPart:
         self.flat_box.blockSignals(True)
         self.flat_box.clear()
         self.flat_box.addItem("None", "")
+        self.flat_box.addItem("Automatic", AUTO)
         try:
             for name, info in LN.flats():
-                bits = [x for x in (info.get("camera"), info.get("lens"),
+                bits = [x for x in (info.get("camera"), info.get("lens"), LN.filter_name(info.get("filter")),
                                     f"{info['focal']:.0f} mm" if info.get("focal") else "",
                                     f"f/{info['fnumber']:g}" if info.get("fnumber") else "") if x]
                 self.flat_box.addItem(f"{name} ({', '.join(bits)})" if bits else name, name)
         except Exception:
             pass
-        i = self.flat_box.findData(self.params.get("flat") or "")
+        i = self.flat_box.findData(AUTO if self.params.get("flat_auto") else self.params.get("flat") or "")
         self.flat_box.setCurrentIndex(max(0, i))
         self.flat_box.blockSignals(False)
 
@@ -78,8 +83,35 @@ class LensPart:
         self._reprep()
 
     def _flat_changed(self, *_):
-        self.params["flat"] = self.flat_box.currentData() or ""
+        d = self.flat_box.currentData() or ""
+        self.params.update(flat="" if d == AUTO else d, flat_auto=d == AUTO)
+        self._mark_sections()
+        self._update_lens_label()
         self._reprep()
+
+    def flats_changed(self):
+        """Flat fields were made or deleted."""
+        self._fill_flat_box()
+        self._refit_flat()
+
+    def _refit_flat(self, paths=None):
+        """Another flat field may fit the open photo now: its filter tag has changed, or there are more to
+        choose from. paths: only if it is one of these."""
+        path = self.src_info.get("path")
+        if not self.params.get("flat_auto") or self.base is None or self.loading or not path:
+            return
+        if paths is not None and str(path) not in {str(p) for p in paths}:
+            return
+        if lens_key(self.params, self.dust_spots, LN.flat_now(self.params, self.meta, path)) != self._lc_key:
+            self._reprep()
+
+    def check_hotspot(self, *_):
+        path = self.src_info.get("path")
+        d = HotspotDialog(self, tag=getattr(self, "_tag", "") or "", start=str(Path(path).parent) if path else "")
+        d.exec()
+        if d.made:
+            self.flats_changed()
+        d.deleteLater()
 
     def _set_hotspot(self, **kw):
         for k, v in kw.items():
@@ -96,6 +128,7 @@ class LensPart:
             self.status.emit("Open a photo first (and wait until it's loaded).")
             return
         base, p, meta, token = self.base, copy.deepcopy(self.params), dict(self.meta), object()
+        path = self.src_info.get("path")
         self._hot_token = token
         self.hot_btn.setEnabled(False)
         self.status.emit("Looking for a hotspot...")
@@ -105,8 +138,8 @@ class LensPart:
             got = None
             try:
                 img = base
-                if p.get("flat"):
-                    flat = LN.prepare_extras(p, meta).get("flat")
+                if p.get("flat") or p.get("flat_auto"):
+                    flat = LN.prepare_extras(p, meta, path).get("flat")
                     img = L.apply_flat(img, flat, float(p.get("flat_strength", 100)) / 100)
                 got = L.find_hotspot(img)
             except Exception as e:
@@ -138,7 +171,13 @@ class LensPart:
         if not files:
             return
         m = LN.meta_for(files[0])
-        guess = " ".join(str(x) for x in (m.get("camera"), self.family or "",
+        tagged = {LB.tags().get(f) for f in files} - {""}
+        if len(tagged) > 1:
+            self.status.emit("These photos are tagged with different filters. Make a flat field for one filter at a time, "
+                             "or use Check for a hotspot, which makes them all.")
+            return
+        tag = next(iter(tagged), getattr(self, "_tag", "") or "")
+        guess = " ".join(str(x) for x in (m.get("camera"), LN.filter_name(tag),
                                            f"{m['focal']:.0f}mm" if m.get("focal") else "",
                                            f"f{m['fnumber']:g}" if m.get("fnumber") else "") if x)
         name, ok = QtWidgets.QInputDialog.getText(self, "Flat field", "Name for this flat field:", text=guess.strip())
@@ -151,7 +190,7 @@ class LensPart:
 
         def work():
             try:
-                info = LN.make_flat(name.strip(), files, mp)
+                info = LN.make_flat(name.strip(), files, mp, tag=tag)
                 self.bridge.message.emit("flat_done", (info, None, base))
             except Exception as e:
                 core.alog(f"Flat field failed: {e}", "error", exc=True)
@@ -164,9 +203,9 @@ class LensPart:
             return
         if base is not self.base or self.loading:          # another photo is open now: leave its edit alone
             self._fill_flat_box()
-            self.status.emit(f"Flat field '{info['name']}' made. Choose it in Lens correction to use it.")
+            self.status.emit(f"Flat field '{info['name']}' made. Choose it under Infrared hotspot to use it.")
             return
-        self.params["flat"] = info["name"]
+        self.params.update(flat=info["name"], flat_auto=False)
         self._fill_flat_box()
         self.status.emit(f"Flat field '{info['name']}' made from {info['photos']} photos (corners at "
                          f"{info['corner'] * 100:.0f}% of the centre) and switched on for this photo.")
@@ -174,7 +213,8 @@ class LensPart:
 
     def delete_flat(self, *_):
         name = self.flat_box.currentData()
-        if not name:
+        if not name or name == AUTO:
+            self.status.emit("Choose the flat field to delete in the list first.")
             return
         if QtWidgets.QMessageBox.question(self, "Flat field", f"Delete the flat field '{name}'?") \
                 != QtWidgets.QMessageBox.Yes:
@@ -186,6 +226,11 @@ class LensPart:
 
     def _update_lens_label(self):
         ex = self.extras or {}
+        auto = bool(self.params.get("flat_auto")) and self.base is not None
+        words = ex.get("flat_note") or ""
+        self.flat_lbl.setText("" if not auto else "Choosing..." if not words else
+                              f"In use: {words}." if ex.get("flat") is not None else f"No flat field used: {words}.")
+        self.flat_lbl.setVisible(bool(self.flat_lbl.text()))
         bits = []
         if self.params.get("lens_on"):
             bits.append(ex.get("lens_note") or "")

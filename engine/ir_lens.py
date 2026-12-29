@@ -478,16 +478,32 @@ def flat_from(images):
         h, w = f.shape[:2]
         s = FLAT_SIZE / max(h, w)
         small = cv2.resize(f, (max(2, int(round(w * s))), max(2, int(round(h * s)))), interpolation=cv2.INTER_AREA)
-        small = cv2.GaussianBlur(small, (0, 0), max(1.0, 0.04 * FLAT_SIZE))
+        small = cv2.GaussianBlur(small, (0, 0), max(1.0, 0.02 * FLAT_SIZE))
         hh, ww = small.shape[:2]
         c = small[hh // 2 - max(1, hh // 10):hh // 2 + max(1, hh // 10) + 1,
                   ww // 2 - max(1, ww // 10):ww // 2 + max(1, ww // 10) + 1].reshape(-1, 3).mean(0)
-        maps.append(small / np.maximum(c, 1e-6))
+        dim = c < 0.01 * c.max()                       # a channel without light has no shape of its own
+        small[:, :, dim] = small[:, :, [int(c.argmax())]]
+        maps.append(small / np.maximum(np.where(dim, c.max(), c), 1e-6))
     if not maps:
         return None
     shape = maps[0].shape
+    maps = [turned_as(m, shape) for m in maps]
     maps = [m if m.shape == shape else cv2.resize(m, shape[1::-1], interpolation=cv2.INTER_LINEAR) for m in maps]
     return np.median(np.stack(maps), axis=0).astype(np.float32)
+
+
+def turned_as(flat, shape):
+    """The map turned a quarter when the other one is the other way round."""
+    return flat if (flat.shape[1] >= flat.shape[0]) == (shape[1] >= shape[0]) else np.ascontiguousarray(np.rot90(flat))
+
+
+def between(a, b, part):
+    """The flat field of a setting between those of two others (part 0: a, 1: b)."""
+    b = turned_as(b, a.shape)
+    if b.shape != a.shape:
+        b = cv2.resize(b, a.shape[1::-1], interpolation=cv2.INTER_LINEAR)
+    return np.exp((1 - part) * np.log(np.maximum(a, 1e-3)) + part * np.log(np.maximum(b, 1e-3))).astype(np.float32)
 
 
 def apply_flat(img, flat, strength=1.0):
@@ -495,9 +511,7 @@ def apply_flat(img, flat, strength=1.0):
     if flat is None:
         return img
     h, w = img.shape[:2]
-    fh, fw = flat.shape[:2]
-    if (fw >= fh) != (w >= h):                         # map made the other way round
-        flat = np.ascontiguousarray(np.rot90(flat))
+    flat = turned_as(flat, img.shape)                  # (it may be made the other way round)
     g = 1.0 / np.clip(cv2.resize(flat, (w, h), interpolation=cv2.INTER_CUBIC), 0.05, None)
     if strength < 1:
         g = 1 + (g - 1) * float(strength)

@@ -102,6 +102,7 @@ class Unveil:
                ("adjust", "Develop: Adjust"), ("crop", "Develop: Crop"), ("retouch", "Develop: Retouch"),
                ("masks", "Develop: Masks"), ("history", "Develop: History"), ("export", "Develop: Export"),
                ("combine", "Combine"), ("settings", "Settings"), ("rename", "Library: Rename photos"),
+               ("hotspot", "Check for a hotspot"),
                ("people", "Library: People"), ("batch", "Library: Develop selected"), ("clean_selected", "Library: Clean selected"),
                ("import", "Library: Import from memory card"), ("paste", "Paste edit"), ("map", "Library: Map"),
                ("print", "Print"), ("compare", "Compare"), ("slideshow", "Slideshow"), ("shortcuts", "Settings: Keyboard shortcuts"),
@@ -231,6 +232,9 @@ class Unveil:
         if name == "rename":
             from unveil.rename_dialog import RenameDialog
             return RenameDialog(lib, lib._selected())
+        if name == "hotspot":
+            from unveil.hotspot_window import HotspotDialog
+            return HotspotDialog(m)
         if name == "people":
             return self._asked(lib.show_people)
         if name == "batch":

@@ -30,7 +30,7 @@ PARTS = [
       "defringe_radius"), (), True),
     ("lens", "Lens, hotspot and sensor dust", "Lens correction, flat field, infrared hotspot and automatic dust "
      "removal. Right for photos taken with the same lens",
-     ("auto_dust", "lens_on", "lens_name", "lens_dist", "lens_tca", "lens_vig", "flat", "flat_strength", "hot_size",
+     ("auto_dust", "lens_on", "lens_name", "lens_dist", "lens_tca", "lens_vig", "flat", "flat_auto", "flat_strength", "hot_size",
       "hot_bright", "hot_blue", "hot_green"), (), True),
     ("crop", "Crop, straighten and tilt", "The crop and its shape, the angle and the vertical / horizontal tilt",
      ("angle", "crop", "aspect", "persp_v", "persp_h"), (), False),

@@ -491,7 +491,7 @@ class LayoutPart:
                              "place in all of them."),
                    button("Delete map", self.delete_dust_map, "Forget the dust map for this camera and size")))
 
-        s = self._section("Infrared hotspot", "retouch", keys=("flat", "flat_strength", "hot_size", "hot_bright",
+        s = self._section("Infrared hotspot", "retouch", keys=("flat", "flat_auto", "flat_strength", "hot_size", "hot_bright",
                                                                        "hot_blue", "hot_green"))
         self.sec_flat = s
         self.hot_btn = button("Find hotspot", self.find_hotspot,
@@ -509,14 +509,21 @@ class LayoutPart:
         self.flat_box = QtWidgets.QComboBox()
         self.flat_box.setToolTip("A flat field from your own shots of an evenly lit target (same lens, filter, "
                                  "focal length and aperture) removes IR hotspots and vignetting together; it "
-                                 "replaces the profile's vignetting")
+                                 "replaces the profile's vignetting. Automatic picks the one that fits each "
+                                 "photo, and mixes two when its aperture is between theirs")
         self.flat_box.activated.connect(self._flat_changed)
         s.row(self.flat_box, label="Flat field")
+        self.flat_lbl = hint("")
+        self.flat_lbl.setVisible(False)
+        s.row(self.flat_lbl)
         _tip(self._slider(s, "Strength", "flat_strength", 0, 100, "{:.0f}%", 100.0), "How much of the flat field to apply")
         s.row(even(2, button("Make flat field...", self.make_flat,
                              "Pick photos of an evenly lit plain target (white wall, overcast sky through a white "
                              "cloth) shot with the same lens, filter, focal length and aperture"),
                    button("Delete", self.delete_flat, "Forget the chosen flat field")))
+        s.row(button("Check for a hotspot...", self.check_hotspot,
+                     "Measure how strong your lens's hotspot is with this filter, and from which aperture, on photos of a "
+                     "plain target. It can make the flat fields for all apertures at once"))
 
     # ---- Masks
     def _build_masks(self):

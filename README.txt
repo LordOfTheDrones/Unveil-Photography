@@ -23,6 +23,19 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.33
+  Infrared hotspots: check a lens, and flat fields that choose themselves
+  - Check for a hotspot (Develop > Retouch > Infrared hotspot, or right-click photos in the
+    Library): give it photos of a plain wall or an overcast sky at several apertures. It says how
+    strong the lens's hotspot is with your filter, and from which aperture it starts.
+  - "Make flat fields" there makes one for every aperture in one go.
+  - Flat field > Automatic uses the flat field that fits each photo's camera, lens, filter tag,
+    focal length and aperture. Between two apertures it mixes the two. When none fits, it says so
+    and leaves the photo as it is.
+  - Flat fields now remember their filter. Automatic doesn't choose those you made before for a
+    photo with a filter tag: make them again, or choose them by hand as before. Saved edits look
+    the same.
+
 New in 1.32
   The sky mask works at night, in the PC program and in Unveil for Android
   - A second model, trained for Unveil on photos turned into nights, finds starry skies and the
@@ -638,7 +651,8 @@ Camera profiles (Develop) - any camera, e.g. Nikon D90, Canon EOS R6 Mark II (CR
   Lens correction: distortion, colour fringing (off by default - visible-light data),
   vignetting; the lens is picked from the photo's EXIF, or choose it.
   Flat field: Make flat field... from shots of an evenly lit target with the same
-  lens / filter / focal length / aperture - removes IR hotspots and vignetting.
+  lens / filter / focal length / aperture - removes IR hotspots and vignetting. Check for a
+  hotspot makes them for all apertures at once; Automatic picks the one that fits the photo.
   Noise reduction measures each photo's own noise (shaped by the camera's profile
   at its ISO), so strength 50 means the same on every camera and ISO.
 

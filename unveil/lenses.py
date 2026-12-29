@@ -27,6 +27,7 @@ from ir_files import cant_open
 _DB = None
 _DB_KEY = None
 _META = {}
+_INFO = {}                        # (flat field file, time, size) -> its info
 
 
 def darktable_share():
@@ -179,6 +180,17 @@ def _flat_file(name):
 
 def _flat_info(f):
     try:
+        st = f.stat()
+        k = (str(f), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+    if k not in _INFO:
+        _INFO[k] = _read_info(f)
+    return _INFO[k]
+
+
+def _read_info(f):
+    try:
         with np.load(f, allow_pickle=False) as z:
             return json.loads(str(z["info"]))
     except Exception:
@@ -206,16 +218,102 @@ def load_flat(name):
         return None
 
 
-def make_flat(name, paths, hotpixel_map=None, progress=None):
-    """Make a flat field from photos of an evenly lit target (same lens, filter, focal
-    length and aperture as the photos it's for). Returns its info."""
+def lens_id(meta):
+    """What tells a photo's lens from others: its name, or its range as Nikon writes it. "": not recorded."""
+    m = meta or {}
+    if m.get("lens"):
+        return " ".join(str(m["lens"]).split()).lower()
+    return "-".join(f"{float(x):g}" for x in m["lens_range"]) if m.get("lens_range") else ""
+
+
+def filter_name(tag):
+    """A filter tag in a few letters, for names and short lines."""
+    return f"{tag}nm" if (tag or "").isdigit() else {
+        "none": "no filter", "vis": "visible light", "full": "full spectrum", "uv": "UV", "irchrome": "IR Chrome",
+        "candy": "Candy Chrome", "blueir": "blue + IR", "redir": "red + IR", "ha": "H-alpha",
+        "dual": "H-alpha + OIII"}.get(tag or "", tag or "")
+
+
+STOPS_OFF = 0.5            # a flat field from this far off (in stops) still fits
+STOPS_BETWEEN = 2.2        # a photo between two flat fields no further apart gets a mix of them
+
+
+def choose_flat(meta, tag):
+    """The flat fields that fit a photo with this camera data and filter tag:
+    ([(name, info)], how much of the second, words). One, two to mix, or none and why."""
+    m, tag = meta or {}, tag or ""
+    every = flats()
+    if not every:
+        return [], 0, "no flat fields have been made yet"
+    lens, f, focal = lens_id(m), m.get("fnumber"), m.get("focal")
+    if not (lens and f and focal and m.get("camera")):
+        return [], 0, "the photo doesn't say which lens or aperture it was taken with"
+    fit = [(n, i) for n, i in every if i.get("camera") == m["camera"] and lens_id(i) == lens
+           and i.get("fnumber") and i.get("focal")]
+    if not fit:
+        return [], 0, "none was made with this camera and lens"
+    fit = [(n, i) for n, i in fit if (i.get("filter") or "") == tag]
+    if not fit:
+        return [], 0, f"none for this lens was made with {filter_name(tag)}" if tag else \
+            "none for this lens was made without a filter tag, and this photo has none"
+
+    def off(i):
+        return abs(np.log(i["focal"] / focal))
+    near = min(off(i) for _n, i in fit)
+    if near > 0.1:
+        return [], 0, f"none for this lens and filter was made near {focal:g} mm"
+    at = {}
+    for n, i in sorted((x for x in fit if off(x[1]) <= near + 0.02), key=lambda x: (x[1].get("stamp") or 0, str(x[1].get("made")))):
+        at[round(float(i["fnumber"]), 1)] = (n, i)                # the newest of the same aperture
+    stops = {k: 2 * np.log2(k / f) for k in at}
+    best = min(at, key=lambda k: abs(stops[k]))
+    below = max((k for k in at if stops[k] < 0), default=None)
+    above = min((k for k in at if stops[k] > 0), default=None)
+    if abs(stops[best]) > 0.2 and below and above and stops[above] - stops[below] <= STOPS_BETWEEN:
+        return [at[below], at[above]], float(-stops[below] / (stops[above] - stops[below])), \
+            f"a mix of f/{below:g} and f/{above:g}"
+    if abs(stops[best]) <= STOPS_OFF:
+        return [at[best]], 0, at[best][0]
+    return [], 0, f"none for this lens and filter was made near f/{f:g}"
+
+
+def tag_of(path):
+    from . import library as LB
+    return LB.tags().get(path) if path else ""
+
+
+def flat_for(meta, path):
+    """(the flat field that fits this photo or None, words about it)."""
     import ir_lens as L
+    got, part, words = choose_flat(meta, tag_of(path))
+    maps = [load_flat(n) for n, _i in got]
+    if not maps or any(x is None for x in maps):
+        return None, words if not maps else "it couldn't be read"
+    return (maps[0] if len(maps) == 1 else L.between(maps[0], maps[1], part)), words
+
+
+def flat_now(params, meta, path):
+    """What the automatic choice comes to at the moment, as text: whatever is kept of a photo that was
+    drawn with it is out of date once this changes. "" with the choice made by hand."""
+    if not (params or {}).get("flat_auto"):
+        return ""
+    got, part, _words = choose_flat(meta, tag_of(path))
+    return json.dumps([[n, i.get("made"), i.get("stamp")] for n, i in got] + [round(part, 4)])
+
+
+def make_flat(name, paths, hotpixel_map=None, progress=None, tag=None):
+    """Make a flat field from photos of an evenly lit target (same lens, filter, focal
+    length and aperture as the photos it's for). tag: the filter. Returns its info."""
+    import ir_lens as L
+    from . import library as LB
     imgs, metas = [], []
     for i, p in enumerate(paths):
         if progress:
             progress(i, len(paths), Path(p).name)
         try:
-            img, _ = C.load_photo(p, hotpixel_map)
+            wb = LB.wb_for(p, tag)                       # developed as the photos it is for
+            img, _ = C.load_photo(p, hotpixel_map, raw_wb=core.RAW_WB_CHOICES.get(wb) or "as-shot",
+                                  headroom=C.RAW_HEADROOM, soft_gamut=LB.gamut_for(tag) == "soft", denoise=False)
         except Exception as e:
             raise cant_open(e, p) from e
         imgs.append(img)
@@ -225,8 +323,9 @@ def make_flat(name, paths, hotpixel_map=None, progress=None):
         raise ValueError("no photos could be read")
     m = metas[0] if metas else {}
     corner = float(np.mean([fmap[0, 0].mean(), fmap[0, -1].mean(), fmap[-1, 0].mean(), fmap[-1, -1].mean()]))
-    info = {"name": name, "camera": m.get("camera"), "lens": m.get("lens") or "", "focal": m.get("focal"),
-            "fnumber": m.get("fnumber"), "photos": len(imgs), "made": time.strftime("%Y-%m-%d %H:%M"),
+    info = {"name": name, "camera": m.get("camera"), "lens": m.get("lens") or "",
+            "lens_range": m.get("lens_range"), "filter": tag or "", "focal": m.get("focal"),
+            "fnumber": m.get("fnumber"), "photos": len(imgs), "made": time.strftime("%Y-%m-%d %H:%M"), "stamp": time.time(),
             "corner": round(corner, 3), "size": [int(imgs[0].shape[1]), int(imgs[0].shape[0])]}
     f = _flat_file(name)
     tmp = f.with_suffix(".tmp.npz")
@@ -258,11 +357,18 @@ def noise_model(work, meta):
     return N.fit(meas, prior)
 
 
-def prepare_extras(params, meta, base_shape=None):
-    """What C.prepare needs beyond the settings: lens correction, flat field, focal length."""
-    flat = load_flat(params.get("flat")) if params.get("flat") else None
+def prepare_extras(params, meta, path=None):
+    """What C.prepare needs beyond the settings: lens correction, flat field, focal length.
+    path: the photo, for the filter tag the automatic flat field goes by."""
+    words = ""
+    if params.get("flat_auto"):
+        flat, words = flat_for(meta, path)
+        if flat is not None and params.get("mono_raw"):           # black and white stays without colour
+            flat = np.repeat(flat.mean(2, keepdims=True), 3, 2)
+    else:
+        flat = load_flat(params.get("flat")) if params.get("flat") else None
     corr, note = correction(params, meta, flat_on=flat is not None)
-    return {"lens": corr, "flat": flat, "focal35": focal35(meta), "lens_note": note}
+    return {"lens": corr, "flat": flat, "focal35": focal35(meta), "lens_note": note, "flat_note": words}
 
 
 def focal35(meta):
