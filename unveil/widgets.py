@@ -1783,6 +1783,31 @@ def splitter(orientation, key, default_sizes, *widgets):
     return s
 
 
+class FileList(QtWidgets.QListWidget):
+    """Picked files; accepts files and folders dropped from the file manager."""
+    dropped = QtCore.Signal(list)
+
+    def __init__(self):
+        super().__init__()
+        self.setAcceptDrops(True)
+        self.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        self.setMinimumHeight(90)
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            self.dropped.emit(paths)
+            e.acceptProposedAction()
+
+
 class ScaledImage(QtWidgets.QLabel):
     """A picture that fits its space and never stops the space from shrinking
     (a plain QLabel with a pixmap insists on the pixmap's size)."""

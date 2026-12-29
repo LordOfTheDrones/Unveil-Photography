@@ -6257,6 +6257,85 @@ def _():
                 LN.delete_flat(n)
 
 
+@check("Clean tab: hotspot pages with a list from several folders, stop, only new photos measured again (needs Qt)")
+def _():
+    from PySide6 import QtWidgets
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import hotspots as HT, lenses as LN, library as LB, open_work as OW
+    from unveil.app import MainWindow
+    a, b = TMP / "wallsA", TMP / "wallsB" / "deeper"
+    before, files = {n for n, _i in LN.flats()}, []
+    for d, f, hot in ((a, 4, 0.0), (b, 16, 0.3)):
+        d.mkdir(parents=True)
+        for k in range(2):
+            files.append(d / f"w{k}.png")                       # the same names in both folders
+            _wall(files[-1], hot, seed=k, dark=0.2, tilt=0)
+            _shot_with(LN, files[-1], f)
+    (a / "film.mp4").write_bytes(b"x")
+    LB.tags().set(files, "590")
+    w = MainWindow()
+    clean, p = w.clean, w.clean.hotspot
+    real, looked, told = HT.look, [], []
+
+    def wait(ok, secs=20):
+        t = time.time()
+        while not ok() and time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "took too long"
+    HT.look = lambda f: (looked.append(Path(f)), real(f))[1]
+    w.develop.flats_changed = lambda: told.append(1)
+    try:
+        assert [clean.tabs.tabText(i) for i in range(clean.tabs.count())] == ["Log", "Queue", "Check for a hotspot", "Learn a lens"]
+        assert not p.go_btn.isEnabled() and not p.make_btn.isEnabled()
+        p.file_list.dropped.emit([str(a)])
+        assert p.files == [str(f) for f in files[:2]] and not looked and "Added 2 photos" in p.note.text()
+        p.go()
+        wait(lambda: not p.busy)
+        assert looked == files[:2] and "No hotspot found" in p.verdict.text()
+        p.add_paths([str(TMP / "wallsB"), str(files[0])])        # a folder in it too, and one that is there already
+        assert p.count.text() == "4 photos from 2 folders" and "in deeper" in p.file_list.item(3).text()
+        p.go()
+        wait(lambda: not p.busy)
+        assert looked == files and "Strong hotspot from f/16" in p.verdict.text(), (looked, p.verdict.text())
+        p.make_flats()
+        wait(lambda: not p.busy)
+        assert p.made == 2 and told == [1]
+        # stopped halfway, then on
+        p._known.clear()
+        looked.clear()
+        HT.look = lambda f: (looked.append(Path(f)), p.stop(), real(f))[2]
+        p.go()
+        assert p.go_btn.text() == "Stop" and any("Check for a hotspot" in t for t, _x in clean.busy_tasks())
+        wait(lambda: not p.busy)
+        assert len(looked) == 1 and "Stopped after 1 photo." in p.note.text() and p.go_btn.text() == "Check"
+        HT.look = lambda f: (looked.append(Path(f)), real(f))[1]
+        p.go()
+        wait(lambda: not p.busy)
+        assert looked == files
+        # kept for after a crash, and it follows new names
+        clean.learn.add_paths([str(b)])
+        work = OW.look({"tabs": {"Clean": dict(clean.open_work(), learn=[str(files[2]), str(a / "gone.png")])}, "running": []})
+        d = work["tabs"]["Clean"]
+        said, ticked = OW._clean(d)
+        assert "4 photos to check for a hotspot, 1 photo to learn" in said and "1 file can't" in said and ticked, said
+        p.clear_files()
+        assert not p.files and not p.go_btn.isEnabled()
+        clean.restore_work(d)
+        assert p.files == [str(f) for f in files] and clean.learn.files == [str(files[2])]
+        clean.photos_renamed({str(files[0]): str(a / "new.png")})
+        assert p.files[0] == str(a / "new.png")
+        p.file_list.item(1).setSelected(True)
+        p.remove_selected()
+        assert len(p.files) == 3
+    finally:
+        HT.look = real
+        w.close()
+        for n, _i in LN.flats():
+            if n not in before:
+                LN.delete_flat(n)
+
+
 @check("Check for a hotspot window: measures, makes flat fields, and Automatic uses them in Develop (needs Qt)")
 def _():
     from PySide6 import QtWidgets

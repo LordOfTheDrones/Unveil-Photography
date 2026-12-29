@@ -15,7 +15,8 @@ from . import core
 from . import hotspot_log as HL
 from . import hotspots as HT
 from . import library as LB
-from .widgets import Bridge, ScaledImage, accent, button, guard_all, hint, np_to_qimage, wrap
+from .core import L
+from .widgets import Bridge, FileList, ScaledImage, accent, button, guard_all, hint, np_to_qimage, wrap
 
 Qt = QtCore.Qt
 HOW = ("Photograph a matt wall or an overcast sky that fills the photo, out of focus. Take three RAW photos at each "
@@ -52,23 +53,31 @@ def save_report(parent, folder=""):
     return f"Saved {Path(out).name}."
 
 
-class HotspotDialog(QtWidgets.QDialog):
-    """made: how many flat fields were made."""
+class LensTools:
+    """What the windows and the Clean tab's pages have in common: a list of photos, from as many folders as
+    you like, what was measured on them, and the flat fields. made: how many flat fields were made."""
     TITLE, HEAD, TEXT = "Check for a hotspot", "Does this lens have an infrared hotspot?", HOW
     PICK, PICK_TIP = "Photos of a plain, evenly lit target", "The photos of the plain target, all apertures together"
-    LEARN = False
+    GO, LEARN = "Check", False
 
-    def __init__(self, parent, files=(), tag="", start=""):
-        super().__init__(parent)
-        self.setWindowTitle(self.TITLE)
+    def _setup(self, lay, tag="", start=""):
         self.start, self.made = start, 0
-        self.shots, self.groups, self.busy = [], [], False
+        self.files, self.shots, self.groups, self.busy = [], [], [], False
+        self._known = {}                                         # photos that were measured already
         self._stop = threading.Event()
-        lay = QtWidgets.QVBoxLayout(self)
         lay.setSpacing(8)
         lay.addWidget(QtWidgets.QLabel(f"<b>{self.HEAD}</b>"))
         lay.addWidget(hint(self.TEXT))
-        self.pick_btn = button("Choose photos...", self.pick, self.PICK_TIP)
+        self.file_list = FileList()
+        self.file_list.setMinimumHeight(200)                     # (room for the picture and its words next to it)
+        self.file_list.setAccessibleName("Photos to measure")
+        self.file_list.dropped.connect(self.add_paths)
+        self.count = hint("", wrap=False)
+        self.pick_btn = button("Add photos...", self.pick, self.PICK_TIP + ". Add more from other folders as often as you like")
+        self.folder_btn = button("Add folder...", self.pick_folder, "All photos in a folder and the folders in it")
+        self.remove_btn = button("Remove selected", self.remove_selected)
+        self.clear_btn = button("Clear", self.clear_files, "Empty the list. The photos themselves stay where they are")
+        self.go_btn = accent(button(self.GO, self.go, "Measure the photos in the list. Those that were measured before go quickly"))
         self.filter_box = QtWidgets.QComboBox()
         for k, v in LB.FILTERS.items():
             self.filter_box.addItem(v[0], k)
@@ -76,7 +85,6 @@ class HotspotDialog(QtWidgets.QDialog):
         self.filter_box.setToolTip("The filter of the photos that have no filter tag in the Library")
         self.filter_box.setAccessibleName("Filter of photos without a tag")
         self.filter_box.activated.connect(self._regroup)
-        lay.addWidget(wrap(self.pick_btn, hint("Photos without a filter tag:", wrap=False), self.filter_box))
         self.list = QtWidgets.QTreeWidget()
         self.list.setHeaderLabels(["Aperture", "Photos", "Hotspot", "Brighter", "Colour"])
         self.list.setUniformRowHeights(True)
@@ -88,7 +96,7 @@ class HotspotDialog(QtWidgets.QDialog):
         for i, w in enumerate((150, 70, 155, 75, 70)):
             self.list.setColumnWidth(i, w)
         self.list.currentItemChanged.connect(self._show_row)
-        self.picture = ScaledImage(150)
+        self.picture = ScaledImage(120)
         self.caption = hint("")
         side = QtWidgets.QWidget()
         sl = QtWidgets.QVBoxLayout(side)
@@ -97,9 +105,13 @@ class HotspotDialog(QtWidgets.QDialog):
         sl.addWidget(self.caption)
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(12)
-        row.addWidget(self.list, 5)
-        row.addWidget(side, 3)
-        lay.addLayout(row, 1)
+        row.addWidget(self.file_list, 5)
+        row.addWidget(side, 4)
+        lay.addLayout(row, 3)
+        lay.addWidget(wrap(self.pick_btn, self.folder_btn, self.remove_btn, self.clear_btn, None, self.count))
+        lay.addWidget(wrap(hint("Photos without a filter tag:", wrap=False), self.filter_box, None, self.go_btn))
+        self.list.setMinimumHeight(120)
+        lay.addWidget(self.list, 4)
         self.verdict = QtWidgets.QLabel("")
         self.verdict.setWordWrap(True)
         self.verdict.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -112,26 +124,84 @@ class HotspotDialog(QtWidgets.QDialog):
         self.make_btn = accent(button("Make flat fields", self.make_flats,
                                       "One for each aperture in the list. With Flat field set to Automatic, Develop uses "
                                       "the one that fits each photo, and takes off the hotspot and the dark corners"))
-        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
-        bb.addButton(self.make_btn, QtWidgets.QDialogButtonBox.ActionRole)
         self.report_btn = button("Save report...", self.save_report,
                                  "A text file with everything that was measured, and which corrections your photos got, "
                                  "to keep or to send. It has photo names and camera settings, but no pictures")
-        bb.addButton(self.report_btn, QtWidgets.QDialogButtonBox.ActionRole)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
         self.bridge = Bridge()
         self.bridge.message.connect(self._on_message)
-        self.finished.connect(lambda _=0: self._stop.set())
-        guard_all(self)
-        self.resize(920, 660)
         self._ready()
+
+    # ------------------------------------------------------------ the photos
+    def add_paths(self, paths):
+        """Files and folders, added to those in the list."""
+        new = [f for f in L.expand_paths(paths, recursive=True) if f.suffix.lower() in core.PHOTO_EXTS]
+        files, n = L.merge_selection(self.files, new)
+        self.put_files(files)
+        self.note.setText(f"Added {n} photo{'s' if n != 1 else ''}. Click {self.GO} when the list is complete." if n
+                          else "No new photos there.")
+
+    def put_files(self, files):
+        self.files = [str(f) for f in files]
+        self._show_files()
+        self._ready()
+
+    def _show_files(self):
+        folders = {str(Path(f).parent) for f in self.files}
+        why = {s["path"]: s["problem"] for s in self.shots if s["problem"]}
+        self.file_list.clear()
+        for f in self.files:
+            p = Path(f)
+            it = QtWidgets.QListWidgetItem(p.name + (f"  in {p.parent.name}" if len(folders) > 1 else "")
+                                           + (f"  (left out: {why[f]})" if f in why else ""))
+            it.setToolTip(f)
+            self.file_list.addItem(it)
+        n = len(self.files)
+        self.count.setText("" if not n else f"{n} photo{'s' if n != 1 else ''}"
+                           + (f" from {len(folders)} folders" if len(folders) > 1 else ""))
+
+    def pick(self):
+        files = pick_photos(self, self.start, self.PICK)
         if files:
-            self.check([str(f) for f in files])
+            self.start = str(Path(files[0]).parent)
+            self.add_paths(files)
+
+    def pick_folder(self):
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Choose a folder with photos", self.start)
+        if d:
+            self.start = d
+            self.add_paths([d])
+
+    def remove_selected(self):
+        rows = {self.file_list.row(it) for it in self.file_list.selectedItems()}
+        self.put_files([f for i, f in enumerate(self.files) if i not in rows])
+
+    def clear_files(self):
+        self.put_files([])
+
+    def photos_renamed(self, new):
+        """new(path): the photo's new path, or None when it kept its name."""
+        if any(new(f) for f in self.files):
+            self.put_files([new(f) or f for f in self.files])
+
+    def go(self):
+        if self.busy:
+            self.stop()
+            self.go_btn.setEnabled(False)
+            self.note.setText("Stopping...")
+        elif self.files:
+            self.check(self.files)
+
+    def stop(self):
+        self._stop.set()
 
     # ------------------------------------------------------------ work in the background
     def _ready(self):
-        self.pick_btn.setEnabled(not self.busy)
+        for b in (self.pick_btn, self.folder_btn, self.file_list):
+            b.setEnabled(not self.busy)
+        for b in (self.remove_btn, self.clear_btn):
+            b.setEnabled(not self.busy and bool(self.files))
+        self.go_btn.setText("Stop" if self.busy else self.GO)
+        self.go_btn.setEnabled(self.busy or bool(self.files))
         self.filter_box.setEnabled(not self.busy)
         self.report_btn.setEnabled(not self.busy)
         self.make_btn.setEnabled(not self.busy and bool(HT.can_make(self.groups)))
@@ -141,6 +211,7 @@ class HotspotDialog(QtWidgets.QDialog):
         if self.busy:
             return
         self.busy = True
+        self._stop = threading.Event()                           # (each run has its own)
         self.bar.setRange(0, 0)
         self._ready()
 
@@ -158,25 +229,34 @@ class HotspotDialog(QtWidgets.QDialog):
                 send("failed", str(e))
         threading.Thread(target=work, daemon=True, name="hotspot-check").start()
 
-    def pick(self):
-        files = pick_photos(self, self.start, self.PICK)
-        if files:
-            self.start = str(Path(files[0]).parent)
-            self.check(files)
-
     def check(self, files):
+        """Measure these photos: they become the list."""
+        self.put_files(files)
+        files, tag, known = self.files, self.filter_box.currentData(), self._known
         self.note.setText(f"Measuring {len(files)} photo{'s' if len(files) != 1 else ''}...")
-        tag, stop = self.filter_box.currentData(), self._stop
 
         def work(send):
-            shots = []
+            shots, stop = [], self._stop
             for i, f in enumerate(files):
                 if stop.is_set():
+                    send("stopped", i)
                     return
-                shots.append(self._look(f, tag))
+                key = self._key(f, tag)
+                if key not in known:
+                    known[key] = self._look(f, tag)
+                shots.append(known[key])
                 send("progress", (i + 1, len(files)))
             self._put_together(send, shots, tag)
         self._run(work)
+
+    def _key(self, path, tag):
+        """What a photo's measurement depends on."""
+        try:
+            at = Path(path).stat().st_mtime_ns
+        except OSError:
+            at = None
+        own = LB.tags().get(path)
+        return str(path), at, own, tag if self.LEARN and not own else ""
 
     def _look(self, path, _tag):
         return HT.look(path)
@@ -200,9 +280,9 @@ class HotspotDialog(QtWidgets.QDialog):
     def make_flats(self, *_):
         mp = core.load_settings().get("map")
         mp = mp if mp and Path(mp).is_file() else None
-        gs, stop = self.groups, self._stop
+        gs = self.groups
         self.note.setText("Making the flat fields...")
-        self._run(lambda send: send("made", HT.make_flats(gs, mp, lambda i, n: send("progress", (i, n)), stop)))
+        self._run(lambda send: send("made", HT.make_flats(gs, mp, lambda i, n: send("progress", (i, n)), self._stop)))
 
     def _on_message(self, kind, payload):
         if kind == "progress":
@@ -212,10 +292,15 @@ class HotspotDialog(QtWidgets.QDialog):
         self.busy = False
         if kind == "measured":
             self.shots, self.groups = payload
+            self._show_files()
             self._fill()
+        elif kind == "stopped":
+            self.note.setText(f"Stopped after {payload} photo{'s' if payload != 1 else ''}. Click {self.GO} to go on.")
         elif kind == "made":
             made, failed = payload
             self.made += len(made)
+            if made:
+                self.flatsMade.emit()
             n = len(made)
             self.note.setText((f"{n} flat field{'s' if n != 1 else ''} made. Choose Flat field > Automatic in Develop > "
                                "Retouch > Infrared hotspot to use them. " if n else "")
@@ -274,11 +359,11 @@ class HotspotDialog(QtWidgets.QDialog):
                                "Even grey means no hotspot.")
 
 
-class LearnDialog(HotspotDialog):
+class LearnTools(LensTools):
     """The same from ordinary photos: what they have in common is the lens (ir_hotspot.learn)."""
     TITLE, HEAD, TEXT = "Learn from my photos", "Learn this lens's hotspot and dark corners from ordinary photos", LEARN_HOW
     PICK, PICK_TIP = "Ordinary photos taken with one lens and filter", "Different photos taken with this lens and filter"
-    LEARN = True
+    GO, LEARN = "Learn", True
     _verdict = staticmethod(HT.learn_verdict)
     _remarks = staticmethod(HT.learn_remarks)
 
@@ -288,3 +373,50 @@ class LearnDialog(HotspotDialog):
     def _regroup(self, *_):
         if any(not s["tag"] for s in self.shots):              # another filter: they are developed differently
             self.check([s["path"] for s in self.shots])
+
+
+class _Window(QtWidgets.QDialog):
+    flatsMade = QtCore.Signal()
+
+    def __init__(self, parent, files=(), tag="", start=""):
+        super().__init__(parent)
+        self.setWindowTitle(self.TITLE)
+        lay = QtWidgets.QVBoxLayout(self)
+        self._setup(lay, tag, start)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        for b in (self.make_btn, self.report_btn):
+            bb.addButton(b, QtWidgets.QDialogButtonBox.ActionRole)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.finished.connect(lambda _=0: self.stop())
+        guard_all(self)
+        self.resize(920, 740)
+        if files:
+            self.check(files)
+
+
+class _Page(QtWidgets.QWidget):
+    flatsMade = QtCore.Signal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(4, 8, 4, 4)
+        self._setup(lay)
+        lay.addWidget(wrap(None, self.make_btn, self.report_btn))
+
+
+class HotspotDialog(LensTools, _Window):
+    pass
+
+
+class LearnDialog(LearnTools, _Window):
+    pass
+
+
+class HotspotPanel(LensTools, _Page):
+    """A page of the Clean tab."""
+
+
+class LearnPanel(LearnTools, _Page):
+    pass

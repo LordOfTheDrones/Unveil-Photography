@@ -23,6 +23,15 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.35
+  Hotspot tools in the Clean tab, with photos from several folders
+  - The Clean tab has two new pages next to Log and Queue: "Check for a hotspot" and "Learn a
+    lens". They do the same as the windows in Develop and the Library.
+  - Both have a list of photos, like Clean's own: add photos or whole folders as often as you like,
+    drop them on it, remove some, then click Check or Learn. Photos from different folders are
+    measured together, and those measured before go quickly when you add more.
+  - Photos that were left out say why in the list, and measuring can be stopped.
+
 New in 1.34
   Learn a lens from ordinary photos
   - Learn from my photos (Develop > Retouch > Infrared hotspot, or right-click photos in the

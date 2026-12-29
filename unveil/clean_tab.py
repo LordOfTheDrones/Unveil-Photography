@@ -15,35 +15,11 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from . import core
 from .core import H, L
 from .open_work import stopped
-from .widgets import Section, accent, button, choose_wb, even, hint, scroll_panel, wrap
+from .hotspot_window import HotspotPanel, LearnPanel
+from .widgets import FileList, Section, accent, button, choose_wb, even, hint, scroll_panel, wrap
 
 Qt = QtCore.Qt
 STOPPING = "Stopping after the files in progress..."
-
-
-class FileList(QtWidgets.QListWidget):
-    """Picked files; accepts files and folders dropped from the file manager."""
-    dropped = QtCore.Signal(list)
-
-    def __init__(self):
-        super().__init__()
-        self.setAcceptDrops(True)
-        self.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-        self.setMinimumHeight(90)
-
-    def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls():
-            e.acceptProposedAction()
-
-    def dragMoveEvent(self, e):
-        if e.mimeData().hasUrls():
-            e.acceptProposedAction()
-
-    def dropEvent(self, e):
-        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
-        if paths:
-            self.dropped.emit(paths)
-            e.acceptProposedAction()
 
 
 class CleanTab(QtWidgets.QWidget):
@@ -192,6 +168,16 @@ class CleanTab(QtWidgets.QWidget):
         self.est_q_btn = button("Estimate queue", self.estimate_queue)
         ql.addWidget(wrap(self.add_q_btn, self.rm_q_btn, None, self.est_q_btn, self.run_q_btn))
         tabs.addTab(q, "Queue")
+        self.hotspot, self.learn = HotspotPanel(self), LearnPanel(self)
+        for panel, name, tip in (
+                (self.hotspot, "Check for a hotspot", "Measure a lens's infrared hotspot on photos of a plain target"),
+                (self.learn, "Learn a lens", "Learn a lens's hotspot and dark corners from ordinary photos")):
+            area = QtWidgets.QScrollArea()
+            area.setWidgetResizable(True)
+            area.setFrameShape(QtWidgets.QFrame.NoFrame)
+            area.setWidget(panel)
+            tabs.setTabToolTip(tabs.addTab(area, name), tip)
+            panel.flatsMade.connect(lambda: self.main.develop.flats_changed())
         self.tabs = tabs
         rl.addWidget(tabs, 1)
         split.addWidget(right)
@@ -269,6 +255,8 @@ class CleanTab(QtWidgets.QWidget):
             self._show_files()
         if self.runner.photos_renamed(new):
             self.refresh_queue()
+        for panel in (self.hotspot, self.learn):
+            panel.photos_renamed(new)
 
     def _add_files_dialog(self):
         exts = " ".join(f"*{e}" for e in sorted(core.CLEANABLE_EXTS))
@@ -485,9 +473,10 @@ class CleanTab(QtWidgets.QWidget):
 
     def busy_tasks(self):
         """What's in progress, for the close warning: [(text, finishes_by_itself)]."""
+        lens = [(f"{p.TITLE} (Clean tab)", True) for p in (self.hotspot, self.learn) if p.busy]
         if not self.runner.busy:
-            return []
-        return [{"fix": ("Cleaning photos (Clean tab)", True),
+            return lens
+        return lens + [{"fix": ("Cleaning photos (Clean tab)", True),
                  "estimate": ("Estimating how long cleaning takes (Clean tab)", True),
                  "watch": ("Watching the folder for new photos (Clean tab) - this doesn't stop by itself", False),
                  "queue": ("Running the clean queue (Clean tab)", True),
@@ -498,6 +487,7 @@ class CleanTab(QtWidgets.QWidget):
     def open_work(self):
         """The files picked, and how far cleaning is. (The queue and the settings are saved anyway.)"""
         d = {"files": [str(f) for f in self.files]} if self.files else {}
+        d.update({k: [str(f) for f in p.files] for k, p in (("hotspot", self.hotspot), ("learn", self.learn)) if p.files})
         run = getattr(self, "_run", None)
         if self.runner.busy and run and run["mode"] in ("fix", "queue", "watch"):
             d["running"] = {k: run[k] for k in ("mode", "done", "total") if k in run}
@@ -508,6 +498,9 @@ class CleanTab(QtWidgets.QWidget):
         if d.get("files"):
             self.files, _n = L.merge_selection(self.files, d["files"])
             self._show_files()
+        for k, panel in (("hotspot", self.hotspot), ("learn", self.learn)):
+            if d.get(k):
+                panel.put_files(d[k])
         run = d.get("running")
         if not run:
             return
@@ -521,6 +514,8 @@ class CleanTab(QtWidgets.QWidget):
             self.tabs.setCurrentIndex(1)
 
     def shutdown(self):
+        self.hotspot.stop()
+        self.learn.stop()
         if self.save_timer.isActive():
             self._save()
         if self.runner.busy:
