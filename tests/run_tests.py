@@ -11263,14 +11263,19 @@ def _no_reports():
         return r.stdout.strip()
     said = told([str(d / "fake")], "from unveil import models; print(models._runtime().TOLD)")
     assert said == "['1', '1', 'off']", said
+    note = "ONNX Runtime isn't here: only looked at with a stand-in"
     # the real one, where it is: nothing is made ready to be sent (the first would keep a number for this
     # computer and its reports in the cache folder, the second register with Windows)
     if importlib.util.find_spec("onnxruntime") is not None:
         real = str(Path(importlib.util.find_spec("onnxruntime").origin).parents[1])
         said = told([], f"sys.path.append({real!r})\nfrom unveil import models; models._runtime()\n"
-                        "import os, subprocess\nprint(subprocess.run(['logman', 'query', 'providers', '-pid', str(os.getpid())], "
-                        "capture_output=True, text=True).stdout if os.name == 'nt' else '')")
+                        "import os, subprocess, time\n"
+                        "for i in range(10 if os.name == 'nt' else 0):\n"          # (now and then Windows can't list them)
+                        "    r = subprocess.run(['logman', 'query', 'providers', '-pid', str(os.getpid())], capture_output=True, text=True)\n"
+                        "    if '{' in r.stdout: print(r.stdout); break\n"
+                        "    time.sleep(1)")
         assert "3A26B1FF-7484-7484-7484-15261F42614D" not in said.upper(), said
+        note = "" if os.name != "nt" or "{" in said else "Windows didn't say what is registered with it"
         assert not list((d / "cache").rglob("*")), list((d / "cache").rglob("*"))
     # the Android app: switched off before anything loads, and the part that starts with the app taken out
     app = root / "android" / "app" / "src" / "main"
@@ -11282,6 +11287,7 @@ def _no_reports():
         m = (app / "AndroidManifest.xml").read_text(encoding="utf-8")
         part = next(x for x in re.findall(r"<provider.*?/>", m, re.S) if "ai.onnxruntime.TelemetryInitializer" in x)
         assert 'tools:node="remove"' in part
+    return note
 
 
 @check("Optional models: where they can't run they are switched off, and say why; what was downloaded for another Python isn't used")
