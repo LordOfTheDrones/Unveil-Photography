@@ -59,6 +59,7 @@ class LensTools:
     TITLE, HEAD, TEXT = "Check for a hotspot", "Does this lens have an infrared hotspot?", HOW
     PICK, PICK_TIP = "Photos of a plain, evenly lit target", "The photos of the plain target, all apertures together"
     GO, LEARN = "Check", False
+    WORKERS = 0                       # photos measured at the same time; 0: up to 4
 
     def _setup(self, lay, tag="", start=""):
         self.start, self.made = start, 0
@@ -118,6 +119,10 @@ class LensTools:
         lay.addWidget(self.verdict)
         self.note = hint("")
         lay.addWidget(self.note)
+        self.better_btn = button("Improve existing", self.improve,
+                                 "Make better versions of all flat fields you already have, without their photos: light "
+                                 "from one side and dips in the middle go, and with 4 or more apertures their colours are "
+                                 "corrected with each other. The old ones stay, and Automatic uses the new ones")
         self.bar = QtWidgets.QProgressBar()
         self.bar.hide()
         lay.addWidget(self.bar)
@@ -204,6 +209,7 @@ class LensTools:
         self.go_btn.setEnabled(self.busy or bool(self.files))
         self.filter_box.setEnabled(not self.busy)
         self.report_btn.setEnabled(not self.busy)
+        self.better_btn.setEnabled(not self.busy)
         self.make_btn.setEnabled(not self.busy and bool(HT.can_make(self.groups)))
         self.bar.setVisible(self.busy)
 
@@ -236,16 +242,19 @@ class LensTools:
         self.note.setText(f"Measuring {len(files)} photo{'s' if len(files) != 1 else ''}...")
 
         def work(send):
-            shots, stop = [], self._stop
-            for i, f in enumerate(files):
-                if stop.is_set():
-                    send("stopped", i)
-                    return
+            def one(f):
                 key = self._key(f, tag)
                 if key not in known:
                     known[key] = self._look(f, tag)
-                shots.append(known[key])
-                send("progress", (i + 1, len(files)))
+                return known[key]
+            shots, stop = [], self._stop
+            LB.tags()                                            # (read once, before several ask for them)
+            for s in HT.each(one, files, stop, self.WORKERS):
+                shots.append(s)
+                send("progress", (len(shots), len(files)))
+            if len(shots) < len(files):
+                send("stopped", len(shots))
+                return
             self._put_together(send, shots, tag)
         self._run(work)
 
@@ -278,15 +287,18 @@ class LensTools:
             self.note.setText(said)
 
     def make_flats(self, *_):
-        mp = core.load_settings().get("map")
-        mp = mp if mp and Path(mp).is_file() else None
         gs = self.groups
         self.note.setText("Making the flat fields...")
-        self._run(lambda send: send("made", HT.make_flats(gs, mp, lambda i, n: send("progress", (i, n)), self._stop)))
+        self._run(lambda send: send("made", HT.make_flats(gs, lambda i, n: send("progress", (i, n)), self._stop)))
+
+    def improve(self, *_):
+        self.note.setText("Improving the flat fields...")
+        self._run(lambda send: send("improved", HT.improve_flats()))
 
     def _on_message(self, kind, payload):
         if kind == "progress":
-            self.bar.setRange(0, payload[1])
+            all_seen = payload[0] >= payload[1]                  # what comes then takes a few seconds too
+            self.bar.setRange(0, 0 if all_seen else payload[1])
             self.bar.setValue(payload[0])
             return
         self.busy = False
@@ -304,6 +316,17 @@ class LensTools:
             n = len(made)
             self.note.setText((f"{n} flat field{'s' if n != 1 else ''} made. Choose Flat field > Automatic in Develop > "
                                "Retouch > Infrared hotspot to use them. " if n else "")
+                              + (f"Not made: {'; '.join(dict.fromkeys(failed))}" if failed else ""))
+        elif kind == "improved":
+            made, failed = payload
+            self.made += len(made)
+            if made:
+                self.flatsMade.emit()
+            n = len(made)
+            self.note.setText((f"{n} improved flat field{'s' if n != 1 else ''} made. Flat field > Automatic uses "
+                               f"{'them' if n != 1 else 'it'}, and the old ones stay. " if n else "" if failed else
+                               "There is nothing to improve: no flat fields that say their lens and aperture, or all "
+                               "of them are improved already.")
                               + (f"Not made: {'; '.join(dict.fromkeys(failed))}" if failed else ""))
         else:
             self.note.setText(f"That didn't work: {payload}")
@@ -384,7 +407,7 @@ class _Window(QtWidgets.QDialog):
         lay = QtWidgets.QVBoxLayout(self)
         self._setup(lay, tag, start)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
-        for b in (self.make_btn, self.report_btn):
+        for b in (self.make_btn, self.better_btn, self.report_btn):
             bb.addButton(b, QtWidgets.QDialogButtonBox.ActionRole)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
@@ -403,7 +426,7 @@ class _Page(QtWidgets.QWidget):
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(4, 8, 4, 4)
         self._setup(lay)
-        lay.addWidget(wrap(None, self.make_btn, self.report_btn))
+        lay.addWidget(wrap(None, self.make_btn, self.better_btn, self.report_btn))
 
 
 class HotspotDialog(LensTools, _Window):

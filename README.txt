@@ -23,6 +23,16 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.36
+  Hotspots: much faster, more accurate, and better versions of the flat fields you have
+  - Check for a hotspot, Learn from my photos and Make flat fields prepare RAW photos about ten times
+    faster, and several at a time.
+  - Learn from my photos uses 4 or more apertures to correct each other's colours, because a hotspot
+    changes gradually from one to the next.
+  - "Improve existing", next to Make flat fields, makes better versions of all flat fields you already
+    have, without their photos: light from one side and dips in the middle go, and the colours of 4 or
+    more apertures are corrected with each other. The old ones stay, for the edits that use them.
+
 New in 1.35
   Hotspot tools in the Clean tab, with photos from several folders
   - The Clean tab has two new pages next to Log and Queue: "Check for a hotspot" and "Learn a

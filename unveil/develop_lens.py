@@ -211,14 +211,12 @@ class LensPart:
         name, ok = QtWidgets.QInputDialog.getText(self, "Flat field", "Name for this flat field:", text=guess.strip())
         if not ok or not name.strip():
             return
-        mp = core.load_settings().get("map")
-        mp = mp if mp and Path(mp).is_file() else None
         base = self.base
         self.status.emit(f"Making the flat field from {len(files)} photos...")
 
         def work():
             try:
-                info = LN.make_flat(name.strip(), files, mp, tag=tag)
+                info = LN.make_flat(name.strip(), files, tag=tag)
                 self.bridge.message.emit("flat_done", (info, None, base))
             except Exception as e:
                 core.alog(f"Flat field failed: {e}", "error", exc=True)

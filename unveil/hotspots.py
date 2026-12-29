@@ -3,7 +3,9 @@ all its apertures at once (no GUI; the measuring itself is engine/ir_hotspot.py)
 from __future__ import annotations
 
 import math
+import os
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import ir_hotspot as HS
@@ -39,8 +41,7 @@ def look_ordinary(path, untagged=""):
     try:
         s["meta"] = LN.meta_for(path)
         s["tag"] = LB.tags().get(path)
-        img = LN.plain_photo(path, s["tag"] or untagged)
-        s["shape"] = img.shape
+        img, s["shape"] = LN.small_photo(path, s["tag"] or untagged)
         light, white = HS.light_in(img)
         s["slopes"] = HS.slopes(light, zlib.crc32(Path(path).name.encode()))
         s["white"] = round(white, 4)
@@ -82,10 +83,11 @@ def groups(shots, untagged="", learn=False):
         g = {"camera": camera, "lens": lens, "focal": focal, "tag": tag, "rows": [], "title": ", ".join(
             x for x in (lens or "Lens not recorded", f"{focal} mm" if focal else "",
                         LN.filter_name(tag) or "filter not tagged") if x)}
-        for f, ss in sorted(at.items()):
-            good = [s for s in ss if not s["problem"]]
+        rows = [(f, ss, [s for s in ss if not s["problem"]]) for f, ss in sorted(at.items())]
+        learned = list(each(lambda r: _learn(r[2], m), rows)) if learn else []
+        for k, (f, ss, good) in enumerate(rows):
             if learn:
-                res, few = _learn(good, m)
+                res, few = learned[k]
             else:
                 res, few = HS.together([s["light"] for s in good], LN.focal35(m)) if good else None, ""
             g["rows"].append({"f": f, "paths": [s["path"] for s in good], "result": res,
@@ -93,6 +95,10 @@ def groups(shots, untagged="", learn=False):
                               "marks": not learn and any(s["rough"] > HS.MARKS for s in good), "few": few,
                               "meta": dict(good[0]["meta"], fnumber=f) if good else {},
                               "shape": max((s["shape"] for s in good), key=lambda x: x[1]) if learn and good else None})
+        if learn:
+            rows = [r for r in g["rows"] if r["result"] and r["f"]]
+            for r, res in zip(rows, HS.join([(r["f"], r["result"], len(r["paths"])) for r in rows], LN.focal35(m))):
+                r["result"] = res
         found = [(r["f"], r["result"]) for r in g["rows"] if r["result"] and r["f"]]
         for f, res in HS.across(found):
             next(r for r in g["rows"] if r["f"] == f)["result"] = res
@@ -204,7 +210,7 @@ def flat_name(g, f, taken=(), how=""):
     return name
 
 
-def make_flats(gs, hotpixel_map=None, progress=None, stop=None):
+def make_flats(gs, progress=None, stop=None):
     """A flat field for every aperture. Returns ([info], [error text])."""
     todo, made, failed = can_make(gs), [], []
     n, k = sum(len(r["paths"]) for _g, r in todo), 0
@@ -222,9 +228,70 @@ def make_flats(gs, hotpixel_map=None, progress=None, stop=None):
                 fmap = L.flat_of(r["result"]["profile"], r["shape"])
                 made.append(LN.keep_flat(name, fmap, r["meta"], g["tag"], r["paths"], r["shape"], learned=True))
             else:
-                made.append(LN.make_flat(name, r["paths"], hotpixel_map, step, g["tag"]))
+                made.append(LN.make_flat(name, r["paths"], step, g["tag"]))
         except Exception as e:
             core.alog(f"Flat field failed: {e}", "error", exc=True)
             failed.append(plain_reason(e, r["paths"][0]))
         k += len(r["paths"])
     return made, failed
+
+
+def to_improve():
+    """The flat fields that improve_flats would make better, by lens: [[(name, info)]], each from the widest
+    aperture. The newest of every aperture, unless that is an improved one already."""
+    by = {}
+    for name, i in LN.flats():
+        if i.get("fnumber") and i.get("focal") and (LN.lens_id(i) or i.get("camera")):
+            key = (i.get("camera") or "", LN.lens_id(i), round(float(i["focal"])), i.get("filter") or "")
+            at = by.setdefault(key, {})
+            f = round(float(i["fnumber"]), 1)
+            if f not in at or (i.get("stamp") or 0, str(i.get("made"))) >= (at[f][1].get("stamp") or 0, str(at[f][1].get("made"))):
+                at[f] = (name, i)
+    sets = [[at[f] for f in sorted(at)] for at in by.values()]
+    return [s for s in sets if not all(i.get("improved") for _n, i in s)]
+
+
+def improve_flats():
+    """Make better versions of the flat fields there are, without their photos. Those stay as they are,
+    for the edits that use them. Returns ([info], [error text])."""
+    import ir_lens as L
+    made, failed = [], []
+    for s in to_improve():
+        try:
+            maps = [LN.load_flat(n) for n, _i in s]
+            if any(m is None for m in maps):
+                s, maps = [x for x, m in zip(s, maps) if m is not None], [m for m in maps if m is not None]
+            for (name, i), p in zip(s, HS.improved([float(i["fnumber"]) for _n, i in s], maps)):
+                if i.get("improved"):
+                    continue
+                size = i.get("size") or [3, 2]
+                base, k, taken = f"{name} improved", 1, {n for n, _i in LN.flats()}
+                new = base
+                while new in taken:
+                    k += 1
+                    new = f"{base} ({k})"
+                more = {x: i[x] for x in ("learned", "one_sided") if x in i}
+                made.append(LN.keep_flat(new, L.flat_of(p, (size[1], size[0])), i, i.get("filter") or "", [],
+                                         (size[1], size[0]), **more, improved=name, photos=i.get("photos") or 0))
+        except Exception as e:
+            core.alog(f"Improving flat fields failed: {e}", "error", exc=True)
+            failed.append(plain_reason(e, s[0][0] if s else ""))
+    return made, failed
+
+
+def each(fn, items, stop=None, workers=0):
+    """fn of every item, several at a time, in their order, as they are done. Ends early on stop."""
+    items = list(items)
+    n = workers or max(1, min(4, os.cpu_count() or 1))
+    with ThreadPoolExecutor(n) as ex:
+        stopped = object()
+        waiting = [ex.submit(lambda x=x: stopped if stop is not None and stop.is_set() else fn(x)) for x in items]
+        try:
+            for w in waiting:
+                got = w.result()
+                if got is stopped:
+                    return
+                yield got
+        finally:
+            for w in waiting:
+                w.cancel()

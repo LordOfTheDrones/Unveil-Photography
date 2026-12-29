@@ -33,26 +33,54 @@ def _raw_light(path):
     import ir_hotpixel_fix as H
     fr = H.RawFrame(path)
     try:
-        raw = fr.raw
         if not fr.bayer:
             return None
-        u16 = H.bayer_u16(raw)
-        h, w = u16.shape
-        u16 = u16[16:h - 16, 16:w - 16]
-        white = float((u16 >= 64000).mean())
-        n = max(1, max(u16.shape) // 2 // SMALL)
-        size = (u16.shape[1] // 2 // n, u16.shape[0] // 2 // n)
-        cols = np.asarray(raw.raw_colors_visible)
-        desc = raw.color_desc.decode() if isinstance(raw.color_desc, bytes) else str(raw.color_desc)
-        got = {}
-        for i in (0, 1):
-            for j in (0, 1):
-                plane = np.ascontiguousarray(u16[i::2, j::2][:size[1] * n, :size[0] * n])
-                got.setdefault(desc[int(cols[16 + i, 16 + j])], []).append(
-                    cv2.resize(plane, size, interpolation=cv2.INTER_AREA).astype(np.float32))
-        return np.dstack([np.mean(got[c], 0) for c in "RGB"]) / 65535, white
+        cam, white, _shape_ = _sensor(fr.raw, SMALL)
+        return cam / 65535, white
     finally:
         fr.close()
+
+
+def _sensor(raw, long_side):
+    """(the sensor's picture made small, 0..65535; the part that is white; the photo's own size). Each
+    colour is averaged by itself, so nothing has to be demosaiced."""
+    import ir_hotpixel_fix as H
+    u16 = H.bayer_u16(raw)
+    h, w = u16.shape
+    u16 = u16[16:h - 16, 16:w - 16]
+    white = float((u16 >= 64000).mean())
+    n = max(1, max(u16.shape) // 2 // long_side)
+    size = (u16.shape[1] // 2 // n, u16.shape[0] // 2 // n)
+    cols = np.asarray(raw.raw_colors_visible)
+    desc = raw.color_desc.decode() if isinstance(raw.color_desc, bytes) else str(raw.color_desc)
+    got = {}
+    for i in (0, 1):
+        for j in (0, 1):
+            plane = np.ascontiguousarray(u16[i::2, j::2][:size[1] * n, :size[0] * n])
+            got.setdefault(desc[int(cols[16 + i, 16 + j])], []).append(
+                cv2.resize(plane, size, interpolation=cv2.INTER_AREA).astype(np.float32))
+    return np.dstack([np.mean(got[c], 0) for c in "RGB"]), white, (h, w)
+
+
+def small_photo(path, raw_wb, soft_gamut):
+    """(a small picture of a photo without any edit, its own (height, width)): the same light and colours
+    as C.load_photo's, about 15 times sooner for RAW files."""
+    import ir_color as C
+    import ir_hotpixel_fix as H
+    path = Path(path)
+    if H.is_raw(path):
+        fr = H.RawFrame(path)
+        try:
+            if fr.bayer:
+                cam, _white, shape = _sensor(fr.raw, 2 * SMALL)
+                out = H.finish_camera_rgb(np.ascontiguousarray((cam + 0.5).astype(np.uint16)), fr.raw, 16,
+                                          H.resolve_wb(fr.raw, H.parse_raw_wb(raw_wb)), C.RAW_HEADROOM, soft_gamut=soft_gamut)
+                upright = (out.shape[0] > out.shape[1]) == (shape[0] > shape[1])
+                return out, shape if upright else shape[::-1]
+        finally:
+            fr.close()
+    img = C.load_photo(path, raw_wb=raw_wb, headroom=C.RAW_HEADROOM, soft_gamut=soft_gamut, denoise=False)[0]
+    return img, img.shape[:2]
 
 
 def light_of(path):
@@ -70,12 +98,20 @@ def light_of(path):
 def light_in(img):
     """The same for a picture in memory (JPEG, TIFF...)."""
     import ir_color as C
-    f = C.to_float(img)
-    white = float((f.max(-1) >= 0.99).mean())
-    s = SMALL / max(f.shape[:2])
-    lin = C.to_linear(np.clip(f, 0, 1)).astype(np.float32)
+    import ir_hotpixel_fix as H
+    s = SMALL / max(img.shape[:2])
+    if img.dtype in (np.uint8, np.uint16) and img.ndim == 3:        # a table is quicker than the sum for each pixel
+        most = np.iinfo(img.dtype).max
+        table = C.to_linear(np.arange(most + 1, dtype=np.float32) / most).astype(np.float32)
+        white = float((img.max(-1) >= 0.99 * most).mean())
+        img = np.ascontiguousarray(img)
+        lin = H.look_up(img, table) if most > 255 else cv2.LUT(img, table.reshape(1, -1))
+    else:
+        f = C.to_float(img)
+        white = float((f.max(-1) >= 0.99).mean())
+        lin = C.to_linear(np.clip(f, 0, 1)).astype(np.float32)
     if s < 1:
-        lin = cv2.resize(lin, (max(2, round(f.shape[1] * s)), max(2, round(f.shape[0] * s))), interpolation=cv2.INTER_AREA)
+        lin = cv2.resize(lin, (max(2, round(lin.shape[1] * s)), max(2, round(lin.shape[0] * s))), interpolation=cv2.INTER_AREA)
     return lin, white
 
 
@@ -279,13 +315,14 @@ def _learned(s):
     at = ((np.arange(RINGS) + 0.5) / RINGS)[:, None]
     glow = np.exp(-(r / WIDTHS) ** 2) * (-2 * r / WIDTHS ** 2) * way
     dark = -DARK * r ** (DARK - 1) * way                   # darker corners, only for the brightness
-    both = np.concatenate([glow, dark], -1).astype(np.float64)
+    both = np.concatenate([glow, dark], -1).astype(np.float32)
     shapes = np.concatenate([np.exp(-(at / WIDTHS) ** 2), -at ** DARK], -1)
     curves = []
     for c in range(3):
         n = len(WIDTHS) + (0 if c else len(DARK))
-        A, y = both[..., :n], s[..., 2 + c].astype(np.float64)
+        A, y = both[..., :n], s[..., 2 + c]
         e = y - np.median(y, axis=1, keepdims=True)
+        f = None
         for _ in range(20):                                # edges count for less and less
             size = 0.7 * np.median(np.abs(e), axis=(1, 2), keepdims=True) + 1e-3
             wt = s[..., 5] / (size ** 2 + e ** 2)
@@ -294,11 +331,14 @@ def _learned(s):
             ym = (wt * y).sum(1, keepdims=True) / tot
             B, Y = (A - am).reshape(-1, n), (y - ym).ravel()
             BW = B * wt.reshape(-1, 1)
-            G = BW.T @ B
+            G = (BW.T @ B).astype(np.float64)
             G += 3e-4 * np.trace(G) / n * np.eye(n)
-            x = np.linalg.solve(G, BW.T @ Y) if c else _not_below(G, BW.T @ Y)
-            e = (Y - B @ x).reshape(y.shape)
-        f = shapes[:, :n] @ x
+            b = (BW.T @ Y).astype(np.float64)
+            x = np.linalg.solve(G, b) if c else _not_below(G, b)
+            e = (Y - B @ x.astype(np.float32)).reshape(y.shape)
+            last, f = f, shapes[:, :n] @ x
+            if last is not None and np.abs(f - last).max() < 1e-4:
+                break
         curves.append(f - np.median(f[24:30]))
     lum, green, blue = curves
     red = lum - (green + blue) / 3
@@ -309,17 +349,75 @@ def learn(found, focal35=None):
     """The light a lens adds and takes away, from slopes() of LEAST or more ordinary photos: measure()'s
     result with "profile": (RINGS, 3) logarithms, and "apart": how far the photos disagree, percent."""
     s = np.stack(found)
-    prof = _learned(s)
-    out = measure(prof, focal35)
     # each half of the photos by itself: half their difference is about how far off all of them may be
     a, b = _learned(s[::2]), _learned(s[1::2])
     use = slice(1, 34)
     off = np.abs(a - b)[use].mean(1) / 2
-    out.update(profile=prof, apart=round(100 * float(np.sqrt((off ** 2).mean())), 1))
+    return _result(_learned(s), focal35, round(100 * float(np.sqrt((off ** 2).mean())), 1))
+
+
+def _result(prof, focal35, apart):
+    out = measure(prof, focal35)
+    out.update(profile=prof, apart=apart)
     h, w = 160, 240
     out["picture"] = np.exp(spread(prof - out["dark"], h, w)).astype(np.float32)
     out["picture"] /= np.median(out["picture"][(_radius(h, w) > 0.62) & (_radius(h, w) < 0.8)], axis=0)
     return out
+
+
+JOIN = 4                          # apertures it takes to use them for each other
+EASE = 0.3                        # how far the colour may bend from one stop to the next, against its uncertainty
+
+
+def _joined(stops, profs, counts):
+    """The profiles of several apertures, corrected with each other: a hotspot's colour changes gradually
+    from stop to stop, so what jumps up and down is the photos. On photos with a known hotspot added this
+    took a quarter to a third off the errors that differ between apertures. Brightness is left alone,
+    because the dark corners do change suddenly when a wide lens is stopped down."""
+    f = np.asarray(stops, float)
+    x, n = 2 * np.log2(f), len(f)
+    bend = np.zeros((n - 2, n))
+    for i in range(n - 2):
+        a, b = x[i + 1] - x[i], x[i + 2] - x[i + 1]
+        free = 0.15 if f[i] < 1.8 else 0.3 if f[i] < 2.5 else 1.0      # wide open more can change
+        bend[i, i:i + 3] = free / a, -free * (1 / a + 1 / b), free / b
+    sure = np.diag(np.asarray(counts, float) / np.mean(counts))
+    mix = np.linalg.solve(sure + bend.T @ bend / EASE ** 2, sure)
+    p = np.asarray(profs, float)
+    lum = p.mean(-1, keepdims=True)
+    return lum + np.einsum("ij,jrc->irc", mix, p - lum)
+
+
+def join(found, focal35=None):
+    """learn()'s results at several apertures, [(f-number, result, photos)] from the widest, corrected with
+    each other. As many results."""
+    if len(found) < JOIN:
+        return [m for _f, m, _n in found]
+    profs = _joined([f for f, _m, _n in found], [m["profile"] for _f, m, _n in found], [n for _f, _m, n in found])
+    return [_result(p, focal35, m["apart"]) for p, (_f, m, _n) in zip(profs, found)]
+
+
+def lens_shaped(prof):
+    """A profile as only a lens can have it: its brightness falls, or stays, on the way out."""
+    at = ((np.arange(RINGS) + 0.5) / RINGS)[:, None]
+    A = np.concatenate([np.exp(-(at / WIDTHS) ** 2), -at ** DARK, np.ones_like(at), -np.ones_like(at)], 1)
+    lum, wt = prof.mean(1), np.maximum(at, 0.05)
+    x = _not_below((A * wt).T @ A + 1e-6 * np.eye(A.shape[1]), (A * wt).T @ lum)
+    return prof + (A @ x - lum)[:, None]
+
+
+def improved(stops, maps):
+    """Flat field maps of one lens and filter at several apertures (0: not known), from the widest, made
+    better without their photos: light from one side, dips in the middle and marks go, and their colours are
+    corrected with each other. As profiles."""
+    profs = []
+    for m in maps:
+        lg = np.log(np.maximum(m, 1e-4))
+        lg = (lg + lg[::-1, ::-1]) / 2
+        r = _radius(*lg.shape[:2])
+        p = np.array([np.median(lg[np.abs(r - (k + 0.5) / RINGS) < 0.6 / RINGS + 0.005], axis=0) for k in range(RINGS)])
+        profs.append(lens_shaped(p - np.median(p[24:30], axis=0)))
+    return list(_joined(stops, profs, [1] * len(profs))) if len(profs) >= JOIN and all(stops) else profs
 
 
 def spread(prof, h, w):

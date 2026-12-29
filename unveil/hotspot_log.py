@@ -155,7 +155,8 @@ def _photo(d):
 
 def _flat_words(d):
     side = d["info"].get("one_sided") or 0
-    return [f"{d['info'].get('name')}, from {', '.join(d['photos'])}", f"  Middle against the outer part: {_middle(d['light'])}"] + (
+    made_of = f"improved from {d['info']['improved']}" if d["info"].get("improved") else f"from {', '.join(d['photos'])}"
+    return [f"{d['info'].get('name')}, {made_of}", f"  Middle against the outer part: {_middle(d['light'])}"] + (
         [f"  The light came from one side ({side:.0f}%), which was evened out"] if side > _side_limit() else [])
 
 

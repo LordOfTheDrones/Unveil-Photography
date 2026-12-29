@@ -6257,6 +6257,68 @@ def _():
                 LN.delete_flat(n)
 
 
+@check("hotspots: RAW photos made small directly give the light the whole photo gives")
+def _():
+    import ir_hotspot as HS
+    import ir_hotpixel_fix as H_
+    f = TMP / "small.dng"
+    f.write_bytes(b"raw")
+    real = H_.RawFrame, C.clean_raw_frame
+    try:
+        for flip in (0, 6):
+            H_.RawFrame, C.clean_raw_frame = _fake_raw(flip, 2480, 1680), lambda *a: 0
+            a, size = HS.small_photo(f, "as-shot", True)
+            b = C.load_photo(f, raw_wb="as-shot", headroom=C.RAW_HEADROOM, soft_gamut=True, denoise=False)[0]
+            x, y = (HS.light_in(v)[0] for v in (a, b))
+            y = cv2.resize(y, x.shape[1::-1])
+            p, q = HS.profile(x)[0], HS.profile(y)[0]
+            off = np.abs((p - p[24:30].mean(0)) - (q - q[24:30].mean(0)))[1:36]
+            assert max(a.shape) < max(b.shape) / 2 and (size[0] > size[1]) == bool(flip) and off.max() < 0.03, \
+                (flip, a.shape, size, b.shape, off.max(0))
+    finally:
+        H_.RawFrame, C.clean_raw_frame = real
+
+
+@check("flat fields: apertures correct each other, and those there are become better without their photos")
+def _():
+    import ir_hotspot as HS
+    import ir_lens as L
+    from unveil import hotspots as HT, lenses as LN
+    at = (np.arange(HS.RINGS) + 0.5) / HS.RINGS
+    stops = [1.4, 2, 2.8, 4, 5.6, 8, 11, 16, 22]
+    true = np.stack([_glow(at, 0.02 * i, 0.012 * i) for i in range(len(stops))])
+    true -= np.median(true[:, 24:30], axis=1, keepdims=True)
+    rng = np.random.default_rng(3)
+    seen = true + np.exp(-(at / 0.3) ** 2)[None, :, None] * rng.normal(0, 0.012, (len(stops), 1, 3))
+    got = HS._joined(stops, seen, [10] * len(stops))
+    hue = lambda p: p[..., 2] - p[..., 0]
+    assert np.abs(got.mean(-1) - seen.mean(-1)).max() < 1e-9                       # brightness stays
+    assert np.sqrt(((hue(got) - hue(true)) ** 2).mean()) < 0.8 * np.sqrt(((hue(seen) - hue(true)) ** 2).mean())
+    # a dip in the middle and light from the side go, the lens's shape stays
+    dent = true[5] - 0.06 * np.exp(-(at / 0.08) ** 2)[:, None]
+    fixed = HS.lens_shaped(dent)
+    assert (np.diff(fixed.mean(1)) < 1e-4).all() and np.abs(HS.lens_shaped(true[5]) - true[5]).max() < 0.015
+    before = {n for n, _i in LN.flats()}
+    try:
+        meta = {"camera": "Cam", "lens": "Improve 35", "focal": 35.0}
+        side = np.exp(0.3 * (np.linspace(-1, 1, 96)[None, :, None])).astype(np.float32)
+        for f, p in zip(stops[4:8], true[4:8]):
+            LN.keep_flat(f"imp f{f}", L.flat_of(p, (400, 600)) * side, dict(meta, fnumber=f), "720", ["a.png"] * 3, (400, 600))
+        mine = [s for s in HT.to_improve() if s[0][1]["lens"] == "Improve 35"]
+        assert [n for n, _i in mine[0]] == [f"imp f{f}" for f in stops[4:8]]
+        made, failed = HT.improve_flats()
+        new = {i["improved"]: i for i in made}
+        assert not failed and new["imp f8"]["photos"] == 3 and new["imp f8"]["filter"] == "720", (made, failed)
+        better, want = LN.load_flat("imp f8 improved"), L.flat_of(true[5], (400, 600))
+        assert np.abs(np.log(better / want))[4:-4, 4:-4].max() < 0.03, np.abs(np.log(better / want)).max()
+        assert LN.choose_flat(dict(meta, fnumber=8.0), "720")[0][0][0] == "imp f8 improved" and LN.load_flat("imp f8") is not None
+        assert not [s for s in HT.to_improve() if s[0][1]["lens"] == "Improve 35"]            # not twice
+    finally:
+        for n, _i in LN.flats():
+            if n not in before:
+                LN.delete_flat(n)
+
+
 @check("Clean tab: hotspot pages with a list from several folders, stop, only new photos measured again (needs Qt)")
 def _():
     from PySide6 import QtWidgets
@@ -6292,18 +6354,19 @@ def _():
         assert p.files == [str(f) for f in files[:2]] and not looked and "Added 2 photos" in p.note.text()
         p.go()
         wait(lambda: not p.busy)
-        assert looked == files[:2] and "No hotspot found" in p.verdict.text()
+        assert sorted(looked) == sorted(files[:2]) and "No hotspot found" in p.verdict.text()
         p.add_paths([str(TMP / "wallsB"), str(files[0])])        # a folder in it too, and one that is there already
         assert p.count.text() == "4 photos from 2 folders" and "in deeper" in p.file_list.item(3).text()
         p.go()
         wait(lambda: not p.busy)
-        assert looked == files and "Strong hotspot from f/16" in p.verdict.text(), (looked, p.verdict.text())
+        assert sorted(looked) == sorted(files) and "Strong hotspot from f/16" in p.verdict.text(), (looked, p.verdict.text())
         p.make_flats()
         wait(lambda: not p.busy)
         assert p.made == 2 and told == [1]
         # stopped halfway, then on
         p._known.clear()
         looked.clear()
+        p.WORKERS = 1
         HT.look = lambda f: (looked.append(Path(f)), p.stop(), real(f))[2]
         p.go()
         assert p.go_btn.text() == "Stop" and any("Check for a hotspot" in t for t, _x in clean.busy_tasks())

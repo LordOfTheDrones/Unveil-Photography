@@ -301,32 +301,36 @@ def flat_now(params, meta, path):
     return json.dumps([[n, i.get("made"), i.get("stamp")] for n, i in got] + [round(part, 4)])
 
 
-def plain_photo(path, tag, hotpixel_map=None):
-    """A photo without any edit, developed as the photos a flat field is for."""
+def small_photo(path, tag):
+    """(a small picture of a photo without any edit, developed as the photos a flat field is for; its own size)."""
+    import ir_hotspot as HS
     from . import library as LB
-    return C.load_photo(path, hotpixel_map, raw_wb=core.RAW_WB_CHOICES.get(LB.wb_for(path, tag)) or "as-shot",
-                        headroom=C.RAW_HEADROOM, soft_gamut=LB.gamut_for(tag) == "soft", denoise=False)[0]
+    return HS.small_photo(path, core.RAW_WB_CHOICES.get(LB.wb_for(path, tag)) or "as-shot", LB.gamut_for(tag) == "soft")
 
 
-def make_flat(name, paths, hotpixel_map=None, progress=None, tag=None):
+def make_flat(name, paths, progress=None, tag=None):
     """Make a flat field from photos of an evenly lit target (same lens, filter, focal
     length and aperture as the photos it's for). tag: the filter. Returns its info."""
     import ir_lens as L
-    imgs, metas = [], []
-    for i, p in enumerate(paths):
-        if progress:
-            progress(i, len(paths), Path(p).name)
+    from .hotspots import each
+    imgs, metas, shape = [], [], None
+
+    def one(p):
         try:
-            img = plain_photo(p, tag, hotpixel_map)
+            return small_photo(p, tag)
         except Exception as e:
             raise cant_open(e, p) from e
+    for i, (p, (img, size)) in enumerate(zip(paths, each(one, paths))):
+        if progress:
+            progress(i, len(paths), Path(p).name)
         imgs.append(img)
         metas.append(meta_for(p))
+        shape = shape or size
     fmap = L.flat_from(imgs)
     if fmap is None:
         raise ValueError("no photos could be read")
     fmap, one_sided = L.evened(fmap)
-    return keep_flat(name, fmap, metas[0], tag, paths, imgs[0].shape, one_sided=one_sided)
+    return keep_flat(name, fmap, metas[0], tag, paths, shape, one_sided=one_sided)
 
 
 def keep_flat(name, fmap, meta, tag, paths, shape, **more):
