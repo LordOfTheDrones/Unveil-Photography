@@ -2,6 +2,8 @@
 all its apertures at once (no GUI; the measuring itself is engine/ir_hotspot.py)."""
 from __future__ import annotations
 
+import math
+import zlib
 from pathlib import Path
 
 import ir_hotspot as HS
@@ -31,15 +33,48 @@ def look(path):
     return s
 
 
-def groups(shots, untagged=""):
+def look_ordinary(path, untagged=""):
+    """What an ordinary photo says about its lens, for learning."""
+    s = {"path": str(path), "meta": {}, "tag": "", "light": None, "problem": ""}
+    try:
+        s["meta"] = LN.meta_for(path)
+        s["tag"] = LB.tags().get(path)
+        img = LN.plain_photo(path, s["tag"] or untagged)
+        s["shape"] = img.shape
+        light, white = HS.light_in(img)
+        s["slopes"] = HS.slopes(light, zlib.crc32(Path(path).name.encode()))
+        s["white"] = round(white, 4)
+        if s["slopes"] is None:
+            s["problem"] = "too dark or too bright to learn from"
+    except Exception as e:
+        core.alog(f"Learning a lens: {path}: {e}", "warning", exc=True)
+        s["problem"] = plain_reason(e, path)
+    return s
+
+
+def full_stop(f):
+    """The full stop nearest to an f-number, as it is written on lenses."""
+    return min((1.0, 1.4, 2.0, 2.8, 4.0, 5.6, 8.0, 11.0, 16.0, 22.0, 32.0, 45.0), key=lambda x: abs(math.log(x / f))) if f else 0.0
+
+
+def _learn(good, meta):
+    """The result of a row of ordinary photos; None and why not when there are too few."""
+    if len(good) < HS.LEAST:
+        return None, f"{HS.LEAST - len(good)} more needed"
+    return HS.learn([s["slopes"] for s in good], LN.focal35(meta)), ""
+
+
+def groups(shots, untagged="", learn=False):
     """The shots by camera, lens, focal length and filter, each with a row per aperture from the widest:
     [{"title", "camera", "lens", "focal", "tag", "rows": [{"f", "paths", "bad": {path: why}, "result" or None}]}].
-    untagged: the filter tag to take for photos that have none."""
+    untagged: the filter tag to take for photos that have none. learn: the shots are ordinary photos
+    (look_ordinary); they are put together by full stops, and "few" says how many more a row needs."""
     by = {}
     for s in shots:
         m = s["meta"]
         key = (m.get("camera") or "", LN.lens_id(m), round(float(m.get("focal") or 0)), s["tag"] or untagged)
-        by.setdefault(key, {}).setdefault(round(float(m.get("fnumber") or 0), 1), []).append(s)
+        by.setdefault(key, {}).setdefault(
+            full_stop(m.get("fnumber")) if learn else round(float(m.get("fnumber") or 0), 1), []).append(s)
     out = []
     for (camera, _lens, focal, tag), at in sorted(by.items()):
         m = next(iter(at.values()))[0]["meta"]
@@ -49,12 +84,17 @@ def groups(shots, untagged=""):
                         LN.filter_name(tag) or "filter not tagged") if x)}
         for f, ss in sorted(at.items()):
             good = [s for s in ss if not s["problem"]]
-            res = HS.together([s["light"] for s in good], LN.focal35(m)) if good else None
+            if learn:
+                res, few = _learn(good, m)
+            else:
+                res, few = HS.together([s["light"] for s in good], LN.focal35(m)) if good else None, ""
             g["rows"].append({"f": f, "paths": [s["path"] for s in good], "result": res,
                               "bad": {s["path"]: s["problem"] for s in ss if s["problem"]},
-                              "marks": any(s["rough"] > HS.MARKS for s in good)})
+                              "marks": not learn and any(s["rough"] > HS.MARKS for s in good), "few": few,
+                              "meta": dict(good[0]["meta"], fnumber=f) if good else {},
+                              "shape": max((s["shape"] for s in good), key=lambda x: x[1]) if learn and good else None})
         found = [(r["f"], r["result"]) for r in g["rows"] if r["result"] and r["f"]]
-        for f, res in HS.across(found):
+        for f, res in () if learn else HS.across(found):
             next(r for r in g["rows"] if r["f"] == f)["result"] = res
         out.append(g)
     return out
@@ -104,6 +144,9 @@ def remarks(g):
     out, rows = [], measured(g)
     if any(r["result"]["apart"] > HS.CLEAR for r in rows):
         out.append("The photos of one aperture differ from each other, so the light was probably uneven.")
+    if any(r["result"]["one_sided"] > HS.ONE_SIDED for r in rows):
+        out.append("The light came from one side. Flat fields are made without that, but a lamp can also make the "
+                   "middle brighter, so an overcast sky gives better ones.")
     if any(r["marks"] for r in rows):
         out.append("The target has marks or shadows, which makes Brighter less certain. Colour is more reliable.")
     if any(Path(p).suffix.lower() in (".jpg", ".jpeg") for r in rows for p in r["paths"]):
@@ -113,14 +156,44 @@ def remarks(g):
     return " ".join(out)
 
 
+def learn_verdict(g):
+    """What was learned about a lens, in a sentence or two."""
+    rows = measured(g)
+    if not rows:
+        return f"Too few photos to learn from: at least {HS.LEAST} at about the same aperture are needed."
+    worst = max(rows, key=lambda r: r["result"]["strength"])
+    res, level = worst["result"], HS.level(worst["result"]["strength"])
+    name = lambda r: f"f/{r['f']:g}" if r["f"] else "an aperture that wasn't recorded"
+    if not level:
+        return f"Learned {_list([name(r) for r in rows])}. No hotspot to speak of, only the lens's darker corners."
+    return (f"Learned {_list([name(r) for r in rows])}. {WORDS[level]} hotspot at {name(worst)}: the middle is about "
+            f"{res['bright']:.0f}% brighter, and red, green and blue differ by {res['colour']:.0f}%.")
+
+
+def _list(names):
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def learn_remarks(g):
+    out, rows = [], measured(g)
+    few = [f"f/{r['f']:g} ({r['few']})" for r in g["rows"] if r["few"] and r["f"]]
+    if few:
+        out.append(f"Too few photos at {_list(few)}.")
+    if any(r["result"]["apart"] > HS.CLEAR for r in rows):
+        out.append("The photos don't agree well yet: more of them, and more different ones, make this better.")
+    if rows:
+        out.append("Colour is more reliable than Brighter, because the middle of a photo is often where its bright subject is.")
+    return " ".join(out)
+
+
 def can_make(gs):
     """[(group, row)] that flat fields can be made from."""
     return [(g, r) for g in gs for r in measured(g)]
 
 
-def flat_name(g, f, taken=()):
+def flat_name(g, f, taken=(), how=""):
     base = " ".join(x for x in (g["lens"] or g["camera"], f"{g['focal']}mm" if g["focal"] else "",
-                                LN.filter_name(g["tag"]), f"f{f:g}" if f else "") if x)
+                                LN.filter_name(g["tag"]), f"f{f:g}" if f else "", how) if x)
     name, k = base, 1
     while name in taken:                       # edits may use the one of that name: it stays as it is
         k += 1
@@ -140,8 +213,13 @@ def make_flats(gs, hotpixel_map=None, progress=None, stop=None):
             if progress:
                 progress(k + i, n)
         try:
-            name = flat_name(g, r["f"], {x for x, _i in LN.flats()})
-            made.append(LN.make_flat(name, r["paths"], hotpixel_map, step, g["tag"]))
+            name = flat_name(g, r["f"], {x for x, _i in LN.flats()}, "learned" if "profile" in r["result"] else "")
+            if "profile" in r["result"]:
+                import ir_lens as L
+                fmap = L.flat_of(r["result"]["profile"], r["shape"])
+                made.append(LN.keep_flat(name, fmap, r["meta"], g["tag"], r["paths"], r["shape"], learned=True))
+            else:
+                made.append(LN.make_flat(name, r["paths"], hotpixel_map, step, g["tag"]))
         except Exception as e:
             core.alog(f"Flat field failed: {e}", "error", exc=True)
             failed.append(plain_reason(e, r["paths"][0]))

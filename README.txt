@@ -23,6 +23,18 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.34
+  Learn a lens from ordinary photos
+  - Learn from my photos (Develop > Retouch > Infrared hotspot, or right-click photos in the
+    Library > "Learn the lens from these photos"): choose 20 or more different photos taken with
+    one lens and filter, at least 8 at about the same aperture. Unveil works out the hotspot and
+    dark corners they have in common, and makes flat fields from them. No test shots are needed.
+  - Find hotspot uses the flat field for your lens, filter and aperture when there is one and the
+    photo shows that hotspot, instead of guessing its shape.
+  - A lamp or window that lights the target from one side no longer ends up in new flat fields.
+    Those you made before stay as they are: if the light came from one side, make them again
+    from the same photos. The new ones get "(2)" in their name, and Automatic uses those.
+
 New in 1.33
   Infrared hotspots: check a lens, and flat fields that choose themselves
   - Check for a hotspot (Develop > Retouch > Infrared hotspot, or right-click photos in the
@@ -661,6 +673,7 @@ Camera profiles (Develop) - any camera, e.g. Nikon D90, Canon EOS R6 Mark II (CR
   Flat field: Make flat field... from shots of an evenly lit target with the same
   lens / filter / focal length / aperture - removes IR hotspots and vignetting. Check for a
   hotspot makes them for all apertures at once; Automatic picks the one that fits the photo.
+  Learn from my photos makes them without test shots, from 20 or more ordinary photos.
   Noise reduction measures each photo's own noise (shaped by the camera's profile
   at its ISO), so strength 50 means the same on every camera and ISO.
 

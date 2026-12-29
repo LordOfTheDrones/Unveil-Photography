@@ -6129,6 +6129,128 @@ def _():
                 LN.delete_flat(n)
 
 
+def _ordinary(seed, hot=0.25, blue=0.12, w=360, h=240):
+    """An ordinary scene, different for every seed, through a lens with a hotspot and darker corners. Linear."""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    line = h * rng.uniform(0.25, 0.75) + 15 * np.sin(xx / rng.uniform(20, 60) + seed)
+    sky = 0.35 * np.exp(rng.uniform(-0.6, 0.6) * xx / w + rng.uniform(-0.6, 0.6) * yy / h)
+    ground = cv2.GaussianBlur(rng.random((h, w)).astype(np.float32), (0, 0), 6)
+    ground = 0.12 + 2.0 * (ground - ground.mean())
+    im = np.where(yy < line, sky, np.clip(ground, 0.02, 1))[..., None] * np.float32([1, *rng.uniform(0.7, 1.1, 2)])
+    for _ in range(6):
+        x, y = rng.integers(0, w), rng.integers(0, h)
+        im[y:y + rng.integers(10, 60), x:x + rng.integers(10, 60)] = rng.uniform(0.05, 0.5, 3)
+    return (im * np.exp(_glow(np.hypot(xx - (w - 1) / 2, yy - (h - 1) / 2) / (np.hypot(w, h) / 2), hot, blue))).astype(np.float32)
+
+
+def _glow(r, hot, blue):
+    core = np.exp(-(r / 0.22) ** 2)
+    v = np.log1p(hot * core) - 0.35 * r ** 2.5
+    return np.stack([v, v, v + np.log1p(blue * core)], -1)
+
+
+@check("learning a lens from ordinary photos: finds the hotspot they share, and only that")
+def _():
+    import ir_hotspot as HS
+    import ir_lens as L
+    at = (np.arange(HS.RINGS) + 0.5) / HS.RINGS
+    for hot, blue in ((0.25, 0.12), (0.0, 0.0)):
+        got = HS.learn([HS.slopes(HS.light_in(C.to_gamma(_ordinary(k, hot, blue)))[0], k) for k in range(12)], 35)
+        want = _glow(at, hot, blue)
+        want -= np.median(want[24:30], axis=0)
+        off = np.abs(got["profile"] - want)[2:36]
+        assert off.mean() < 0.02 and off.max() < 0.07, (hot, off.max(0))
+        assert (got["colour"] > 6 and got["bright"] > 15) if hot else got["strength"] < HS.CLEAR, got
+        assert got["apart"] < HS.CLEAR, got["apart"]
+    assert HS.slopes(np.zeros((160, 240, 3), np.float32)) is None and HS.slopes(np.ones((160, 240, 3), np.float32)) is None
+    # its flat field takes it off again, and tells a photo that has it from one that hasn't
+    got = HS.learn([HS.slopes(HS.light_in(C.to_gamma(_ordinary(k)))[0], k) for k in range(12)], 35)
+    flat = L.flat_of(got["profile"], (240, 360))
+    assert flat.shape == (64, 96, 3) and abs(flat[32, 48].mean() - 1) < 0.1
+    shown, plain = (C.to_gamma(_ordinary(50, *x)) for x in ((0.25, 0.12), (0.0, 0.0)))
+    assert L.fit_flat(shown, flat) > 60 and abs(L.fit_flat(plain, flat)) < 40, (L.fit_flat(shown, flat), L.fit_flat(plain, flat))
+
+
+@check("flat field: light from one side of the target doesn't end up in it, the lens's own shape does")
+def _():
+    import ir_hotspot as HS
+    import ir_lens as L
+    from unveil import hotspots as HT, lenses as LN
+    even, lamp = (L.flat_from([_wall(None, 0.2, blue=0.1, tilt=t)]) for t in (0, 0.8))
+    same, much = L.evened(even)
+    assert same is even and much < 1
+    out, much = L.evened(lamp)
+    assert much > HS.ONE_SIDED and np.abs(np.log(lamp[:, 2] / lamp[:, -3])).mean() > 0.5
+    assert np.abs(np.log(out / out[::-1, ::-1])).max() < 1e-5 and np.abs(np.log(out / even))[4:-4, 4:-4].max() < 0.12
+    f = TMP / "one_side.png"
+    _wall(f, 0.2, tilt=0.8)
+    _shot_with(LN, f, 8)
+    g, = HT.groups([HT.look(f)])
+    assert "came from one side" in HT.remarks(g), HT.remarks(g)
+
+
+@check("Learn from my photos window: learns, makes the flat fields, and Find hotspot uses them (needs Qt)")
+def _():
+    from PySide6 import QtWidgets
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import hotspot_log as HL, lenses as LN, library as LB
+    from unveil.app import MainWindow
+    from unveil.hotspot_window import LearnDialog
+    d = TMP / "learnwindow"
+    d.mkdir()
+    before, files = {n for n, _i in LN.flats()}, []
+    for k in range(13):
+        f = d / f"s{k}.png"
+        cv2.imwrite(str(f), (C.to_gamma(np.clip(_ordinary(k), 0, 1)) * 65535).astype(np.uint16)[..., ::-1])
+        _shot_with(LN, f, (15.0, 16.0, 18.0)[k % 3] if k < 10 else 4.0)       # ten about f/16, three at f/4
+        files.append(f)
+    LB.tags().set(files, "720")
+
+    def wait(ok, secs=30):
+        t = time.time()
+        while not ok() and time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "took too long"
+    w = MainWindow()
+    dv, said = w.develop, []
+    dv.status.connect(said.append)
+    try:
+        dlg = LearnDialog(w, files)
+        wait(lambda: not dlg.busy)
+        top = dlg.list.topLevelItem(0)
+        assert top, dlg.note.text()
+        assert top.childCount() == 2 and top.child(0).text(2) == "5 more needed" and top.child(1).text(0) == "f/16" \
+            and top.child(1).text(2) == "Strong" and top.child(1).text(1) == "10", [top.child(i).text(2) for i in range(2)]
+        assert "Learned f/16. Strong hotspot" in dlg.verdict.text() and "Too few photos at f/4" in dlg.note.text(), \
+            (dlg.verdict.text(), dlg.note.text())
+        dlg.make_flats()
+        wait(lambda: not dlg.busy)
+        name = "EF35mm f/1.4L USM 35mm 720nm f16 learned"
+        assert dlg.made == 1 and dict(LN.flats())[name]["learned"], dlg.note.text()
+        assert "Learned from ordinary photos" in HL.report() and "see the measurements" not in HL.report()
+        dlg.close()
+        dv.load(str(files[0]))
+        wait(lambda: not dv.loading and dv.src is not None)
+        dv.find_hotspot()
+        wait(lambda: dv.params["flat_auto"])
+        wait(lambda: name in dv.flat_lbl.text())
+        assert dv.params["flat_strength"] == 100 and not dv.params["hot_blue"] and "own flat field" in " ".join(said), said
+        real, seen = LearnDialog.exec, []
+        LearnDialog.exec = lambda s: seen.append(type(s).__name__)
+        try:
+            dv.learn_lens()
+        finally:
+            LearnDialog.exec = real
+        assert seen == ["LearnDialog"]
+    finally:
+        w.close()
+        for n, _i in LN.flats():
+            if n not in before:
+                LN.delete_flat(n)
+
+
 @check("Check for a hotspot window: measures, makes flat fields, and Automatic uses them in Develop (needs Qt)")
 def _():
     from PySide6 import QtWidgets

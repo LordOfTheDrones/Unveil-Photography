@@ -496,7 +496,8 @@ class LayoutPart:
         self.sec_flat = s
         self.hot_btn = button("Find hotspot", self.find_hotspot,
                               "Measure the coloured glow in the middle from this photo's smooth areas (sky, snow, a "
-                              "wall) and set Size, Colour and Green. Brightness is yours to set")
+                              "wall) and set Size, Colour and Green. Brightness is yours to set. If there is a flat field "
+                              "for this lens, filter and aperture, that is used instead")
         s.row(even(2, self.hot_btn, button("Clear", self.clear_hotspot, "Set the four sliders below back to nothing")))
         _tip(self._slider(s, "Size", "hot_size", 20, 150, "{:.0f}%", 100.0),
              "How far the hotspot reaches from the middle: 100% = to the corners")
@@ -521,6 +522,9 @@ class LayoutPart:
                              "Pick photos of an evenly lit plain target (white wall, overcast sky through a white "
                              "cloth) shot with the same lens, filter, focal length and aperture"),
                    button("Delete", self.delete_flat, "Forget the chosen flat field")))
+        s.row(button("Learn from my photos...", self.learn_lens,
+                     "Make flat fields without test shots: Unveil compares many ordinary photos taken with one lens and "
+                     "filter, and learns the hotspot and dark corners they have in common"))
         s.row(even(2, button("Check for a hotspot...", self.check_hotspot,
                      "Measure how strong your lens's hotspot is with this filter, and from which aperture, on photos of a "
                      "plain target. It can make the flat fields for all apertures at once"),

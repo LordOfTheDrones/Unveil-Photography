@@ -13,7 +13,7 @@ from . import lenses as LN
 from . import library as LB
 from .core import C, R
 from .develop_common import TONE_CURVES, lens_key
-from .hotspot_window import HotspotDialog, save_report
+from .hotspot_window import HotspotDialog, LearnDialog, save_report
 
 AUTO = "\x01automatic"             # in the flat field list: the one that fits the photo
 
@@ -106,9 +106,12 @@ class LensPart:
         if lens_key(self.params, self.dust_spots, LN.flat_now(self.params, self.meta, path)) != self._lc_key:
             self._reprep()
 
-    def check_hotspot(self, *_):
+    def learn_lens(self, *_):
+        self.check_hotspot(window=LearnDialog)
+
+    def check_hotspot(self, *_, window=HotspotDialog):
         path = self.src_info.get("path")
-        d = HotspotDialog(self, tag=getattr(self, "_tag", "") or "", start=str(Path(path).parent) if path else "")
+        d = window(self, tag=getattr(self, "_tag", "") or "", start=str(Path(path).parent) if path else "")
         d.exec()
         if d.made:
             self.flats_changed()
@@ -142,7 +145,12 @@ class LensPart:
                 if p.get("flat") or p.get("flat_auto"):
                     flat = LN.prepare_extras(p, meta, path).get("flat")
                     img = L.apply_flat(img, flat, float(p.get("flat_strength", 100)) / 100)
-                got = L.find_hotspot(img)
+                elif path:                                       # this lens's own hotspot, if it is known
+                    flat = LN.flat_for(meta, path)[0]
+                    much = L.fit_flat(img, flat) if flat is not None else None
+                    if much is not None and much >= 40:
+                        got = {"flat": much}
+                got = got or L.find_hotspot(img)
                 if path:
                     HL.found(path, meta, got)
             except Exception as e:
@@ -161,9 +169,20 @@ class LensPart:
             self.status.emit("No clear hotspot found. It takes smooth areas around the middle (sky, snow, a wall); "
                              "otherwise set it with the sliders.")
             return
+        if got.get("flat"):
+            self._use_flat()
+            return
         self._set_hotspot(hot_size=got["size"], hot_blue=got["blue"], hot_green=got["green"])
         self.status.emit("Hotspot colour removed. " + ("Adjust Brightness if the middle is still too light."
                          if got["even"] else "The photo was hard to measure, so check the result and adjust Colour."))
+
+    def _use_flat(self):
+        """Find hotspot knows this lens: its flat field instead of a guess by hand."""
+        self.params.update(flat="", flat_auto=True)
+        self._fill_flat_box()
+        self._update_lens_label()
+        self._set_hotspot(hot_size=100, hot_bright=0, hot_blue=0, hot_green=0, flat_strength=100)
+        self.status.emit("Hotspot and dark corners removed with this lens's own flat field.")
 
     def save_hotspot_report(self, *_):
         path = self.src_info.get("path")

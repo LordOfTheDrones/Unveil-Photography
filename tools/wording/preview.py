@@ -103,6 +103,7 @@ class Unveil:
                ("masks", "Develop: Masks"), ("history", "Develop: History"), ("export", "Develop: Export"),
                ("combine", "Combine"), ("settings", "Settings"), ("rename", "Library: Rename photos"),
                ("hotspot", "Check for a hotspot"),
+               ("learn", "Learn from my photos"),
                ("people", "Library: People"), ("batch", "Library: Develop selected"), ("clean_selected", "Library: Clean selected"),
                ("import", "Library: Import from memory card"), ("paste", "Paste edit"), ("map", "Library: Map"),
                ("print", "Print"), ("compare", "Compare"), ("slideshow", "Slideshow"), ("shortcuts", "Settings: Keyboard shortcuts"),
@@ -235,6 +236,9 @@ class Unveil:
         if name == "hotspot":
             from unveil.hotspot_window import HotspotDialog
             return HotspotDialog(m)
+        if name == "learn":
+            from unveil.hotspot_window import LearnDialog
+            return LearnDialog(m)
         if name == "people":
             return self._asked(lib.show_people)
         if name == "batch":

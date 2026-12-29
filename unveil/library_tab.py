@@ -37,7 +37,7 @@ from . import slideshow as SS
 from .core import F, H
 from ir_files import plain_reason
 from .keyword_panel import KeywordPanel
-from .hotspot_window import HotspotDialog
+from .hotspot_window import HotspotDialog, LearnDialog
 from .rename_dialog import RenameDialog, Working
 from .map_view import MapPage
 from .people_window import PeopleDialog, PeopleWork
@@ -1058,6 +1058,7 @@ class LibraryTab(QtWidgets.QWidget):
         menu.addAction(f"Rename {n} photos..." if n > 1 else "Rename...", self.rename_photos)
         menu.addAction("Print...", self.print_photos)
         menu.addAction("Check for a hotspot...", self.check_hotspot)
+        menu.addAction("Learn the lens from these photos...", self.learn_lens)
         menu.addSeparator()
         menu.addAction("Copy edit", self.copy_edit)
         a = menu.addAction(f"Paste edit onto {n} photos..." if n > 1 else "Paste edit...", self.paste_edit)
@@ -1382,10 +1383,14 @@ class LibraryTab(QtWidgets.QWidget):
             self.status.emit(f"Photos can't be renamed while Unveil is busy: {busy[0][0]}.")
         return not busy
 
-    def check_hotspot(self):
+    def learn_lens(self):
+        """Learn the lens's hotspot and dark corners from the selected ordinary photos."""
+        self.check_hotspot(LearnDialog)
+
+    def check_hotspot(self, window=HotspotDialog):
         """Measure the lens's infrared hotspot on the selected photos of a plain target."""
         files = [e["path"] for e in self._selected() if Path(e["path"]).suffix.lower() not in H.VIDEO_EXTS]
-        d = HotspotDialog(self, files)
+        d = window(self, files)
         d.exec()
         if d.made:
             self.main.develop.flats_changed()

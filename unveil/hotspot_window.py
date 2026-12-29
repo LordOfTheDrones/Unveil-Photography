@@ -23,9 +23,14 @@ HOW = ("Photograph a matt wall or an overcast sky that fills the photo, out of f
        "overexposed. Several filters at once are fine if the photos are tagged with them.")
 
 
-def pick_photos(parent, start=""):
+LEARN_HOW = ("Choose ordinary photos taken with one lens and filter, the more and the more different the better: 20 or more, "
+             "and at least 8 at about the same aperture. What they all have in common is the lens. Photos with sky, snow, "
+             "grass or walls help most. Test shots of a plain target are more exact, if you can take them.")
+
+
+def pick_photos(parent, start="", title="Photos of a plain, evenly lit target"):
     exts = " ".join(f"*{e}" for e in sorted(core.PHOTO_EXTS))
-    files, _ = QtWidgets.QFileDialog.getOpenFileNames(parent, "Photos of a plain, evenly lit target", start,
+    files, _ = QtWidgets.QFileDialog.getOpenFileNames(parent, title, start,
                                                       f"Photos ({exts});;All files (*)")
     return files
 
@@ -49,18 +54,21 @@ def save_report(parent, folder=""):
 
 class HotspotDialog(QtWidgets.QDialog):
     """made: how many flat fields were made."""
+    TITLE, HEAD, TEXT = "Check for a hotspot", "Does this lens have an infrared hotspot?", HOW
+    PICK, PICK_TIP = "Photos of a plain, evenly lit target", "The photos of the plain target, all apertures together"
+    LEARN = False
 
     def __init__(self, parent, files=(), tag="", start=""):
         super().__init__(parent)
-        self.setWindowTitle("Check for a hotspot")
+        self.setWindowTitle(self.TITLE)
         self.start, self.made = start, 0
         self.shots, self.groups, self.busy = [], [], False
         self._stop = threading.Event()
         lay = QtWidgets.QVBoxLayout(self)
         lay.setSpacing(8)
-        lay.addWidget(QtWidgets.QLabel("<b>Does this lens have an infrared hotspot?</b>"))
-        lay.addWidget(hint(HOW))
-        self.pick_btn = button("Choose photos...", self.pick, "The photos of the plain target, all apertures together")
+        lay.addWidget(QtWidgets.QLabel(f"<b>{self.HEAD}</b>"))
+        lay.addWidget(hint(self.TEXT))
+        self.pick_btn = button("Choose photos...", self.pick, self.PICK_TIP)
         self.filter_box = QtWidgets.QComboBox()
         for k, v in LB.FILTERS.items():
             self.filter_box.addItem(v[0], k)
@@ -151,7 +159,7 @@ class HotspotDialog(QtWidgets.QDialog):
         threading.Thread(target=work, daemon=True, name="hotspot-check").start()
 
     def pick(self):
-        files = pick_photos(self, self.start)
+        files = pick_photos(self, self.start, self.PICK)
         if files:
             self.start = str(Path(files[0]).parent)
             self.check(files)
@@ -165,21 +173,23 @@ class HotspotDialog(QtWidgets.QDialog):
             for i, f in enumerate(files):
                 if stop.is_set():
                     return
-                shots.append(HT.look(f))
+                shots.append(self._look(f, tag))
                 send("progress", (i + 1, len(files)))
-            gs = HT.groups(shots, tag)
-            HL.checked(shots, gs)
-            send("measured", (shots, gs))
+            self._put_together(send, shots, tag)
         self._run(work)
+
+    def _look(self, path, _tag):
+        return HT.look(path)
+
+    def _put_together(self, send, shots, tag):
+        gs = HT.groups(shots, tag, self.LEARN)
+        HL.checked(shots, gs, self.LEARN)
+        send("measured", (shots, gs))
 
     def _regroup(self, *_):
         shots, tag = self.shots, self.filter_box.currentData()
         if any(not s["tag"] for s in shots):
-            def work(send):
-                gs = HT.groups(shots, tag)
-                HL.checked(shots, gs)
-                send("measured", (shots, gs))
-            self._run(work)
+            self._run(lambda send: self._put_together(send, shots, tag))
 
     def save_report(self, *_):
         first = self.shots[0]["path"] if self.shots else ""
@@ -215,6 +225,9 @@ class HotspotDialog(QtWidgets.QDialog):
         self._ready()
 
     # ------------------------------------------------------------ what was found
+    _verdict = staticmethod(HT.verdict)
+    _remarks = staticmethod(HT.remarks)
+
     def _fill(self):
         self.list.clear()
         worst = None
@@ -230,7 +243,7 @@ class HotspotDialog(QtWidgets.QDialog):
                 n = len(r["paths"])
                 it = QtWidgets.QTreeWidgetItem([
                     f"f/{r['f']:g}" if r["f"] else "Not recorded", f"{n} of {n + len(bad)}" if bad else str(n),
-                    HT.WORDS[HT.HS.level(res["strength"])] if res else f"Left out: {next(iter(bad.values()))}",
+                    HT.WORDS[HT.HS.level(res["strength"])] if res else r["few"] or f"Left out: {next(iter(bad.values()))}",
                     f"{res['bright']:.0f}%" if res else "", f"{res['colour']:.0f}%" if res else ""])
                 if bad:
                     tip = "Left out:\n" + "\n".join(f"{Path(p).name}: {why}" for p, why in bad.items())
@@ -245,8 +258,8 @@ class HotspotDialog(QtWidgets.QDialog):
     def _show_row(self, it, _before=None):
         got = it.data(0, Qt.UserRole) if it is not None else None
         g, r = got or (None, None)
-        self.verdict.setText(HT.verdict(g) if g else "")
-        self.note.setText(HT.remarks(g) if g else "")
+        self.verdict.setText(self._verdict(g) if g else "")
+        self.note.setText(self._remarks(g) if g else "")
         res = r and r["result"]
         if not res:
             self.picture.clear()
@@ -255,6 +268,23 @@ class HotspotDialog(QtWidgets.QDialog):
         pic = np.clip(0.5 + (res["picture"] - 1) * 2.5, 0, 1)
         self.picture.set_image(QtGui.QPixmap.fromImage(np_to_qimage((pic * 255).astype(np.uint8))).scaled(
             480, 480, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        self.caption.setText((f"The target at f/{r['f']:g}" if r["f"] else "The target")
+        what = "What these photos have in common" if self.LEARN else "The target"
+        self.caption.setText((f"{what} at f/{r['f']:g}" if r["f"] else what)
                              + ", without the lens's dark corners and with every difference made much stronger. "
                                "Even grey means no hotspot.")
+
+
+class LearnDialog(HotspotDialog):
+    """The same from ordinary photos: what they have in common is the lens (ir_hotspot.learn)."""
+    TITLE, HEAD, TEXT = "Learn from my photos", "Learn this lens's hotspot and dark corners from ordinary photos", LEARN_HOW
+    PICK, PICK_TIP = "Ordinary photos taken with one lens and filter", "Different photos taken with this lens and filter"
+    LEARN = True
+    _verdict = staticmethod(HT.learn_verdict)
+    _remarks = staticmethod(HT.learn_remarks)
+
+    def _look(self, path, tag):
+        return HT.look_ordinary(path, tag)
+
+    def _regroup(self, *_):
+        if any(not s["tag"] for s in self.shots):              # another filter: they are developed differently
+            self.check([s["path"] for s in self.shots])

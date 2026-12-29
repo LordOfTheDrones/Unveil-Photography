@@ -73,22 +73,29 @@ def _shape(light):
     import numpy as np
     import ir_hotspot as HS
     p = HS.profile(light)[0]
-    p = p - np.median(p[24:30], axis=0)
+    return _percent(p - np.median(p[24:30], axis=0))
+
+
+def _percent(p):
+    import numpy as np
     return {c: [round(float(v), 1) for v in 100 * np.exp(p[:, i])] for i, c in enumerate(RGB)}
 
 
 def _result(m):
-    return m and {k: m[k] for k in ("strength", "bright", "colour", "rgb", "size", "apart") if k in m}
+    return m and {k: m[k] for k in ("strength", "bright", "colour", "rgb", "size", "apart", "one_sided") if k in m}
 
 
-def checked(shots, groups):
-    """The check for a hotspot: every photo by itself, and what came of them together."""
+def checked(shots, groups, learned=False):
+    """The check for a hotspot, or what was learned from ordinary photos: every photo by itself, and what
+    came of them together."""
     from . import hotspots as HT
-    add("check", photos=[dict(about(s["path"], s["meta"]), filter=s["tag"], left_out=s["problem"],
+    verdict, remarks = (HT.learn_verdict, HT.learn_remarks) if learned else (HT.verdict, HT.remarks)
+    add("learn" if learned else "check", photos=[dict(about(s["path"], s["meta"]), filter=s["tag"], left_out=s["problem"],
                               overexposed=s.get("white"), uneven=s.get("rough"), alone=_result(s.get("alone")),
                               light=_shape(s["light"]) if s["light"] is not None else None) for s in shots],
-        lenses=[{"title": g["title"], "filter": g["tag"], "verdict": HT.verdict(g), "remarks": HT.remarks(g),
-                 "apertures": [{"f": r["f"], "photos": [Path(p).name for p in r["paths"]], "result": _result(r["result"])}
+        lenses=[{"title": g["title"], "filter": g["tag"], "verdict": verdict(g), "remarks": remarks(g),
+                 "apertures": [{"f": r["f"], "photos": [Path(p).name for p in r["paths"]], "result": _result(r["result"]),
+                                "light": _percent(r["result"]["profile"]) if r["result"] and learned else None}
                                for r in g["rows"]]} for g in groups])
 
 
@@ -147,11 +154,20 @@ def _photo(d):
 
 
 def _flat_words(d):
-    return [f"{d['info'].get('name')}, from {', '.join(d['photos'])}", f"  Middle against the outer part: {_middle(d['light'])}"]
+    side = d["info"].get("one_sided") or 0
+    return [f"{d['info'].get('name')}, from {', '.join(d['photos'])}", f"  Middle against the outer part: {_middle(d['light'])}"] + (
+        [f"  The light came from one side ({side:.0f}%), which was evened out"] if side > _side_limit() else [])
+
+
+def _side_limit():
+    import ir_hotspot as HS
+    return HS.ONE_SIDED
 
 
 def _found_words(d):
     g = d["result"]
+    if g and g.get("flat"):
+        return [_photo(d), f"  This lens's own flat field; this photo shows {g['flat']}% of its colour"]
     return [_photo(d), f"  Size {g['size']}%, colour {g['blue']}%, green {g['green']}%" if g else "  No clear hotspot found"]
 
 
@@ -168,7 +184,8 @@ def _corrected_words(d):
     return out + [f"  Middle against the outer part, before: {_middle(d['before'])}", f"  After: {_middle(d['after'])}"]
 
 
-_WORDS = {"check": ("Check for a hotspot", _check_words), "flat": ("Flat field made", _flat_words),
+_WORDS = {"check": ("Check for a hotspot", _check_words), "learn": ("Learned from ordinary photos", _check_words),
+          "flat": ("Flat field made", _flat_words),
           "find": ("Find hotspot", _found_words), "corrected": ("Photo developed with a correction", _corrected_words)}
 
 

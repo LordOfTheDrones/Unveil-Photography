@@ -23,6 +23,7 @@ SIZES = np.arange(0.25, 0.61, 0.05)
 FAINT, CLEAR, STRONG = 3.0, 5.0, 15.0    # percent; below FAINT is "none"
 # how uneven the target may be: walls with marks had 0.04 to 0.08, photos of anything else over 0.25
 MARKS, NOT_PLAIN = 0.05, 0.12
+ONE_SIDED = 4.0                   # percent; more than this is the light on the target, not the lens
 WORDS = ("None", "Faint", "Clear", "Strong")
 
 
@@ -177,6 +178,7 @@ def together(lights, focal35=None):
     out["apart"] = round(max(each) - min(each), 1)
     h, w = lights[0].shape[:2]
     lg = np.mean([np.log(np.maximum(a if a.shape == lights[0].shape else cv2.resize(a, (w, h)), 1e-6)) for a in lights], 0)
+    out["one_sided"] = one_sided(lg)
     lg = (lg + lg[::-1, ::-1]) / 2                       # light from one side cancels out here too
     r = _radius(h, w)
     at = (np.arange(RINGS) + 0.5) / RINGS
@@ -208,3 +210,99 @@ def same_everywhere(found):
     """Whether it is about as strong at every aperture, as the light on the target would be."""
     s = [m["strength"] for _f, m in found]
     return len(s) > 2 and found[-1][0] >= 3 * found[0][0] and min(s) >= CLEAR and min(s) > 0.7 * max(s)
+
+
+def one_sided(lg):
+    """How much of a picture's logarithm comes from light that is stronger on one side, percent: a lens
+    darkens and brightens the same on opposite sides of the middle."""
+    lum = lg.mean(-1)
+    return round(100 * (math.exp(float(np.percentile(np.abs(lum - lum[::-1, ::-1]), 90)) / 2) - 1), 1)
+
+
+# ------------------------------------------------------------------ learning from ordinary photos
+# What the photos of one lens have in common, whatever is in them, is the lens. Every photo says how the
+# light changes from each point to the next; the subject's own edges are outliers there, and a sky that is
+# darker on one side is a constant that is taken out. What is left points to or from the middle.
+# (The idea of learning a camera's shading from many pictures is that of BaSiC, Peng et al. 2017,
+# doi 10.1038/ncomms14836; this is another way to do it and has none of its code.)
+WIDTHS = np.array([0.08, 0.13, 0.2, 0.32, 0.5, 0.75, 1.1])
+POINTS = 5000                     # measured in each photo
+LEAST = 8                         # photos that are needed; with 5 the middle was up to 15% off, with 8 mostly under 5%
+
+
+def slopes(light, seed=0):
+    """How the light changes at POINTS places of a small linear picture, for learn(); None if there is too
+    little in it to measure. (POINTS, 2: across and down, 5: distance, direction, brightness, green, blue)"""
+    h, w = light.shape[:2]
+    top = light.max(-1)
+    ok = (top < 0.9 * top.max()) & (light.min(-1) > max(3e-4, 0.03 * float(np.median(light))))
+    ok = cv2.erode(ok.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+    ok[:3] = ok[-3:] = False
+    ok[:, :3] = ok[:, -3:] = False
+    r = _radius(h, w)
+    ok &= r > 0.02
+    at = np.flatnonzero(ok)
+    if len(at) < 0.1 * h * w:
+        return None
+    at = np.random.default_rng(seed).choice(at, POINTS, replace=len(at) < POINTS)
+    lg = cv2.GaussianBlur(np.log(np.maximum(light, 1e-6)).astype(np.float32), (0, 0), 1.2)
+    sig = np.dstack([lg.mean(-1), lg[..., 1] - lg[..., 0], lg[..., 2] - lg[..., 0]])
+    half = math.hypot(w, h) / 2
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    out = np.empty((POINTS, 2, 5), np.float32)
+    for i, (d, axis) in enumerate((((xx - (w - 1) / 2) / half, 1), ((yy - (h - 1) / 2) / half, 0))):
+        out[:, i, 0] = r.ravel()[at]
+        out[:, i, 1] = (d / np.maximum(r, 1e-6)).ravel()[at]
+        out[:, i, 2:] = (np.gradient(sig, axis=axis) * half).reshape(-1, 3)[at]
+    return out
+
+
+def _learned(s):
+    """(RINGS, 3) logarithm of red, green and blue by distance, from slopes() stacked."""
+    r, way = s[..., 0], s[..., 1]
+    A = (np.exp(-(r[..., None] / WIDTHS) ** 2) * (-2 * r[..., None] / WIDTHS ** 2) * way[..., None]).astype(np.float64)
+    n = len(WIDTHS)
+    at = (np.arange(RINGS) + 0.5) / RINGS
+    curves = []
+    for c in range(3):
+        y = s[..., 2 + c].astype(np.float64)
+        e = y - np.median(y, axis=1, keepdims=True)
+        for _ in range(20):                                # edges count for less and less
+            size = 0.7 * np.median(np.abs(e), axis=(1, 2), keepdims=True) + 1e-3
+            wt = 1 / (size ** 2 + e ** 2)
+            tot = wt.sum(1, keepdims=True)
+            am = (wt[..., None] * A).sum(1, keepdims=True) / tot[..., None]
+            ym = (wt * y).sum(1, keepdims=True) / tot
+            B, Y = (A - am).reshape(-1, n), (y - ym).ravel()
+            BW = B * wt.reshape(-1, 1)
+            G = BW.T @ B
+            x = np.linalg.solve(G + 3e-4 * np.trace(G) / n * np.eye(n), BW.T @ Y)
+            e = (Y - B @ x).reshape(y.shape)
+        f = np.exp(-(at[:, None] / WIDTHS) ** 2) @ x
+        curves.append(f - np.median(f[24:30]))
+    lum, green, blue = curves
+    red = lum - (green + blue) / 3
+    return np.stack([red, red + green, red + blue], 1)
+
+
+def learn(found, focal35=None):
+    """The light a lens adds and takes away, from slopes() of LEAST or more ordinary photos: measure()'s
+    result with "profile": (RINGS, 3) logarithms, and "apart": how far the photos disagree, percent."""
+    s = np.stack(found)
+    prof = _learned(s)
+    out = measure(prof, focal35)
+    # each half of the photos by itself: half their difference is about how far off all of them may be
+    a, b = _learned(s[::2]), _learned(s[1::2])
+    use = slice(1, 34)
+    off = np.abs(a - b)[use].mean(1) / 2
+    out.update(profile=prof, apart=round(100 * float(np.sqrt((off ** 2).mean())), 1))
+    h, w = 160, 240
+    out["picture"] = np.exp(spread(prof - out["dark"], h, w)).astype(np.float32)
+    out["picture"] /= np.median(out["picture"][(_radius(h, w) > 0.62) & (_radius(h, w) < 0.8)], axis=0)
+    return out
+
+
+def spread(prof, h, w):
+    """A profile as a picture."""
+    r, at = _radius(h, w), (np.arange(RINGS) + 0.5) / RINGS
+    return np.dstack([np.interp(r, at, prof[:, c]) for c in range(3)])

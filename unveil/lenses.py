@@ -301,19 +301,23 @@ def flat_now(params, meta, path):
     return json.dumps([[n, i.get("made"), i.get("stamp")] for n, i in got] + [round(part, 4)])
 
 
+def plain_photo(path, tag, hotpixel_map=None):
+    """A photo without any edit, developed as the photos a flat field is for."""
+    from . import library as LB
+    return C.load_photo(path, hotpixel_map, raw_wb=core.RAW_WB_CHOICES.get(LB.wb_for(path, tag)) or "as-shot",
+                        headroom=C.RAW_HEADROOM, soft_gamut=LB.gamut_for(tag) == "soft", denoise=False)[0]
+
+
 def make_flat(name, paths, hotpixel_map=None, progress=None, tag=None):
     """Make a flat field from photos of an evenly lit target (same lens, filter, focal
     length and aperture as the photos it's for). tag: the filter. Returns its info."""
     import ir_lens as L
-    from . import library as LB
     imgs, metas = [], []
     for i, p in enumerate(paths):
         if progress:
             progress(i, len(paths), Path(p).name)
         try:
-            wb = LB.wb_for(p, tag)                       # developed as the photos it is for
-            img, _ = C.load_photo(p, hotpixel_map, raw_wb=core.RAW_WB_CHOICES.get(wb) or "as-shot",
-                                  headroom=C.RAW_HEADROOM, soft_gamut=LB.gamut_for(tag) == "soft", denoise=False)
+            img = plain_photo(p, tag, hotpixel_map)
         except Exception as e:
             raise cant_open(e, p) from e
         imgs.append(img)
@@ -321,19 +325,25 @@ def make_flat(name, paths, hotpixel_map=None, progress=None, tag=None):
     fmap = L.flat_from(imgs)
     if fmap is None:
         raise ValueError("no photos could be read")
-    m = metas[0] if metas else {}
+    fmap, one_sided = L.evened(fmap)
+    return keep_flat(name, fmap, metas[0], tag, paths, imgs[0].shape, one_sided=one_sided)
+
+
+def keep_flat(name, fmap, meta, tag, paths, shape, **more):
+    """Save a flat field map. shape: that of the photos. Returns its info."""
+    m = meta or {}
     corner = float(np.mean([fmap[0, 0].mean(), fmap[0, -1].mean(), fmap[-1, 0].mean(), fmap[-1, -1].mean()]))
     info = {"name": name, "camera": m.get("camera"), "lens": m.get("lens") or "",
             "lens_range": m.get("lens_range"), "filter": tag or "", "focal": m.get("focal"),
-            "fnumber": m.get("fnumber"), "photos": len(imgs), "made": time.strftime("%Y-%m-%d %H:%M"), "stamp": time.time(),
-            "corner": round(corner, 3), "size": [int(imgs[0].shape[1]), int(imgs[0].shape[0])]}
+            "fnumber": m.get("fnumber"), "photos": len(paths), "made": time.strftime("%Y-%m-%d %H:%M"), "stamp": time.time(),
+            "corner": round(corner, 3), "size": [int(shape[1]), int(shape[0])], **more}
     f = _flat_file(name)
     tmp = f.with_suffix(".tmp.npz")
     np.savez_compressed(tmp, map=fmap, info=json.dumps(info))
     os.replace(tmp, f)
     from . import hotspot_log as HL
     HL.flat_made(info, paths, fmap)
-    core.alog(f"Flat field '{name}' from {len(imgs)} photos: corners at {corner:.2f} of the centre")
+    core.alog(f"Flat field '{name}' from {len(paths)} photos: corners at {corner:.2f} of the centre")
     return info
 
 
