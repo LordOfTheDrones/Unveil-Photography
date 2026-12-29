@@ -14,7 +14,10 @@ and models.run("silueta.onnx", {"input": array}) -> list of arrays.
 Files are kept in the data folder (models/), each next to a note of its licence, and only used
 when their checksum was right. A file that ships with Unveil is found in its Models folder.
 The models run in ONNX Runtime (MIT), which is downloaded with the first pack into models/runtime,
-apart from Unveil's other libraries. Everything runs on this computer: no photo is sent anywhere."""
+apart from Unveil's other libraries. Everything runs on this computer: no photo is sent anywhere.
+
+ONNX Runtime tells Microsoft how it is used unless it is told not to. _runtime() does that, so nothing
+else may import it. (The Android app has its own, switched off in UnveilApp.kt and its manifest.)"""
 from __future__ import annotations
 
 import hashlib
@@ -40,6 +43,8 @@ RUNTIME_NOTE = "ONNX Runtime by Microsoft, MIT licence: https://github.com/micro
 SHIPPED = Path(__file__).resolve().parent.parent / "Models"
 MAX_LOADED = 3                             # models kept in memory at once
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+QUIET = {"ORT_DISABLE_TELEMETRY": "1",     # ONNX Runtime looks at these once, while it loads. The first is meant for
+         "ORT_RUNNING_UNIT_TESTS": "1"}    # this, but its Windows version only heeds the second (it does nothing else)
 
 RUNNER = None                              # a program with a runtime of its own (the Android app) puts it here:
                                            # RUNNER(path) -> an object with run(output names or None, inputs)
@@ -282,12 +287,17 @@ def _runtime_dir():
 
 
 def _runtime():
-    """The onnxruntime module: the computer's own if it has one, or the downloaded one."""
+    """The onnxruntime module: the computer's own if it has one, or the downloaded one. Its reports to
+    Microsoft are off before it loads, and once more afterwards for versions that don't know QUIET."""
+    os.environ.update(QUIET)
     d = str(_runtime_dir())
     if d not in sys.path and os.path.isdir(d):
         sys.path.append(d)                 # (last, so it can never replace another library)
         importlib.invalidate_caches()
-    return importlib.import_module(RUNTIME)
+    ort = importlib.import_module(RUNTIME)
+    if hasattr(ort, "disable_telemetry_events"):
+        ort.disable_telemetry_events()
+    return ort
 
 
 def runtime_ready():

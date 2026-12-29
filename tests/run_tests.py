@@ -11234,6 +11234,56 @@ def _python_at_start():
             os.environ[PY.RESTARTED] = kept[6]
 
 
+@check("No reports to Microsoft: ONNX Runtime is told so before it loads, on the PC and in the Android app")
+def _no_reports():
+    import importlib.util
+    import re
+    import subprocess
+    root = Path(__file__).resolve().parents[1]
+    # nothing but models._runtime() may load it: that is where the reports are switched off
+    loads = re.compile(r"^\s*(?:import|from)\s+onnxruntime|(?:import_module|__import__)\(\s*(?:RUNTIME|[\"']onnxruntime)", re.M)
+    files = [root / "Unveil.pyw"] + [f for d in ("unveil", "engine", "setup", "tools", "android") for f in (root / d).rglob("*.py")]
+    found = [f"{f.relative_to(root).as_posix()}: {len(loads.findall(f.read_text(encoding='utf-8')))}" for f in files
+             if loads.search(f.read_text(encoding="utf-8"))]
+    assert found == ["unveil/models.py: 1"], found
+    # a stand-in that writes down what it was told, and when. In a program of its own: a library loads once.
+    d = Path(tempfile.mkdtemp(dir=TMP))
+    (d / "fake" / "onnxruntime").mkdir(parents=True)
+    (d / "fake" / "onnxruntime" / "__init__.py").write_text(
+        "import os\nTOLD = [os.environ.get(k) for k in ('ORT_DISABLE_TELEMETRY', 'ORT_RUNNING_UNIT_TESTS')]\n"
+        "def disable_telemetry_events():\n    TOLD.append('off')\n")
+    env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS", "TF_BUILD")}     # (it is quiet by itself there)
+    env.update(HOME=str(d), XDG_CACHE_HOME=str(d / "cache"), ORT_DISABLE_TELEMETRY="0", ORT_RUNNING_UNIT_TESTS="0",
+               HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9")      # (nowhere: should this test ever fail)
+
+    def told(first, code):
+        r = subprocess.run([sys.executable, "-c", f"import sys; sys.path[:0] = {[*first, str(root)]!r}\n{code}"],
+                           capture_output=True, text=True, timeout=120, env=env)
+        assert r.returncode == 0, r.stderr[-1500:]
+        return r.stdout.strip()
+    said = told([str(d / "fake")], "from unveil import models; print(models._runtime().TOLD)")
+    assert said == "['1', '1', 'off']", said
+    # the real one, where it is: nothing is made ready to be sent (the first would keep a number for this
+    # computer and its reports in the cache folder, the second register with Windows)
+    if importlib.util.find_spec("onnxruntime") is not None:
+        real = str(Path(importlib.util.find_spec("onnxruntime").origin).parents[1])
+        said = told([], f"sys.path.append({real!r})\nfrom unveil import models; models._runtime()\n"
+                        "import os, subprocess\nprint(subprocess.run(['logman', 'query', 'providers', '-pid', str(os.getpid())], "
+                        "capture_output=True, text=True).stdout if os.name == 'nt' else '')")
+        assert "3A26B1FF-7484-7484-7484-15261F42614D" not in said.upper(), said
+        assert not list((d / "cache").rglob("*")), list((d / "cache").rglob("*"))
+    # the Android app: switched off before anything loads, and the part that starts with the app taken out
+    app = root / "android" / "app" / "src" / "main"
+    if app.is_dir():
+        k = (app / "java/unveil/app/UnveilApp.kt").read_text(encoding="utf-8")
+        start = k[k.index("fun attachBaseContext"):]
+        assert 0 < start.index('Os.setenv("ORT_DISABLE_TELEMETRY", "1", true)') < start.index("super.attachBaseContext")
+        assert "setTelemetry(false)" in k and "setTelemetry(true)" not in k
+        m = (app / "AndroidManifest.xml").read_text(encoding="utf-8")
+        part = next(x for x in re.findall(r"<provider.*?/>", m, re.S) if "ai.onnxruntime.TelemetryInitializer" in x)
+        assert 'tools:node="remove"' in part
+
+
 @check("Optional models: where they can't run they are switched off, and say why; what was downloaded for another Python isn't used")
 def _ai_switched_off():
     from unveil import ai_noise as NR, models as MD, people as _PP, smart_masks as SM  # noqa: F401  (each brings its model)

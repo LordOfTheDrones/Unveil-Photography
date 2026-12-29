@@ -7,7 +7,8 @@ nothing is copied by hand. The Library isn't in it yet.
 Smart masks use the PC's AI models: the sky's is in the app, the others are downloaded when somebody asks for them.
 
 - `ui`: the screens (Kotlin, Jetpack Compose). They only know the engine through `Phone.kt`.
-- `app`: the app itself, which puts the screens and the engine together.
+- `app`: the app itself, which puts the screens and the engine together. ONNX Runtime, which runs the AI models,
+  reports its use to Microsoft by default: that is switched off in `UnveilApp.kt` and `AndroidManifest.xml`.
   - `src/main/python/unveil_phone.py`: what the app asks of the engine. Runs on a computer too.
   - `src/main/python/rawpy.py` and `src/main/cpp`: LibRaw for Android, in place of rawpy.
 - `tests`: a made-up RAW file, the engine for the screens' tests, and the test on an emulator that compares
