@@ -41,6 +41,9 @@ SHIPPED = Path(__file__).resolve().parent.parent / "Models"
 MAX_LOADED = 3                             # models kept in memory at once
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
+RUNNER = None                              # a program with a runtime of its own (the Android app) puts it here:
+                                           # RUNNER(path) -> an object with run(output names or None, inputs)
+
 PACKS = OrderedDict()                      # name -> Pack, in the order they were described
 _downloading = threading.Lock()            # one download at a time
 _lock = threading.RLock()                  # one model loading at a time
@@ -91,19 +94,22 @@ class Pack:
         return not self.runtime or supported()
 
     def _needs_runtime(self):
-        return self.runtime and not runtime_ready()
+        return self.runtime and RUNNER is None and not runtime_ready()
 
-    def missing_bytes(self):
-        """What is still to be downloaded."""
-        return sum(f.to_fetch for f in self.files if not have(f)) + (RUNTIME_BYTES if self._needs_runtime() else 0)
+    def _missing(self, only=None):
+        return [f for f in self.files if not have(f) and (only is None or f.name in only)]
 
-    def download(self, progress=None, stop=None):
-        """Fetch what is missing. progress(bytes done, bytes in all). Raises Stopped, or an
+    def missing_bytes(self, only=None):
+        """What is still to be downloaded. only: names of files, when not all are needed."""
+        return sum(f.to_fetch for f in self._missing(only)) + (RUNTIME_BYTES if self._needs_runtime() else 0)
+
+    def download(self, progress=None, stop=None, only=None):
+        """Fetch what is missing (only: as in missing_bytes). progress(bytes done, bytes in all). Raises Stopped, or an
         error whose text can be shown. Call it from a background thread."""
         if not self.works_here:
             raise RuntimeError(not_here())
         with _downloading:
-            todo, total, done = [f for f in self.files if not have(f)], self.missing_bytes(), 0
+            todo, total, done = self._missing(only), self.missing_bytes(only), 0
             if self._needs_runtime():                      # (first: without it the files are no use)
                 _check_stop(stop)
                 _install_runtime(stop)
@@ -263,7 +269,7 @@ def _write_note(pack):
 # ---------------------------------------------------------------- running them
 def supported():
     """Whether ONNX Runtime, and with it most AI features, can run on this Python."""
-    return PY.runs_ai()
+    return RUNNER is not None or PY.runs_ai()
 
 
 def not_here():
@@ -381,15 +387,20 @@ def session(name):
         hit = _loaded.pop(name, None)
         if hit is None:
             path = checked(name)
-            ort = _runtime()
-            o = ort.SessionOptions()
-            o.log_severity_level = 3
-            o.intra_op_num_threads = max(1, (os.cpu_count() or 2) - 1)     # one left for the window
+            make = RUNNER or _onnx_session
             while len(_loaded) >= MAX_LOADED:
                 _loaded.popitem(last=False)
-            hit = (ort.InferenceSession(str(path), o, providers=["CPUExecutionProvider"]), threading.Lock())
+            hit = (make(path), threading.Lock())
         _loaded[name] = hit
         return hit
+
+
+def _onnx_session(path):
+    ort = _runtime()
+    o = ort.SessionOptions()
+    o.log_severity_level = 3
+    o.intra_op_num_threads = max(1, (os.cpu_count() or 2) - 1)             # one left for the window
+    return ort.InferenceSession(str(path), o, providers=["CPUExecutionProvider"])
 
 
 def run(name, inputs, outputs=None):

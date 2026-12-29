@@ -35,3 +35,10 @@ Actions/*.atn
 *.avi
 *.mov
 *.MOV
+# The Android app: what the build makes
+android/.gradle/
+android/.kotlin/
+android/**/build/
+android/app/.cxx/
+android/app/src/androidTest/assets/
+android/local.properties

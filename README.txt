@@ -23,6 +23,35 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.32
+  The sky mask works at night, in the PC program and in Unveil for Android
+  - A second model, trained for Unveil on photos turned into nights, finds starry skies and the
+    Milky Way, where the first often found nothing. Both come with Unveil (12 MB each).
+  - Masks you made before stay as they are. To find the sky again, make a new sky mask.
+
+New in 1.31
+  Unveil for Android: smart masks
+  - Masks > New mask finds the sky, the subject, the background, or an object you draw a box around
+    or tap. Tap again to add a part of it or to leave one out, or use the brush.
+  - The sky works at once. The first time you use the others, the app asks to download a small AI
+    model (44 MB for subject and background, 127 MB for objects). It runs on the phone, your photos
+    are never sent anywhere, and nothing else in the app needs it. About removes the models again.
+  - Nothing changes in the PC program.
+
+New in 1.30
+  Unveil for Android: more of Develop, masks and retouching
+  - Retouch: tap spots to heal, clone, take away dust shadows or red eyes, paint over an area to
+    fill it, and find blemishes on faces.
+  - Masks: change only part of a photo, by brush, gradient, ellipse, or a range of brightness or
+    colour. One finger paints or drags, two fingers zoom.
+  - Crop: drag the corners or edges, choose a shape, straighten and tilt, by hand or automatically.
+  - Curves for all colours, red, green and blue, and colour grading for shadows, midtones and
+    highlights.
+  - Glow, halation, grain, vignette, clarity, texture, dehaze, sharpening, noise and coloured edges.
+  - A small message whenever the app is opening, saving or updating a photo. 1.30.1: with a bar
+    that shows how far opening, cleaning and saving are.
+  - Nothing changes in the PC program.
+
 New in 1.29
   A page for changing Unveil's wording
   - Double-click tools\Edit_wording.bat (Linux: python3 tools/wording/edit_wording.py). A page
@@ -33,6 +62,21 @@ New in 1.29
   - Your changes are kept in a list until you save it or put it into this Unveil. They can be
     taken out again.
   - It runs on this computer only, and needs Python 3.12 or newer.
+
+New in 1.28
+  Unveil for Android, a first version
+  - Open a RAW photo or a JPEG on the phone, clean it, choose a look or swap channels, change
+    white balance, light and colour, and save a JPEG. It uses the same engine as the PC, so
+    the same settings give the same photo.
+  - It needs a 64-bit phone with Android 10 or newer. See android/README.md.
+  - Nothing changes in the PC program.
+
+New in 1.27
+  Less memory, and quicker
+  - Cleaning and opening RAW photos needs less than half the memory, and saving from Develop
+    about a third less. Computers with little memory can clean more photos at once.
+  - Cleaning and saving take less time. How much depends on the computer.
+  - Your photos and saved edits come out the same as before.
 
 New in 1.26
   Your open work after a crash
@@ -642,7 +686,8 @@ Credits
   SFace, by Yaoyao Zhong and others, from OpenCV Zoo, Apache 2.0 licence.
   Maps: Natural Earth (public domain)
   and, if turned on, (c) OpenStreetMap contributors (openstreetmap.org/copyright).
-  Sky masks: YOLO26 by Ultralytics, AGPL-3.0 (Models/sky_yolo26s_LICENSE.txt). Subject
+  Sky masks: YOLO26 by Ultralytics, one of the two trained further for Unveil, AGPL-3.0
+  (Models/sky_yolo26s_LICENSE.txt), with photos from Open Images (CC BY 2.0). Subject
   masks: Silueta / U-2-Net. Object masks: Segment Anything 2.1 by Meta. Both Apache 2.0.
   README.md lists the other sources.
   Unveil is not affiliated with or endorsed by Kolari Vision, LifePixel, Rob Shea,

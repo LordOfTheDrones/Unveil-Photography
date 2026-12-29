@@ -172,7 +172,7 @@ def _save_rgb_direct(path, rgb, info, quality):
             return
     kw = dict(info or {})
     if ext in (".jpg", ".jpeg"):
-        kw.update(quality=quality, subsampling=0, optimize=True)
+        kw.update(quality=quality, subsampling=0)      # (optimize: 2% smaller, 3x slower)
     elif ext in (".tif", ".tiff"):
         kw["compression"] = "tiff_lzw"
     Image.fromarray(rgb).save(path, **kw)
@@ -345,6 +345,19 @@ def _bt709_lut(bps=None):
     return _LUT["bt709"] if bps is None else _LUT[8 if bps == 8 else 16]
 
 
+def look_up(values, table):
+    """table[values] for uint16 values and a table of 65536. OpenCV 5 does it many times quicker."""
+    if _LUT.get("cv") is None:
+        try:
+            cv2.LUT(np.zeros((1, 1), np.uint16), np.zeros((1, 65536), np.uint8))
+            _LUT["cv"] = True
+        except cv2.error:
+            _LUT["cv"] = False
+    if _LUT["cv"] and values.ndim in (2, 3) and values.flags.c_contiguous:
+        return cv2.LUT(values, table.reshape(1, -1)).reshape(values.shape)
+    return table.take(values)
+
+
 def bayer_code(raw):
     """OpenCV demosaic code for the camera's 2x2 colour pattern."""
     cols = np.asarray(raw.raw_colors_visible)
@@ -356,19 +369,40 @@ def bayer_code(raw):
     return code
 
 
+STRIP = 256            # rows worked on at once where a photo is held as decimals (4x its size on the disk)
+
+
+def in_strips(fn, h, rows=STRIP, threads=None):
+    """fn(y0, y1) for every strip of a photo h rows high, on a few threads. The strips start at
+    even rows. Work that looks at each pixel alone comes out the same as on the whole photo,
+    with a fraction of the memory."""
+    spans = [(y, min(h, y + rows)) for y in range(0, h, rows)]
+    n = min(len(spans), threads or min(4, cpu_threads()))
+    if n < 2:
+        for a, b in spans:
+            fn(a, b)
+        return
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(n) as ex:
+        list(ex.map(lambda s: fn(*s), spans))
+
+
 def bayer_u16(raw):
     """The visible mosaic with the black level off, scaled to 16 bits (sensor orientation)."""
     vis = np.asarray(raw.raw_image_visible)
-    cols = np.asarray(raw.raw_colors_visible)
     levels = np.asarray(raw.black_level_per_channel, np.float32)
     white = float(raw.white_level)
     scale = 65535.0 / max(white - float(levels.max()), 1.0)
     # black level off and scaled to 16 bits (OpenCV rounds and clips to 0..65535 itself)
-    if np.all(levels == levels[0]):
-        u16 = cv2.subtract(vis.astype(np.float32), float(levels[0]))
-    else:
-        u16 = cv2.subtract(vis.astype(np.float32), levels[cols])               # per photosite
-    return cv2.multiply(u16, scale, dtype=cv2.CV_16U)
+    same = bool(np.all(levels == levels[0]))
+    cols = None if same else np.asarray(raw.raw_colors_visible)                # else: per photosite
+    out = np.empty(vis.shape, np.uint16)
+
+    def strip(a, b):
+        v = cv2.subtract(vis[a:b].astype(np.float32), float(levels[0]) if same else levels[cols[a:b]])
+        out[a:b] = cv2.multiply(v, scale, dtype=cv2.CV_16U)
+    in_strips(strip, vis.shape[0])
+    return out
 
 
 def demosaic_u16(raw, u16=None):
@@ -437,35 +471,47 @@ def finish_camera_rgb(cam, raw, bps, wb=None, headroom=1.0, auto_bright=False, b
     gain = wb_gains(raw, wb)
     # headroom: keep colours white balance pushed above white (Develop's tone curve)
     gain = gain * (in_scale / float(headroom))
-    rgb = cv2.multiply(cam, (*gain.tolist(), 0.0), dtype=cv2.CV_32F)
-    np.clip(rgb, 0, 1, out=rgb)
-
     cam_xyz = np.asarray(raw.rgb_xyz_matrix, np.float64)[:3, :3]
+    to_rgb = None
     if np.abs(cam_xyz).sum() > 0:
         cam_rgb = cam_xyz @ _XYZ_SRGB
         cam_rgb /= cam_rgb.sum(axis=1, keepdims=True)
-        rgb = cv2.transform(rgb, np.linalg.inv(cam_rgb).astype(np.float32))
-        if soft_gamut:
-            rgb = compress_gamut(rgb)
+        to_rgb = np.linalg.inv(cam_rgb).astype(np.float32)
 
+    def light(part):
+        rgb = cv2.multiply(part, (*gain.tolist(), 0.0), dtype=cv2.CV_32F)
+        np.clip(rgb, 0, 1, out=rgb)
+        if to_rgb is not None:
+            rgb = cv2.transform(rgb, to_rgb)
+            if soft_gamut:
+                rgb = compress_gamut(rgb)
+        return rgb
+
+    top = 1.0
     if auto_bright:                                   # like LibRaw: let 1% of pixels clip
-        rgb /= max(float(np.percentile(rgb[::4, ::4], 99)), 1e-6)
-    if bright != 1.0:
-        rgb *= bright
+        top = max(float(np.percentile(light(np.ascontiguousarray(cam[::4, ::4])), 99)), 1e-6)
     # BT.709 curve through a 16-bit lookup table (much faster than pow per pixel),
     # straight to the output bit depth
-    out = _bt709_lut(bps)[cv2.multiply(rgb, (65535.0, 65535.0, 65535.0, 0.0), dtype=cv2.CV_16U)]
-    return orient_like_camera(out, raw) if orient else np.ascontiguousarray(out)
+    curve = _bt709_lut(bps)
+    out = np.empty(cam.shape, curve.dtype)
+
+    def strip(a, b):
+        rgb = light(cam[a:b])
+        if auto_bright:
+            rgb /= top
+        if bright != 1.0:
+            rgb *= bright
+        out[a:b] = look_up(cv2.multiply(rgb, (65535.0, 65535.0, 65535.0, 0.0), dtype=cv2.CV_16U), curve)
+    in_strips(strip, cam.shape[0])
+    del cam
+    return orient_like_camera(out, raw) if orient else out
 
 
 def orient_like_camera(img, raw):
     flip = int(getattr(raw.sizes, "flip", 0) or 0)  # LibRaw: 3 = 180, 5 = 90 ccw, 6 = 90 cw
-    if flip == 3:
-        img = img[::-1, ::-1]
-    elif flip == 5:
-        img = np.rot90(img, 1)
-    elif flip == 6:
-        img = np.rot90(img, -1)
+    turn = {3: cv2.ROTATE_180, 5: cv2.ROTATE_90_COUNTERCLOCKWISE, 6: cv2.ROTATE_90_CLOCKWISE}.get(flip)
+    if turn is not None:
+        img = cv2.rotate(img, turn)
     return np.ascontiguousarray(img)
 
 
@@ -486,6 +532,18 @@ def mono_camera(raw, wb=None, u16=None, headroom=1.0):
     Where that doesn't hold (edges between strong colours, and clipped photosites) the ordinary
     colour conversion's grey takes over, so there is no checkerboard."""
     u16 = bayer_u16(raw) if u16 is None else u16
+    h, m = u16.shape[0], 48                             # (the blurs below reach 24 rows)
+    out = np.empty(u16.shape, np.float32)
+
+    def strip(a, b):
+        y0, y1 = max(0, a - m), min(h, b + m)
+        out[a:b] = _mono_strip(raw, wb, u16[y0:y1], headroom)[a - y0:b - y0]
+    in_strips(strip, h, 512, min(2, cpu_threads()))
+    return out
+
+
+def _mono_strip(raw, wb, u16, headroom):
+    """mono_camera's work on some rows of the photo (the first one an even row)."""
     gain = (wb_gains(raw, wb) / 65535.0).astype(np.float32)
     cam = cv2.transform(demosaic_u16(raw, u16).astype(np.float32), gain.reshape(1, 3) / 3)
     desc = raw.color_desc.decode() if isinstance(raw.color_desc, bytes) else str(raw.color_desc)
@@ -537,8 +595,12 @@ def render_mono(raw, bps, wb=None, headroom=1.0, orient=True):
 
 def finish_mono(g, raw, bps, orient=True):
     """Brightness as light (0..1) -> grey sRGB photo (BT.709 curve), upright."""
-    out = _bt709_lut(bps)[(g * 65535 + 0.5).astype(np.uint16)]
-    out = cv2.merge([out, out, out])
+    curve = _bt709_lut(bps)
+    out = np.empty((*g.shape, 3), curve.dtype)
+
+    def strip(a, b):
+        out[a:b] = look_up((g[a:b] * 65535 + 0.5).astype(np.uint16), curve)[..., None]
+    in_strips(strip, g.shape[0])
     return orient_like_camera(out, raw) if orient else np.ascontiguousarray(out)
 
 
@@ -678,10 +740,10 @@ _NET8 = [(0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7), (0, 1),
 def _sort8(arrs):
     """Sort 8 same-shaped arrays element-wise; returns list ordered low -> high.
     Much faster than np.sort over a stacked axis."""
-    a = [np.array(x, dtype=np.float32, copy=True) for x in arrs]
+    a = [np.array(x, copy=True) for x in arrs]
     for i, j in _NET8:
-        lo = np.minimum(a[i], a[j])
-        np.maximum(a[i], a[j], out=a[j])
+        lo = cv2.min(a[i], a[j])
+        cv2.max(a[i], a[j], dst=a[j])
         a[i] = lo
     return a
 
@@ -695,28 +757,37 @@ def clamp_impulses(mosaic, protect=3.0, margin=2.5):
     untouched when its immediate neighbours of the *other* colours are also
     raised: that is real light (a star, a lamp, an edge), which always reaches
     several neighbouring photosites through the lens, whereas noise does not."""
-    from concurrent.futures import ThreadPoolExecutor
-    h, w = mosaic.shape
-    src = mosaic.astype(np.float32)
+    h, m = mosaic.shape[0], 24                         # (it looks 18 rows up and down)
+    src = mosaic.copy()                                # each strip needs its neighbours as they were
+
+    def strip(a, b):
+        y0, y1 = max(0, a - m), min(h, b + m)
+        _clamp_strip(src[y0:y1], mosaic[a:b], a - y0, protect, margin)
+    in_strips(strip, h, 256)
+
+
+def _clamp_strip(src, dst, top, protect, margin):
+    """clamp_impulses' work on some rows. dst: the rows to change, src: the same rows and some
+    around them, as they were; dst starts at src's row top (even)."""
+    h, w = src.shape
     score = np.zeros((h, w), np.float32)               # how unusual each photosite is
     planes = {}
 
-    def plane(ij):                                     # the four colour planes, on separate threads
+    def plane(ij):                                     # the four colour planes
         i, j = ij
         p = np.ascontiguousarray(src[i::2, j::2])
         pad = cv2.copyMakeBorder(p, 1, 1, 1, 1, cv2.BORDER_REFLECT_101)
         ph, pw = p.shape
         nb = _sort8([pad[1 + dy:1 + dy + ph, 1 + dx:1 + dx + pw]
                      for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx])
-        med = 0.5 * (nb[3] + nb[4])
-        dev = p - med
+        p, low, high = p.astype(np.float32), nb[1].astype(np.float32), nb[6].astype(np.float32)
+        dev = p - cv2.addWeighted(nb[3], 0.5, nb[4], 0.5, 0, dtype=cv2.CV_32F)
         noise = 1.25 * cv2.blur(np.abs(dev), (15, 15)) + 1.0
         score[i::2, j::2] = dev / noise
-        planes[ij] = (p, nb[1], nb[6], noise)
+        planes[ij] = (p, low, high, noise)
     quads = [(0, 0), (0, 1), (1, 0), (1, 1)]
-    nt = min(4, cpu_threads())
-    with ThreadPoolExecutor(nt) as ex:
-        list(ex.map(plane, quads))
+    for ij in quads:
+        plane(ij)
     # strongest positive deviation among the 8 adjacent (other-colour) photosites
     k = np.ones((3, 3), np.uint8)
     k[1, 1] = 0
@@ -729,15 +800,13 @@ def clamp_impulses(mosaic, protect=3.0, margin=2.5):
         t = margin * noise
         hi = (p - hi_lim > t) & (nb_up[i::2, j::2] < protect)
         lo = (lo_lim - p > t) & (nb_dn[i::2, j::2] > -protect)
-        if hi.any() or lo.any():
-            q = p.copy()
-            q[hi] = hi_lim[hi]
-            q[lo] = lo_lim[lo]
-            sub = mosaic[i::2, j::2]
-            ch = hi | lo
-            sub[ch] = np.round(q[ch]).astype(mosaic.dtype)
-    with ThreadPoolExecutor(nt) as ex:
-        list(ex.map(fix, quads))
+        first, last = top // 2, (top + dst.shape[0] - i + 1) // 2      # the rows that are in dst
+        for off, limit in ((hi, hi_lim), (lo, lo_lim)):
+            ys, xs = np.nonzero(off[first:last])
+            ys += first
+            dst[ys * 2 + i - top, xs * 2 + j] = np.round(limit[ys, xs]).astype(dst.dtype)
+    for ij in quads:
+        fix(ij)
 
 
 def _mad_sigma(a):
@@ -757,27 +826,12 @@ def cpu_threads():
     return max(1, int(n))
 
 
-def _shrink_add(rec, band, t):
-    """rec += band shrunk towards 0 by t (soft threshold), in row bands on a few
-    threads for big images (each piece is plain element-wise work)."""
-    def part(a, b):
-        sh = np.abs(b)
-        sh -= t
-        np.maximum(sh, 0, out=sh)
-        np.copysign(sh, b, out=sh)
-        a += sh
-    h = rec.shape[0]
-    if rec.size < 2_000_000:
-        part(rec, band)
-        return
-    from concurrent.futures import ThreadPoolExecutor
-    n = cpu_threads()
-    if n <= 1:
-        part(rec, band)
-        return
-    step = max(64, -(-h // n))
-    with ThreadPoolExecutor(n) as ex:
-        list(ex.map(lambda y: part(rec[y:y + step], band[y:y + step]), range(0, h, step)))
+def _pyr_up_rows(small, shape, a, b):
+    """Rows a..b (a even) of cv2.pyrUp(small) at the size `shape`."""
+    n = small.shape[0]
+    s0, s1 = max(0, a // 2 - 2), min(n, (b + 1) // 2 + 2)
+    rows = shape[0] - 2 * s0 if s1 == n else 2 * (s1 - s0)
+    return cv2.pyrUp(small[s0:s1], dstsize=(shape[1], rows))[a - 2 * s0:b - 2 * s0]
 
 
 def denoise(rgb, strength=1.0, chroma=1.0, levels=4, threads=None):
@@ -798,65 +852,125 @@ def denoise(rgb, strength=1.0, chroma=1.0, levels=4, threads=None):
     maxv = 65535.0 if rgb.dtype == np.uint16 else 255.0
     P = 32                                            # mirrored margin: no edge artefacts
     padded = cv2.copyMakeBorder(rgb, P, P, P, P, cv2.BORDER_REFLECT_101)
-    ycc = cv2.cvtColor(cv2.multiply(padded, (1 / maxv,) * 3 + (0.0,), dtype=cv2.CV_32F), cv2.COLOR_RGB2YCrCb)
+    h, w = padded.shape[:2]
+    chans = [np.empty((h, w), np.float32) for _ in range(3)]        # Y, Cr, Cb
+
+    def split(a, b):
+        ycc = cv2.cvtColor(cv2.multiply(padded[a:b], (1 / maxv,) * 3 + (0.0,), dtype=cv2.CV_32F), cv2.COLOR_RGB2YCrCb)
+        for c in range(3):
+            chans[c][a:b] = ycc[..., c]
+    in_strips(split, h)
+    del padded
     # isolated luma spikes -> local median
-    y = np.ascontiguousarray(ycc[..., 0])
-    med = cv2.medianBlur(y, 3)
-    dev = y - med
-    spikes = np.abs(dev) > 4.0 * _mad_sigma(dev)
-    y[spikes] = med[spikes]
-    chans = [y, None, None]
+    y = chans[0]
+    dev = cv2.medianBlur(y, 3)                        # the median, then how far each pixel is from it
+    cv2.subtract(y, dev, dst=dev)
+    most = 4.0 * _mad_sigma(dev)
+
+    def calm(a, b):
+        d, part = dev[a:b], y[a:b]
+        spikes = np.abs(d) > most
+        # (the median itself again, not y - dev: that could be off in the last decimal)
+        a0, b0 = max(0, a - 2), min(h, b + 2)
+        if spikes.any():
+            part[spikes] = cv2.medianBlur(before[a0:b0], 3)[a - a0:b - a0][spikes]
+    before = y.copy()
+    in_strips(calm, h)
+    del dev, before
     weights = [1.0, 0.6, 0.3, 0.15]                  # finest level gets the most
+    inner = max(1, cpu_threads() // 3)               # (three channels at once)
 
     def channel(c):                                   # Y, Cr and Cb on separate threads
-        ch = chans[c] if c == 0 else np.ascontiguousarray(ycc[..., c])
+        ch = chans[c]
         if c and chroma > 0:
-            ch = cv2.medianBlur(ch, 5)
+            ch = chans[c] = cv2.medianBlur(ch, 5)
         k = strength if c == 0 else 2.5 * chroma
-        if k > 0:
-            gp = [ch]
-            for _ in range(levels):
-                gp.append(cv2.pyrDown(gp[-1]))
-            rec = gp[-1]
-            for lvl in range(levels - 1, -1, -1):
-                size = (gp[lvl].shape[1], gp[lvl].shape[0])
-                band = cv2.subtract(gp[lvl], cv2.pyrUp(gp[lvl + 1], dstsize=size))
-                t = k * _mad_sigma(band) * weights[min(lvl, 3)]
-                rec = cv2.pyrUp(rec, dstsize=size)
-                _shrink_add(rec, band, t)
-            ch = rec
-        chans[c] = ch
+        if k <= 0:
+            return
+        gp = [ch]
+        for _ in range(levels):
+            gp.append(cv2.pyrDown(gp[-1]))
+        for lvl in range(levels):                     # each level gives way to its detail...
+            fine, coarse = gp[lvl], gp[lvl + 1]
+
+            def detail(a, b):
+                cv2.subtract(fine[a:b], _pyr_up_rows(coarse, fine.shape, a, b), dst=fine[a:b])
+            in_strips(detail, fine.shape[0], threads=inner)
+        for lvl in range(levels - 1, -1, -1):         # ...and then to the smoothed picture
+            fine, coarse = gp[lvl], gp[lvl + 1]
+            t = k * _mad_sigma(fine) * weights[min(lvl, 3)]
+
+            def build(a, b):
+                band = fine[a:b]
+                sh = np.abs(band)
+                sh -= t
+                np.maximum(sh, 0, out=sh)
+                np.copysign(sh, band, out=sh)
+                cv2.add(_pyr_up_rows(coarse, fine.shape, a, b), sh, dst=band)
+            in_strips(build, fine.shape[0], threads=inner)
+            gp[lvl + 1] = None
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(min(3, cpu_threads())) as ex:
         list(ex.map(channel, range(3)))
-    out = cv2.cvtColor(cv2.merge(chans), cv2.COLOR_YCrCb2RGB)[P:-P, P:-P]
-    # back to 8/16 bits: OpenCV rounds and clips to the range itself
-    return cv2.multiply(out, (maxv,) * 3 + (0.0,), dtype=cv2.CV_16U if rgb.dtype == np.uint16 else cv2.CV_8U)
+    out = np.empty_like(rgb)
+
+    def join(a, b):                                   # OpenCV rounds and clips to the range itself
+        part = cv2.cvtColor(cv2.merge([ch[a + P:b + P, P:-P] for ch in chans]), cv2.COLOR_YCrCb2RGB)
+        out[a:b] = cv2.multiply(part, (maxv,) * 3 + (0.0,), dtype=cv2.CV_16U if rgb.dtype == np.uint16 else cv2.CV_8U)
+    in_strips(join, rgb.shape[0])
+    return out
 
 
-
-def denoise_hq(rgb, strength=1.0, chroma=1.0):
+def denoise_hq(rgb, strength=1.0, chroma=1.0, progress=None):
     """'High quality' noise reduction: colour as denoise(), brightness by non-local
     means (patches compared across a 21x21 search area - keeps edges and fine
     texture better, and removes the dark speckles the pyramid leaves at high ISO).
     About 5x slower than denoise(). Tested on ISO 6400 D90 night shots (Dec 2026):
-    best of the classical filters tried, on real shot pairs and on simulated noise."""
+    best of the classical filters tried, on real shot pairs and on simulated noise.
+    progress(0..1): the slow part then goes in bands, which gives the same photo."""
     if strength <= 0:
         return denoise(rgb, 0.0, chroma)
     base = denoise(rgb, 0.0, chroma) if chroma > 0 else rgb
+    if progress:
+        progress(0.1)
     maxv = 65535.0 if rgb.dtype == np.uint16 else 255.0
-    ycc = cv2.cvtColor(cv2.multiply(base, (1 / maxv,) * 3 + (0.0,), dtype=cv2.CV_32F), cv2.COLOR_RGB2YCrCb)
-    y = ycc[..., 0]
+    kind = cv2.CV_16U if rgb.dtype == np.uint16 else cv2.CV_8U
+    ycc_of = lambda a, b: cv2.cvtColor(cv2.multiply(base[a:b], (1 / maxv,) * 3 + (0.0,), dtype=cv2.CV_32F),
+                                       cv2.COLOR_RGB2YCrCb)
+    rows, cols = base.shape[:2]
+    step = 2 if rows * cols > 4_000_000 else 1
+    some = np.empty((-(-rows // step), -(-cols // step)), np.float32)
+    y16 = np.empty((rows, cols), np.uint16)
+
+    def bright(a, b):
+        y = np.ascontiguousarray(ycc_of(a, b)[..., 0])
+        some[a // step:a // step + -(-(b - a) // step)] = y[::step, ::step]
+        y16[a:b] = cv2.multiply(y, 65535.0, dtype=cv2.CV_16U)
+    in_strips(bright, rows)
     # noise of the brightness: neighbour differences, robust (MAD)
-    sig = _mad_sigma(np.diff(y[::2, ::2] if y.size > 4_000_000 else y, axis=1)) / np.sqrt(2.0)
+    sig = _mad_sigma(np.diff(some, axis=1)) / np.sqrt(2.0)
+    del some
     h = float(1.6 * strength * sig * 65535.0)
     if h <= 0:
         return base
-    y16 = cv2.multiply(y, 65535.0, dtype=cv2.CV_16U)
-    y16 = cv2.fastNlMeansDenoising(y16, h=[h], templateWindowSize=7, searchWindowSize=21, normType=cv2.NORM_L1)
-    ycc[..., 0] = cv2.multiply(y16, 1 / 65535.0, dtype=cv2.CV_32F)
-    out = cv2.cvtColor(ycc, cv2.COLOR_YCrCb2RGB)
-    return cv2.multiply(out, (maxv,) * 3 + (0.0,), dtype=cv2.CV_16U if rgb.dtype == np.uint16 else cv2.CV_8U)
+    calm = lambda part: cv2.fastNlMeansDenoising(part, h=[h], templateWindowSize=7, searchWindowSize=21, normType=cv2.NORM_L1)
+    if progress is None:
+        y16 = calm(y16)
+    else:
+        noisy, y16, m = y16, np.empty_like(y16), 16              # (each pixel looks 13 rows up and down)
+        for a in range(0, rows, 2 * STRIP):
+            b, top = min(rows, a + 2 * STRIP), max(0, a - m)
+            y16[a:b] = calm(noisy[top:b + m])[a - top:b - top]
+            progress(0.1 + 0.85 * b / rows)
+        del noisy
+    out = np.empty_like(base)
+
+    def join(a, b):
+        ycc = ycc_of(a, b)
+        ycc[..., 0] = cv2.multiply(y16[a:b], 1 / 65535.0, dtype=cv2.CV_32F)
+        out[a:b] = cv2.multiply(cv2.cvtColor(ycc, cv2.COLOR_YCrCb2RGB), (maxv,) * 3 + (0.0,), dtype=kind)
+    in_strips(join, rows)
+    return out
 
 
 def in_bands(fn, img, rows=1536, margin=128):
@@ -2584,7 +2698,7 @@ def core_budget(cpu_cores=0):
 
 def plan_cores(files, workers=0, cpu_cores=0):
     """How to spend the cores: (files at once, threads per file). Several files at
-    once is the quickest way through a batch, but each needs ~1.4 GB of memory, so
+    once is the quickest way through a batch, but each needs ~1 GB of memory, so
     when memory (or a short list) limits that, each file gets more threads instead
     - noise reduction, the impulse clamp, rendering and TIFF writing all use them."""
     budget = core_budget(cpu_cores)
@@ -2595,9 +2709,9 @@ def plan_cores(files, workers=0, cpu_cores=0):
 
 def auto_workers(files, cores=None):
     """Parallel jobs: one per spare CPU core (or per core of `cores`), limited by
-    free memory (a 12 MP raw file needs ~1.3 GB while it is being processed)."""
+    free memory (a 24 MP raw file needs ~1 GB while it is being processed)."""
     n = cores or core_budget()
-    per_job = 1.4 if any(is_raw(f) for f in files) else 0.6
+    per_job = 1.1 if any(is_raw(f) for f in files) else 0.6
     mem = available_memory_gb()
     if mem:
         n = min(n, max(1, int((mem - 1.0) / per_job)))

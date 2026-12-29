@@ -936,14 +936,21 @@ def op_dehaze(img, amount, A, full_width=1000, scale=1.0):
         out = lin + (-k) * 0.45 * (A - lin)
         return C.to_gamma(np.clip(out, 0, 1)).astype(np.float32)
     p = max(1, int(round(0.01 * full_width * scale)))
-    norm = lin / A
-    dark = cv2.erode(norm.min(2), np.ones((2 * p + 1, 2 * p + 1), np.uint8), borderType=cv2.BORDER_REFLECT)
+    dark = lin[..., 0] / A[0]
+    for c in (1, 2):
+        np.minimum(dark, lin[..., c] / A[c], out=dark)
+    dark = cv2.erode(dark, np.ones((2 * p + 1, 2 * p + 1), np.uint8), borderType=cv2.BORDER_REFLECT)
     t = 1 - 0.95 * dark
     t = guided_filter(luma(lin), t.astype(np.float32), 4 * p, 1e-3)
     t = np.clip(t, 0.12, 1)[..., None]
-    J = (lin - A) / t + A
-    out = lin + k * (J - lin)
-    return C.to_gamma(np.clip(out, 0, 1)).astype(np.float32)
+    out = lin - A                            # lin + k * (((lin - A) / t + A) - lin), without copies
+    out /= t
+    out += A
+    out -= lin
+    out *= np.float32(k)
+    out += lin
+    del lin, t
+    return C.to_gamma(np.clip(out, 0, 1, out=out)).astype(np.float32)
 
 
 def detail_margin(s, full_width, scale):

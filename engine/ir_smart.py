@@ -15,17 +15,19 @@ ir_tone.shape_mask), so an edit looks the same later, also without the models.
 """
 from __future__ import annotations
 
+import os
 import threading
 from collections import OrderedDict
 
 import cv2
 import numpy as np
 
-SKY_MODEL = "sky_yolo26s_ade20k_fp16.onnx"
+SKY_MODELS = ("sky_yolo26s_ade20k_fp16.onnx", "sky_night_yolo26s_fp16.onnx")   # as it was made, and trained further on starry nights
 SUBJECT_MODEL = "silueta.onnx"
 OBJECT_MODELS = ("sam2.1_tiny_image.onnx", "sam2.1_tiny_prompt.onnx", "sam2.1_tiny_mask.onnx")
 KINDS = ("sky", "subject", "background", "object")
 AUTO = ("sky", "subject", "background")       # found again by itself on another photo
+FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Models")
 MASK_SIZE = 2000                              # long side of a finished mask
 _MEAN, _STD = np.float32([.485, .456, .406]), np.float32([.229, .224, .225])
 
@@ -71,7 +73,7 @@ def _up(m, x):
 
 # ---------------------------------------------------------------- finding things
 def find_sky(x, run):
-    """0..1 mask of the sky. x: a working_copy()."""
+    """0..1 mask of the sky: all that either model finds. x: a working_copy()."""
     size, cls = 640, 2                                     # ADE20K's class number for sky
     g = cv2.cvtColor(balanced(x), cv2.COLOR_RGB2GRAY)
     h, w = g.shape
@@ -79,8 +81,13 @@ def find_sky(x, run):
     nh, nw = max(1, round(h * s)), max(1, round(w * s))
     page = np.full((size, size), 114 / 255, np.float32)
     page[:nh, :nw] = cv2.resize(g, (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
-    y = run(SKY_MODEL, {"images": np.repeat(page[None, None], 3, 1)})[0].reshape(size, size)
-    m = (y[:nh, :nw] == cls).astype(np.float32)
+    page = {"images": np.repeat(page[None, None], 3, 1)}
+    found = [run(name, page)[0].reshape(size, size)[:nh, :nw] == cls for name in SKY_MODELS]
+    m = np.logical_or(*found).astype(np.float32)
+    if 8 < nh < size:                                      # the last rows also see the grey beside the photo
+        m[-4:] = m[-5]
+    if 8 < nw < size:
+        m[:, -4:] = m[:, -5:-4]
     return redraw_edge(x, _up(cv2.GaussianBlur(m, (0, 0), 0.8), x))
 
 
@@ -126,11 +133,9 @@ def find_object(x, seen, run, box=None, points=()):
 def _no_memory():
     """A constant of SAM 2.1 (tiny) that says no earlier picture is remembered. From Meta's
     checkpoint, Apache 2.0; it isn't part of the model files."""
-    import os
     global _NO_MEMORY
     if _NO_MEMORY is None:
-        _NO_MEMORY = np.load(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                          "Models", "sam2.1_tiny_no_memory.npy")).reshape(1, 256, 1, 1)
+        _NO_MEMORY = np.load(os.path.join(FOLDER, "sam2.1_tiny_no_memory.npy")).reshape(1, 256, 1, 1)
     return _NO_MEMORY
 
 

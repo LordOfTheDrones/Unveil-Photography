@@ -4290,6 +4290,357 @@ def _():
     return "same result as the one-plane-at-a-time version"
 
 
+@check("Android app: the same photo as the PC for the same settings; undo, and edits kept for each photo")
+def _():
+    import importlib.util
+    import json
+    import math
+    import types
+    from unveil import batch as B
+    where = Path(__file__).resolve().parents[1] / "android/app/src/main/python/unveil_phone.py"
+    spec = importlib.util.spec_from_file_location("unveil_phone", where)
+    P = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(P)
+    rng = np.random.default_rng(3)
+    h, w = 420, 640
+    m = np.clip(cv2.GaussianBlur(rng.normal(3000, 9000, (h, w)), (0, 0), 9) + rng.normal(0, 60, (h, w)), 0, 4000).astype(np.uint16)
+    m[rng.integers(0, h, 90), rng.integers(0, w, 90)] = 4095
+    raw = types.SimpleNamespace(
+        raw_image_visible=m, raw_colors_visible=np.tile(np.array([[0, 1], [3, 2]], np.uint8), (h // 2, w // 2)),
+        color_desc=b"RGBG", black_level_per_channel=[100] * 4, white_level=4095, camera_whitebalance=[1.9, 1.0, 1.5, 1.0],
+        daylight_whitebalance=[1.9, 1.0, 1.5, 1.0], sizes=types.SimpleNamespace(flip=0),
+        rgb_xyz_matrix=np.array([[0.8, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.1, 0.2, 0.7], [0, 0, 0]]))
+    src = TMP / "phone.dng"
+    H.write_dng(src, types.SimpleNamespace(raw=raw), src)
+    names = [k["name"] for k in json.loads(P.choices())["looks"]]
+    assert names[0].startswith("Original") and len(names) > 50
+    phone = P.Phone(TMP / "phone")
+    said = []
+    phone.report_to(types.SimpleNamespace(at=said.append))
+
+    def goes_up():
+        """What a job said of how far it was: from 0 up, close to the end, and not before it is there."""
+        assert len(said) > 1 and said[0] == 0 and said == sorted(said) and 0.75 < said[-1] <= 1, said
+        said.clear()
+
+    def same_as_pc(screen=True):
+        """The saved JPEG is what the PC makes of the same settings, and the screen shows the same."""
+        e = phone.edit
+        said.clear()
+        phone.report_to(types.SimpleNamespace(at=said.append))
+        phone.save(str(TMP / "phone.jpg"))
+        goes_up()
+        params = dict(e["params"], nr_method="hq" if e["cleaning"] == "High quality" else "standard")
+        B.develop_one(src, {"params": params, "steps": e["steps"], "raw_wb": e["raw_wb"]}, TMP / "pc.jpg")
+        saved, pc = cv2.imread(str(TMP / "phone.jpg")), cv2.imread(str(TMP / "pc.jpg"))
+        assert np.array_equal(saved, pc)
+        if not screen:
+            return
+        screen = cv2.imdecode(np.frombuffer(phone.preview(), np.uint8), 1)
+        assert screen.shape == saved.shape and cv2.absdiff(screen, saved).mean() < 2
+        where, part = phone.area(0.3, 0.2, 0.6, 0.7, 2000)
+        x0, y0, x1, y1 = (round(v * n) for v, n in zip(json.loads(where), (saved.shape[1], saved.shape[0]) * 2))
+        part = cv2.imdecode(np.frombuffer(part, np.uint8), 1)
+        assert part.shape == (y1 - y0, x1 - x0, 3) and cv2.absdiff(part, saved[y0:y1, x0:x1]).mean() < 2
+
+    st = json.loads(phone.open(src, "one.dng"))
+    goes_up()
+    assert st["raw"] and not st["edited"] and not st["changed"] and not st["undo"] and st["name"] == "one.dng"
+    same_as_pc()
+    clean = phone.base.astype(float).std()
+    # as the photo comes out of the camera: no hot-pixel repair, spike clamp or noise reduction
+    st = json.loads(phone.clean("Off"))
+    assert st["reloaded"] and st["undo"] and st["changed"]
+    assert np.array_equal(phone.base, H.render_bayer(H.RawFrame(src).raw, 16, headroom=C.RAW_HEADROOM, soft_gamut=True)[10:-10, 10:-10])
+    assert phone.base.astype(float).std() > clean
+    said.clear()
+    phone.clean("High quality")
+    goes_up()
+    same_as_pc()
+    # a filter brings its white balance; a look keeps what belongs to the photo
+    st = json.loads(phone.use_filter("590"))
+    assert st["white_balance"] == "LifePixel Super Color 590nm" and st["reloaded"]
+    phone.slide("exposure", 0.4)
+    phone.pick_neutral(0.5, 0.5)
+    st = json.loads(phone.use_look(next(n for n in names if n.startswith("Aerochrome by white balance"))))
+    assert st["values"]["exposure"] == 0.4 and phone.edit["params"]["wb"] != [1.0, 1.0, 1.0]
+    phone.slide("foliage_hue", 20)
+    phone.slide("ranges.Reds.sat", -30)
+    same_as_pc()
+    st = json.loads(phone.swap("Green <> Blue"))
+    assert st["swap"] == "Green <> Blue"
+    n = len(phone.history)
+    phone.slide("contrast", 5, False)
+    phone.slide("contrast", 12, False)
+    assert len(phone.history) == n
+    phone.slide("contrast", 20)
+    assert len(phone.history) == n + 1                                  # one step to undo for one move of a slider
+    st = json.loads(phone.step(-1))
+    assert st["values"]["contrast"] == 0 and st["redo"]
+    st = json.loads(phone.step(1))
+    assert st["values"]["contrast"] == 20 and not st["redo"]
+    same_as_pc()
+    assert cv2.imdecode(np.frombuffer(phone.look_picture(names[5]), np.uint8), 1).shape[1] == P.THUMB
+    assert phone.original() and phone.thumbnail()
+    # effects, detail, curves and grading
+    for k, v in dict(glow=40, halation=30, vignette=-60, clarity=25, dehaze=20, sharpen=60, nr_lum=30, nr_color=40).items():
+        phone.slide(k, v)
+    phone.slide("grade.high.0", 40)
+    phone.slide("grade.high.1", 50)
+    st = json.loads(phone.curve("rgb", "[[0, 10], [120, 150], [255, 250]]", False))
+    assert st["curves"]["rgb"] == [[0, 10], [120, 150], [255, 250]] and st["curves"]["r"] == [[0, 0], [255, 255]]
+    phone.curve("b", "[[0, 0], [90, 70], [255, 255]]")
+    assert st["values"]["grade.high.1"] == 50
+    same_as_pc()
+    phone.slide("grain", 50)                                           # finer than the screen, so only the file is compared
+    same_as_pc(screen=False)
+    phone.step(-1)
+    # the frame: while it is chosen the whole photo is on the screen; a crop never shows empty corners
+    size = lambda pic: cv2.imdecode(np.frombuffer(pic, np.uint8), 1).shape[1::-1]
+    whole = tuple(st["whole"])
+    n = len(phone.history)
+    st = json.loads(phone.frame(True))
+    assert st["crop"] == [0, 0, 1, 1] and len(phone.history) == n
+    phone.crop(0.1, 0.2, 0.9, 0.8)
+    st = json.loads(phone.slide("angle", 30, False))
+    small = st["crop"]
+    assert small[0] > 0.1 and size(phone.preview(True)) == whole
+    st = json.loads(phone.slide("angle", 0.5, False))                  # the crop comes back with the slider
+    assert st["crop"][0] < small[0]
+    st = json.loads(phone.slide("angle", 7))
+    assert P.R.crop_inside(*whole, 7, st["crop"]) and size(phone.preview()) == whole == size(phone.original())
+    assert abs(np.divide(*size(phone.thumbnail())) - st["width"] / st["height"]) < 0.02
+    framed = st["view"]
+    st = json.loads(phone.frame(False))
+    assert st["view"] != framed and size(phone.preview()) == (st["width"], st["height"]) == size(phone.original())
+    same_as_pc()
+    st = json.loads(phone.aspect("1:1"))
+    assert abs(st["width"] - st["height"]) <= 1 and st["ratio"] == 1
+    phone.slide("persp_v", 6)
+    phone.pick_neutral(0.5, 0.5)
+    same_as_pc()
+    assert json.loads(phone.aspect("Free"))["ratio"] == 0
+    st = json.loads(phone.level("none"))
+    assert (st["width"], st["height"]) == whole and phone.edit["params"]["crop"] is None
+    assert json.loads(phone.level("level"))["said"] and json.loads(phone.level("upright"))["said"]
+    phone.level("none")
+    phone.crop(0.3, 0.1, 0.8, 0.9)
+    same_as_pc()
+    # spots: found again where the finger was, also on a turned and cropped photo; one step to undo each
+    phone.slide("angle", 5)
+    near = lambda a, b: math.hypot(a[0] - b[0], a[1] - b[1]) < 0.1
+    n, plain = len(phone.history), phone.preview()
+    st = json.loads(phone.add_spot("heal", 100, 120, 1.5))
+    sp = st["spots"][st["at"]]
+    assert near((sp["x"], sp["y"]), (100, 120)) and abs(sp["r"] - 0.015 * whole[0]) < 0.02 and "sx" in sp
+    st = json.loads(phone.move_spot(0, True, 150, 60))
+    assert near((st["spots"][0]["sx"], st["spots"][0]["sy"]), (150, 60)) and near((st["spots"][0]["x"], st["spots"][0]["y"]), (100, 120))
+    for kind in ("clone", "dust", "eye"):
+        st = json.loads(phone.add_spot(kind, 60, 200, 2))
+    assert [k["kind"] for k in st["spots"]] == ["heal", "clone", "dust", "eye"] and st["said"]
+    st = json.loads(phone.size_spot(2, 3))
+    assert abs(st["spots"][2]["r"] - 0.03 * whole[0]) < 0.02
+    st = json.loads(phone.fill("[[200, 80], [215, 90], [230, 85]]", 2))
+    assert st["spots"][st["at"]]["kind"] == "fill" and len(st["spots"]) == 5
+    assert len(json.loads(phone.fill("[[230, 85], [240, 100]]", 2))["spots"]) == 5          # it goes on where the last one ended
+    phone.fill_again(4)
+    assert phone.preview() != plain and len(phone.history) == n + 9
+    same_as_pc()
+    assert len(json.loads(phone.remove_spot(1))["spots"]) == 4 and json.loads(phone.remove_spot(-1))["spots"] == []
+    assert phone.preview() == plain
+    assert json.loads(phone.find_blemishes())["said"] == "No face found"
+    # masks: shown in red until they are hidden, and never in what is saved
+    st = json.loads(phone.add_mask("gradient"))
+    g = st["masks"][st["at"]]["shapes"][0]
+    w1, h1 = st["width"], st["height"]
+    assert near((g["x1"], g["y1"]), (w1 / 2, h1 / 4)) and near((g["x2"], g["y2"]), (w1 / 2, h1 * 0.6))
+    red = lambda pic: cv2.imdecode(np.frombuffer(pic, np.uint8), 1).astype(int)
+    d = red(phone.preview()) - red(plain)
+    assert d[:20, :, 2].mean() > 30 and abs(d[-20:]).mean() < 2
+    json.loads(phone.show_mask(-1))
+    assert abs(red(phone.preview()) - red(plain)).mean() < 0.5
+    n = len(phone.history)
+    phone.set_shape(0, 0, json.dumps(dict(g, x1=30, y1=40)), False)
+    assert len(phone.history) == n
+    st = json.loads(phone.set_shape(0, 0, json.dumps(dict(g, x1=20, y1=50))))
+    assert near((st["masks"][0]["shapes"][0]["x1"], st["masks"][0]["shapes"][0]["y1"]), (20, 50)) and len(phone.history) == n + 1
+    phone.set_mask(0, "exposure", -1.5)
+    phone.add_mask("brush")
+    phone.show_mask(-1)
+    dark = phone.preview()
+    phone.set_mask(1, "saturation", 60)
+    assert phone.preview() == dark                                       # nothing painted yet: it works nowhere
+    st = json.loads(phone.paint(1, "[[50, 60], [120, 90], [160, 200]]", False, 6, 50, 80))
+    assert st["masks"][1]["strokes"] == 1 and phone.preview() != dark
+    phone.paint(1, "[[120, 90]]", True, 2, 0, 100)
+    phone.set_mask(1, "clarity", 40)
+    st = json.loads(phone.add_mask("ellipse"))
+    st = json.loads(phone.set_shape(2, 0, json.dumps(dict(st["masks"][2]["shapes"][0], rx=60, ry=30, angle=25, feather=0.5))))
+    e = st["masks"][2]["shapes"][0]
+    assert abs(e["rx"] - 60) < 0.1 and abs(e["ry"] - 30) < 0.1 and abs(e["angle"] - 25) < 0.1 and e["feather"] == 0.5
+    phone.set_mask(2, "temp", 80)
+    phone.set_mask(2, "mask_blur", 4)
+    phone.switch_mask(2, "invert", True)
+    phone.add_mask("range")
+    st = json.loads(phone.mask_channel(3, "hue"))
+    assert st["masks"][3]["channel"] == "hue" and st["masks"][3]["values"]["range.lo"] == 50
+    st = json.loads(phone.set_mask(3, "range.hi", 90))
+    assert abs(st["masks"][3]["values"]["range.hi"] - 90) < 1e-6 and phone.edit["params"]["local"][3]["range"]["hi"] == 324
+    phone.set_mask(3, "opacity", 60)
+    phone.set_mask(3, "hue", 40)
+    phone.set_mask(3, "dehaze", 30)
+    # smart masks, with stand-ins for the models: found on the whole photo, kept with the edit, downloaded only when asked
+    sys.path.append(str(where.parents[4] / "tests"))
+    import fake_models
+    import ir_smart as S_
+    from unveil import models as MD, smart_masks as SM_
+    before = MD.SHIPPED, MD.RUNNER, SM_.PACK
+    try:
+        fake_models.use(TMP / "fake-models")
+        assert phone.smart_bytes("sky") == "0" and int(phone.smart_bytes("subject")) > 0
+        cancelled = types.SimpleNamespace(at=lambda x: None, stop=lambda: True)
+        phone.report_to(cancelled)
+        assert phone.smart_download("subject") == "" and int(phone.smart_bytes("subject")) > 0 and phone.smart_size() == "0"
+        said.clear()
+        phone.report_to(types.SimpleNamespace(at=said.append, stop=lambda: False))
+        assert phone.smart_download("subject") == "ready" and phone.smart_bytes("background") == "0" and said[-1] == 1
+        assert int(phone.smart_bytes("object")) > 0 and phone.smart_download("object") == "ready"
+        st = json.loads(phone.add_smart(-1, "background"))
+        assert st["at"] == 4 and st["masks"][4]["smart"][0]["kind"] == "background" and phone.mask_shown == 4
+        phone.show_mask(-1)
+        phone.set_mask(4, "exposure", 0.7)
+        json.loads(phone.add_smart(2, "sky"))
+        assert "Pick the object" in json.loads(phone.pick_object(-1, "leave", 50, 50))["said"]
+        W_, H_v = st["width"], st["height"]
+        st = json.loads(phone.pick_object(-1, "box", W_ * 0.2, H_v * 0.2, W_ * 0.4, H_v * 0.5))
+        st = json.loads(phone.pick_object(st["at"], "add", W_ * 0.6, H_v * 0.5))
+        got = st["masks"][5]["smart"][0]["points"]
+        assert len(st["masks"]) == 6 and near(got[0][:2], (W_ * 0.6, H_v * 0.5)) and got[0][2] == 1
+        phone.show_mask(-1)
+        phone.set_mask(5, "saturation", -80)
+        assert phone.edit["params"]["local"][5]["shapes"][0]["size"] == [phone.base.shape[1], phone.base.shape[0]]
+        same_as_pc(screen=False)
+        phone.smart_remove()
+        assert phone.smart_size() == "0"
+        same_as_pc(screen=False)                       # the masks that were found need no model any more
+        phone.remove_mask(5)
+        phone.remove_mask(4)
+        phone.remove_shape(2, 1)
+    finally:
+        (MD.SHIPPED, MD.RUNNER, SM_.PACK) = before
+        MD.PACKS["masks"] = SM_.PACK
+        MD.unload()
+    st = json.loads(phone.show_mask(-1))
+    same_as_pc()
+    assert phone.look_picture(names[5])
+    # the mask stays where it is on the photo while its crop is chosen
+    phone.show_mask(0)
+    phone.frame(True)
+    assert size(phone.preview()) == whole
+    phone.frame(False)
+    phone.show_mask(-1)
+    off = phone.preview()
+    assert not json.loads(phone.switch_mask(0, "on", False))["masks"][0]["on"] and phone.preview() != off
+    st = json.loads(phone.add_shape(0, "ellipse"))
+    assert [k["at"] for k in st["masks"][0]["shapes"]] == [0, 1]
+    assert [k["type"] for k in json.loads(phone.remove_shape(0, 0))["masks"][0]["shapes"]] == ["ellipse"]
+    assert len(json.loads(phone.remove_mask(0))["masks"]) == 3
+    # NDVI needs the plain colours: the photo is read again, and once more after it
+    assert json.loads(phone.use_look(next(n for n in names if n.startswith("NDVI"))))["reloaded"]
+    assert json.loads(phone.step(-1))["reloaded"]
+    # the edit comes back for the same photo under another name, but not for another photo or a damaged file
+    before = copy.deepcopy(phone.edit)
+    shutil.copy(src, TMP / "renamed.dng")
+    phone = P.Phone(TMP / "phone")
+    st = json.loads(phone.open(TMP / "renamed.dng"))
+    assert st["edited"] and st["changed"] and phone.edit == before
+    st = json.loads(phone.reset())
+    assert not st["changed"] and st["undo"]
+    phone.step(-1)
+    assert phone.edit == before
+    file = next((TMP / "phone" / "edits").glob("*.json"))
+    file.write_text('{"params": {"mixer": 3}}')
+    assert not json.loads(P.Phone(TMP / "phone").open(src))["edited"]
+    file.write_text('{"params": {"spots": [{"x": "here"}], "spots_ref": [620, 400]}}')
+    assert not json.loads(P.Phone(TMP / "phone").open(src))["edited"]
+    # a JPEG: nothing to clean, no white balance to develop with
+    cv2.imwrite(str(TMP / "phone_in.jpg"), cv2.GaussianBlur(cv2.imread(str(TMP / "pc.jpg")), (0, 0), 2))
+    phone = P.Phone(TMP / "phone")
+    assert not json.loads(phone.open(TMP / "phone_in.jpg"))["raw"]
+    assert not json.loads(phone.use_filter("590"))["reloaded"]
+    src = TMP / "phone_in.jpg"
+    phone.use_look(names[1])
+    same_as_pc()
+    done = json.loads(phone.save(str(TMP / "small.jpg"), 300, 80, False))
+    assert max(done["width"], done["height"]) == 300
+    return "the saved JPEGs are the PC's, pixel for pixel"
+
+
+@check("less memory: working in strips gives the same photo as all at once, with a fraction of the memory")
+def _():
+    import tracemalloc
+    import types
+    import ir_export as X
+    rng = np.random.default_rng(12)
+    h, w = 1502, 1000
+    mosaic = np.clip(cv2.GaussianBlur(rng.normal(3000, 900, (h, w)), (0, 0), 2) + rng.normal(0, 60, (h, w)), 0,
+                     4095).astype(np.uint16)
+    mosaic[rng.integers(0, h, 400), rng.integers(0, w, 400)] = 4095
+    cols = np.tile(np.array([[0, 1], [3, 2]], np.uint8), (h // 2, w // 2))
+    raw = types.SimpleNamespace(
+        raw_image_visible=mosaic, raw_colors_visible=cols, black_level_per_channel=[100, 101, 99, 100], white_level=4095,
+        color_desc=b"RGBG", camera_whitebalance=[2.1, 1.0, 1.4, 1.0], sizes=types.SimpleNamespace(flip=6),
+        rgb_xyz_matrix=np.array([[0.8, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.1, 0.2, 0.7], [0, 0, 0]]))
+
+    def everything():
+        m = mosaic.copy()
+        H.clamp_impulses(m)
+        photo = H.render_bayer(raw, 16, headroom=2.0, soft_gamut=True)
+        out = {"spikes": m, "colour": photo, "8 bit": H.render_bayer(raw, 8, auto_bright=True, bright=1.2),
+               "grey": H.render_mono(raw, 16), "noise": H.denoise(photo), "noise, 8 bit": H.denoise(C.to_u8(photo)),
+               "high quality": H.denoise_hq(photo[:600, :800])}
+        assert out["colour"].shape == (w, h, 3), "turned upright"
+        return out
+    strips = everything()
+    keep = H.in_strips
+    try:
+        H.in_strips = lambda fn, n, *a, **k: fn(0, n)           # the whole photo at once
+        whole = everything()
+    finally:
+        H.in_strips = keep
+    for k, v in whole.items():
+        assert np.array_equal(v, strips[k]), k
+    # odd sizes: the pyramid's levels don't halve evenly
+    odd = strips["colour"][:701, :555].copy()
+    got = H.denoise(odd)
+    try:
+        H.in_strips = lambda fn, n, *a, **k: fn(0, n)
+        assert np.array_equal(got, H.denoise(odd))
+    finally:
+        H.in_strips = keep
+    f = strips["colour"].astype(np.float32) / 65535
+    assert np.array_equal(X.sharpen(f, "matte"), X._sharpen(f, *X.SHARPEN["matte"]))
+    assert np.array_equal(C.to_u8(f), (f * 255 + 0.5).astype(np.uint8))
+    # the lookup, with and without OpenCV 5's quicker one
+    table = np.arange(65536, dtype=np.float32) / 7
+    had = H._LUT.get("cv")
+    try:
+        quick = H.look_up(strips["colour"], table)
+        H._LUT["cv"] = False
+        assert np.array_equal(quick, H.look_up(strips["colour"], table))
+    finally:
+        H._LUT["cv"] = had
+    big = np.repeat(np.repeat(strips["colour"], 2, 0), 2, 1)
+    tracemalloc.start()
+    try:
+        H.denoise(big, threads=4)
+        used = tracemalloc.get_traced_memory()[1] / (4 * h * w)
+    finally:
+        tracemalloc.stop()
+    assert used < 45, used                               # (all at once: 74)
+    return f"noise reduction: {used:.0f} bytes a pixel"
+
+
 @check("CPU cores: shared between photos and threads; noise reduction the same on any number of cores")
 def _():
     import os as _os
@@ -4305,8 +4656,8 @@ def _():
         assert H.plan_cores(raws[:1], cpu_cores=4) == (1, 4)
         assert H.plan_cores(raws, workers=2, cpu_cores=8) == (2, 4)
         assert H.plan_cores(raws, cpu_cores=99) == (16, 1)
-        H.available_memory_gb = lambda: 5.0                      # memory for 2 RAWs at once
-        assert H.plan_cores(raws) == (2, 7), H.plan_cores(raws)
+        H.available_memory_gb = lambda: 5.0                      # memory for 3 RAWs at once
+        assert H.plan_cores(raws) == (3, 5), H.plan_cores(raws)
     finally:
         _os.cpu_count, H.available_memory_gb = real_cpu, real_mem
     rng = np.random.default_rng(4)
@@ -9160,14 +9511,14 @@ def _():
         S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready = real
 
 
-@check("Smart masks: the sky model that comes with Unveil is whole, and finds a sky (needs ONNX Runtime)")
+@check("Smart masks: the sky models that come with Unveil are whole, and find a sky by day and at night (needs ONNX Runtime)")
 def _():
     import hashlib
     import ir_smart as S
     from unveil import models as MD, smart_masks as SM
-    f = SM.PACK.files[0]
-    data = MD.path_of(f).read_bytes()
-    assert len(data) == f.size and hashlib.sha256(data).hexdigest() == f.sha256
+    for f in SM.PACK.files[:2]:
+        data = MD.path_of(f).read_bytes()
+        assert f.name in S.SKY_MODELS and len(data) == f.size and hashlib.sha256(data).hexdigest() == f.sha256
     assert S._no_memory().shape == (1, 256, 1, 1)
     if not MD.runtime_ready():
         raise _Skip("ONNX Runtime not installed here")
@@ -9178,6 +9529,16 @@ def _():
     img = np.where(yy < 240 + 25 * np.sin(xx / 70), 0.7 - 0.0006 * yy + 0.15 * soft, 0.08 + 0.3 * rough)
     m = S.find_sky(np.repeat(img[..., None], 3, 2).astype(np.float32), MD.run)
     assert m.shape == (400, 600) and m[:180].mean() > 0.8 and m[320:].mean() < 0.2, (m[:180].mean(), m[320:].mean())
+    # at night: stars and a band of the Milky Way over a dark ridge
+    h, w = 600, 900
+    yy, xx = np.mgrid[:h, :w].astype(np.float32)
+    ridge = 420 + 40 * np.sin(xx / 90) + 25 * np.sin(xx / 37)
+    stars = np.zeros((h, w), np.float32)
+    stars[rng.integers(0, h, 2500), rng.integers(0, w, 2500)] = rng.uniform(0.5, 6, 2500)
+    sky = 0.1 + 0.1 * yy / h + 0.12 * np.exp(-((xx - yy / 2 - 300) / 90) ** 2) + cv2.GaussianBlur(stars, (0, 0), 0.9)
+    img = np.clip(np.where(yy < ridge, sky, 0.015) + rng.normal(0, 0.008, (h, w)), 0, 1)
+    m = S.find_sky(np.repeat(img[..., None], 3, 2).astype(np.float32), MD.run)
+    assert m[yy < ridge].mean() > 0.9 and m[yy > ridge].mean() < 0.1, (m[yy < ridge].mean(), m[yy > ridge].mean())
 
 
 @check("Develop: smart mask buttons, picking an object, pasting to another photo, undo (needs Qt)")

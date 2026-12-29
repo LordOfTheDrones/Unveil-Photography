@@ -18,6 +18,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+FOLDERS = [Path(__file__).resolve().parent.parent / n for n in ("Models", "models")]        # where the model may be
 MODEL = "face_detection_yunet_2023mar.onnx"
 SURE = 0.8                  # YuNet's score from which something counts as a face
 SIZES = (1600, 640)         # it misses small faces on a small copy, and faces that fill the photo on a large one
@@ -38,8 +39,7 @@ _LOCK = threading.Lock()
 def _detector():
     if not _DET["tried"]:
         _DET["tried"] = True
-        f = next((d / MODEL for d in (Path(__file__).resolve().parent.parent / n for n in ("Models", "models"))
-                  if (d / MODEL).is_file()), None)
+        f = next((d / MODEL for d in FOLDERS if (d / MODEL).is_file()), None)
         if f is not None and hasattr(cv2, "FaceDetectorYN"):
             # (from memory: OpenCV can't open a path with other alphabets on Windows)
             _DET["net"] = cv2.FaceDetectorYN.create("onnx", np.fromfile(str(f), np.uint8), np.zeros(0, np.uint8),

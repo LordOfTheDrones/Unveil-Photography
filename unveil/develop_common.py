@@ -9,24 +9,12 @@ from . import batch as BT
 from . import core
 from .core import C, F, R
 from .batch import DT_BASE_EV, RAW_ENGINES  # noqa: F401  (used by the parts)
+from .on_photo import ADJ_SLIDERS, NO_SOURCE, RANGE_CHANNELS, SPOT_KINDS  # noqa: F401
+from .recipe import ASPECTS, CURVE_NAMES, GRADE_ZONES, SWAPS, RETOUCH, PER_PHOTO, LOOK_DETAIL, CAMERA, DETAIL  # noqa: F401
 from .widgets import set_tip
 
-SWAPS = [("Red <> Blue", C.SWAP_RB), ("Red <> Green", [[0, 100, 0], [100, 0, 0], [0, 0, 100]]),
-         ("Green <> Blue", [[100, 0, 0], [0, 0, 100], [0, 100, 0]]),
-         ("R>G>B>R", [[0, 100, 0], [0, 0, 100], [100, 0, 0]]),
-         ("R>B>G>R", [[0, 0, 100], [100, 0, 0], [0, 100, 0]]),
-         ("No swap", [[100, 0, 0], [0, 100, 0], [0, 0, 100]])]
 PANEL_MIN = 300                  # the settings on the right are at least this wide
 SAVE_FORMATS = {**BT.SAVE_FORMATS, "Layers for GIMP / Krita (.ora)": ".ora"}
-RETOUCH = ("spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local",
-           "skin", "skin_amount", "skin_size", "skin_area")          # this photo's own
-PER_PHOTO = ("wb", "wb_axes", "temp", "tint", "exposure") + RETOUCH          # kept when a look is applied
-LOOK_DETAIL = ("defringe", "defringe_radius", "nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze",
-               "tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail",
-               "hdr", "hdr_peak", "hdr_boost")
-CAMERA = ("auto_dust", "lens_on", "lens_name", "lens_dist", "lens_tca", "lens_vig", "flat", "flat_strength",
-          "hot_size", "hot_bright", "hot_blue", "hot_green", "mono_raw", "gamut", "nr_method")
-DETAIL = LOOK_DETAIL + CAMERA
 
 
 def lens_key(params, dust):
@@ -37,19 +25,7 @@ def lens_key(params, dust):
 # applying a look keeps the photo's own settings and its camera / lens settings; detail and tone
 # settings are kept only when the look doesn't have its own (built-in looks don't)
 KEEP_ON_LOOK = PER_PHOTO + DETAIL
-ASPECTS = {"Original": "orig", "Free": None, "1:1": 1.0, "3:2": 1.5, "2:3": 2 / 3, "4:3": 4 / 3, "3:4": 0.75,
-           "5:4": 1.25, "4:5": 0.8, "16:9": 16 / 9, "9:16": 9 / 16, "2:1": 2.0}
-SPOT_KINDS = {"Heal": "heal", "Clone": "clone", "Dust shadow": "dust", "Red eye": "eye"}
-NO_SOURCE = ("dust", "eye")            # these copy nothing from elsewhere
 TONE_CURVES = {"Clip (as before)": "clip", "Sigmoid (darktable-style)": "sigmoid", "Soft highlights": "soft"}
-RANGE_CHANNELS = {"No colour range": "none", "Brightness": "lum", "Red channel": "r", "Green channel": "g",
-                  "Blue channel": "b", "Hue": "hue", "Saturation": "sat"}
-ADJ_SLIDERS = [("Exposure", "exposure", -3, 3, "{:+.2f} EV", 0.01), ("Contrast", "contrast", -100, 100, "{:+.0f}", None),
-               ("Highlights", "highlights", -100, 100, "{:+.0f}", None), ("Shadows", "shadows", -100, 100, "{:+.0f}", None),
-               ("Saturation", "saturation", -100, 100, "{:+.0f}", None), ("Hue", "hue", -180, 180, "{:+.0f}°", None),
-               ("Temperature", "temp", -100, 100, "{:+.0f}", None), ("Tint", "tint", -100, 100, "{:+.0f}", None),
-               ("Clarity", "clarity", -100, 100, "{:+.0f}", None), ("Dehaze", "dehaze", -100, 100, "{:+.0f}", None),
-               ("Sharpness", "sharpness", 0, 150, "{:.0f}", None)]
 ANALYSIS_SIZE = 900
 TOOLS = [("look", "Look", "Infrared looks and Photoshop actions"),
          ("adjust", "Adjust", "White balance, channel swap, tone, colour, effects and detail"),
@@ -137,8 +113,6 @@ def _tip(row, text):
     for wdg in row.widgets()[:2]:
         set_tip(wdg, text + "\n\nDouble-click to reset.")
     return row
-GRADE_ZONES = {"shadows": "Shadows", "mid": "Midtones", "high": "Highlights", "all": "Everything"}
-CURVE_NAMES = {"rgb": "All", "r": "Red", "g": "Green", "b": "Blue"}
 POINT_SLIDERS = (("Range", "range", 1, 100, "{:.0f}"), ("Hue", "hue", -180, 180, "{:+.0f}°"),
                  ("Saturation", "sat", -100, 100, "{:+.0f}"), ("Lightness", "light", -100, 100, "{:+.0f}"))
 MOST_POINTS = 8

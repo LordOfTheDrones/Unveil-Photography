@@ -6,6 +6,11 @@ The original file is yolo26s-sem-ade20k.pt from https://github.com/ultralytics/a
 Changed for Unveil (December 2026): exported to ONNX with Ultralytics' own exporter, and its
 numbers stored in half precision. Nothing was trained again.
 
+sky_night_yolo26s_fp16.onnx: the same model, trained further for Unveil (December 2026) so that it
+finds starry skies, then exported in the same way. Same copyright and licence. How it was
+trained, and the list of photos (Open Images V7, CC BY 2.0), are in tools/sky_mask:
+  https://github.com/LordOfTheDrones/Unveil-Photography
+
                     GNU AFFERO GENERAL PUBLIC LICENSE
                        Version 3, 19 November 2007
 

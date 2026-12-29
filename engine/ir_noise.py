@@ -40,8 +40,7 @@ def measure(img, tiles=96, tile=96, seed=0):
     """Noise of a photo at each brightness: {"x": linear bin centres, "var": [3][BINS]
     linear variances (nan where unknown), "n": [3][BINS] sample counts}."""
     C = _gamma_tools()
-    f = C.to_float(img)
-    h, w = f.shape[:2]
+    h, w = img.shape[:2]
     rng = np.random.default_rng(seed)
     t = min(tile, h // 2, w // 2)
     if t < 16:
@@ -51,7 +50,7 @@ def measure(img, tiles=96, tile=96, seed=0):
     edges = np.linspace(0, 1, BINS + 1)
     per = [[[] for _ in range(BINS)] for _ in range(3)]
     for y, x in zip(ys, xs):
-        patch = f[y:y + t, x:x + t]
+        patch = C.to_float(img[y:y + t, x:x + t])
         for c in range(3):
             p = np.ascontiguousarray(patch[..., c])
             r = np.abs(cv2.filter2D(p, -1, _K, borderType=cv2.BORDER_REFLECT))[2:-2, 2:-2]
