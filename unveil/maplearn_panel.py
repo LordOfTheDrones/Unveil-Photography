@@ -1,6 +1,7 @@
 """Settings > Hot-pixel map training: learn from your own RAW photos, check, update the map."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
@@ -9,7 +10,8 @@ from PySide6 import QtCore, QtWidgets
 
 from . import core
 from ir_files import plain_reason
-from .widgets import Bridge, Section, button, hint
+from .core import L
+from .widgets import Bridge, FileList, Section, button, hint, wrap
 
 Qt = QtCore.Qt
 
@@ -60,7 +62,36 @@ class MapLearnSection(Section):
         h.addLayout(side)
         self.row(w, label="Photos in")
 
-        self.scan_btn = button("Learn from new photos", self.start_scan,
+        self.photos = []                       # chosen one by one, here or with Send to in the Library
+        self.photo_list = FileList()
+        self.photo_list.setMaximumHeight(110)
+        self.photo_list.setAccessibleName("Chosen photos")
+        self.photo_list.dropped.connect(self.add_photos)
+        side = QtWidgets.QVBoxLayout()
+        side.addWidget(button("Add photos...", self._pick_photos,
+                              "Photos from any folder. Send to... in the Library puts the selected photos here too"))
+        self.drop_btn = button("Remove selected", self._remove_photos)
+        self.clear_btn = button("Clear", lambda: self.put_photos([]),
+                                "Empty the list. The photos themselves stay where they are")
+        side.addWidget(self.drop_btn)
+        side.addWidget(self.clear_btn)
+        side.addStretch(1)
+        w = QtWidgets.QWidget()
+        h = QtWidgets.QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(self.photo_list, 1)
+        h.addLayout(side)
+        self.row(w, label="Chosen photos")
+        self.photos_lbl = hint("", wrap=False)
+        self.learn_btn = button("Learn from these photos", self.learn_photos,
+                                "Read only the chosen photos, without the folders above, then check the map. "
+                                "For ordinary photos")
+        self.capped_btn = button("Use as dark frames", self.dark_photos,
+                                 "Start or add to a camera's map with the chosen photos. Only for RAW photos taken with "
+                                 "the lens or body cap on, several at each ISO and shutter speed")
+        self.row(wrap(self.learn_btn, self.capped_btn, None, self.photos_lbl))
+
+        self.scan_btn = button("Learn from the folders", self.start_scan,
                                "Read the RAW photos in these folders (and their sub-folders) that haven't been "
                                "read before, note their hot photosites, then check the map. Photos are only "
                                "read, never changed.")
@@ -111,7 +142,63 @@ class MapLearnSection(Section):
             "it didn't learn from. Updates only add to the map. Best extra material: 5-10 lens-cap shots at "
             "ISO 1600-6400 (1/60 s and 2 s) with the camera warm. Photos already cleaned keep their result "
             "until cleaned again."))
+        self.put_photos(st.get("maplearn_photos") or [], save=False)
         self._refresh_info()
+
+    # ------------------------------------------------------------ the chosen photos
+    def add_photos(self, paths):
+        """Files and folders, added to the chosen photos. Returns how many were new. DNGs are left out
+        (most are Unveil's cleaned copies, whose hot pixels are gone), and so are videos."""
+        import ir_hotpixel_fix as H
+        import ir_maplearn as ML
+        ok = [f for f in L.expand_paths(paths, recursive=True)
+              if ML.is_camera_jpeg(f) or (H.is_raw(f) and f.suffix.lower() != ".dng")]
+        files, n = L.merge_selection(self.photos, ok)
+        self.put_photos(files)
+        return n
+
+    def put_photos(self, files, save=True):
+        self.photos = [str(f) for f in files]
+        folders = {str(Path(f).parent) for f in self.photos}
+        self.photo_list.clear()
+        for f in self.photos:
+            p = Path(f)
+            it = QtWidgets.QListWidgetItem(p.name + (f"  in {p.parent.name}" if len(folders) > 1 else ""))
+            it.setToolTip(f)
+            self.photo_list.addItem(it)
+        n = len(self.photos)
+        self.photos_lbl.setText("" if not n else f"{n} photo{'s' if n != 1 else ''}"
+                                + (f" from {len(folders)} folders" if len(folders) > 1 else ""))
+        self._photo_buttons()
+        if save:
+            core.save_state({"maplearn_photos": self.photos})
+
+    def _photo_buttons(self):
+        for b in (self.drop_btn, self.clear_btn, self.learn_btn, self.capped_btn):
+            b.setEnabled(bool(self.photos) and not self.running)
+
+    def _pick_photos(self):
+        start = str(Path(self.photos[-1]).parent) if self.photos else (self._folders() or [""])[0]
+        files, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Photos for the hot-pixel map", start)
+        if files:
+            self.add_photos(files)
+
+    def _remove_photos(self):
+        rows = {self.photo_list.row(it) for it in self.photo_list.selectedItems()}
+        self.put_photos([f for i, f in enumerate(self.photos) if i not in rows])
+
+    def photos_renamed(self, moved):
+        """The Library gave photos other names, {old path: new path}: follow in the list."""
+        now = {os.path.normcase(os.path.abspath(a)): b for a, b in moved.items()}
+        new = [str(now.get(os.path.normcase(os.path.abspath(f)), f)) for f in self.photos]
+        if new != self.photos:
+            self.put_photos(new)
+
+    def learn_photos(self, *_):
+        self._scan(list(self.photos))
+
+    def dark_photos(self, *_):
+        self._darks(list(self.photos), f"{len(self.photos)} chosen photos")
 
     # ------------------------------------------------------------ helpers
     def _store(self):
@@ -167,6 +254,7 @@ class MapLearnSection(Section):
         for b in (self.scan_btn, self.dark_btn, self.check_btn, self.forget_btn):
             b.setEnabled(not on)
         self.stop_btn.setEnabled(what in ("scan", "darks"))
+        self._photo_buttons()
         if on:
             self.apply_btn.setEnabled(False)
             self.undo_btn.setEnabled(False)
@@ -185,12 +273,16 @@ class MapLearnSection(Section):
         if not folders:
             QtWidgets.QMessageBox.information(self, "Hot-pixel map", "Add a folder with RAW photos first.")
             return
+        self._scan(folders)
+
+    def _scan(self, folders):
+        """Folders, or single photos."""
         self.stop.clear()
         self.proposal = None
         self._scan_t0 = time.time()
         self._busy("scan")
         self.report.setPlainText("Looking for new photos...")
-        core.alog(f"Map training: scanning {folders}")
+        core.alog(f"Map training: scanning {folders if len(folders) < 9 else f'{len(folders)} photos'}")
 
         def work():
             import ir_maplearn as ML
@@ -211,12 +303,15 @@ class MapLearnSection(Section):
         if not d:
             return
         core.save_state({"maplearn_darks": d})
+        self._darks([d], d)
+
+    def _darks(self, sources, where):
         self.stop.clear()
         self.proposal = None
         self._scan_t0 = time.time()
         self._busy("darks")
-        self.report.setPlainText(f"Reading dark frames in {d}...")
-        core.alog(f"Map training: dark frames in {d}")
+        self.report.setPlainText(f"Reading dark frames: {where}...")
+        core.alog(f"Map training: dark frames: {where}")
 
         def work():
             import ir_hotpixel_fix as H
@@ -224,7 +319,7 @@ class MapLearnSection(Section):
             try:
                 mp = map_path()
                 maps = H.load_map(mp)[0] if mp.is_file() else {}
-                pr = ML.darks_proposal([d], maps, stop=self.stop,
+                pr = ML.darks_proposal(sources, maps, stop=self.stop,
                                        progress=lambda i, n, name: self.bridge.message.emit("progress", (i, n, name)))
                 self._scan_note = ""
                 self._last_read = ""

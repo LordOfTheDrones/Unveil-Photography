@@ -250,7 +250,11 @@ class LibraryTab(QtWidgets.QWidget):
         s.row(even(2, self.album_btn, self.unalbum_btn))
         self.unrename_btn = button("Undo rename", self.undo_rename, "Give the photos of the last rename their old names back")
         self.unrename_btn.hide()
-        s.row(even(2, button("Clean selected...", self.clean_selected), self.batch_btn,
+        self.send_btn = button("Send to...", self.send_menu,
+                               "Add the selected photos to a list elsewhere in Unveil: Check for a hotspot, Learn a lens "
+                               "or Hot-pixel map training. Add more from other folders as often as you like; their "
+                               "filter tags go with them")
+        s.row(even(2, button("Clean selected...", self.clean_selected), self.batch_btn, (self.send_btn, 2),
                    button("Send to GIMP", self.send_gimp), button("Show in folder", self.show_in_folder),
                    button("Print...", self.print_photos, "Print the selected photos with their edits, or save the "
                                                          "pages as a PDF ({library.print})"),
@@ -1057,6 +1061,7 @@ class LibraryTab(QtWidgets.QWidget):
             menu.addAction("Remove from this album", self.remove_from_album)
         menu.addAction(f"Rename {n} photos..." if n > 1 else "Rename...", self.rename_photos)
         menu.addAction("Print...", self.print_photos)
+        menu.addMenu(self._fill_send_menu(QtWidgets.QMenu("Send to", menu)))
         menu.addAction("Check for a hotspot...", self.check_hotspot)
         menu.addAction("Learn the lens from these photos...", self.learn_lens)
         menu.addSeparator()
@@ -1321,8 +1326,11 @@ class LibraryTab(QtWidgets.QWidget):
         if not self._selected():
             self.status.emit("Select the photos to put in an album first.")
             return
-        self._menu = menu = self._fill_album_menu(QtWidgets.QMenu(self))
-        b = self.album_btn
+        self._popup(self._fill_album_menu(QtWidgets.QMenu(self)), self.album_btn)
+
+    def _popup(self, menu, b):
+        """Open a button's menu under it, or at the mouse."""
+        self._menu = menu
         shown = not b.visibleRegion().isEmpty()                  # (the panel may be scrolled past it)
         menu.popup(b.mapToGlobal(QtCore.QPoint(0, b.height())) if shown else QtGui.QCursor.pos())
 
@@ -1382,6 +1390,52 @@ class LibraryTab(QtWidgets.QWidget):
         if busy:
             self.status.emit(f"Photos can't be renamed while Unveil is busy: {busy[0][0]}.")
         return not busy
+
+    # ================================================================ sending photos to other lists
+    def _fill_send_menu(self, menu):
+        clean, maps = self.main.clean, self.main.settings_tab.maplearn
+        menu.setToolTipsVisible(True)
+        for name, tip, n, fn in (
+                ("Check for a hotspot", "Clean tab. For photos of a plain, evenly lit target", len(clean.hotspot.files),
+                 lambda: self._send_to_page(clean.hotspot)),
+                ("Learn a lens", "Clean tab. For ordinary photos, 8 or more at each aperture", len(clean.learn.files),
+                 lambda: self._send_to_page(clean.learn)),
+                ("Hot-pixel map training", "Settings tab. For ordinary photos, or dark frames taken with the cap on",
+                 len(maps.photos), self._send_to_map)):
+            menu.addAction(name + (f"  ({n} in the list)" if n else ""), fn).setToolTip(tip)
+        return menu
+
+    def send_menu(self):
+        """Choose which list the selected photos are added to."""
+        if not self._selected():
+            self.status.emit("Select the photos to send first.")
+            return
+        self._popup(self._fill_send_menu(QtWidgets.QMenu(self)), self.send_btn)
+
+    def _send_to_page(self, panel):
+        files = [e["path"] for e in self._in_view_order(self._selected())
+                 if Path(e["path"]).suffix.lower() not in H.VIDEO_EXTS]
+        n = self.main.clean.send_to(panel, files)
+        if n is None:
+            self.status.emit(f"{panel.TITLE} is busy in the Clean tab. Send the photos when it has finished.")
+        else:
+            self._sent(n, len(files), len(panel.files), f"Clean > {panel.PAGE}")
+
+    def _send_to_map(self):
+        maps = self.main.settings_tab.maplearn
+        files = self._selected_files()                       # the JPEG of a pair too: JPEGs have a map of their own
+        n = maps.add_photos(files)
+        maps.set_open(True)
+        self._sent(n, len(files), len(maps.photos), "Settings > Hot-pixel map training")
+
+    def _sent(self, n, asked, total, where):
+        if not total:
+            self.status.emit(f"{where} can't use {'these files' if asked != 1 else 'this file'}.")
+            return
+        rest = asked - n
+        self.status.emit((f"Sent {n} file{'s' if n != 1 else ''} to {where}, {total} in the list." if n
+                          else f"Nothing new for {where}, {total} in the list.")
+                         + (f" {rest} left out: already there, or not usable for it." if n and rest else ""))
 
     def learn_lens(self):
         """Learn the lens's hotspot and dark corners from the selected ordinary photos."""
@@ -1478,7 +1532,8 @@ class LibraryTab(QtWidgets.QWidget):
         self._pastes = [{moved.get(p, p): v for p, v in done.items()} for done in self._pastes]
         self._place_undo = [([[new(f) for f in files] for files in photos], {moved.get(f, f): p for f, p in before.items()})
                             for photos, before in self._place_undo]
-        for tab in (self.main.clean, self.main.review, self.main.develop, self.main.combine):
+        for tab in (self.main.clean, self.main.review, self.main.develop, self.main.combine,
+                    self.main.settings_tab.maplearn):
             tab.photos_renamed(moved)
         photo_hub().looksChanged.emit([*moved, *moved.values()])
         self.refresh()                                  # at once, with the same photos selected

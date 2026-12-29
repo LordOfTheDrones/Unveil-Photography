@@ -4063,6 +4063,94 @@ def _():
     return f"{n} photosites added through the Settings section, then undone"
 
 
+@check("Library: Send to adds photos from several folders to the hotspot, lens and hot-pixel lists (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    import ir_maplearn as ML
+    from unveil import core, maplearn_panel as MP
+    from unveil.app import MainWindow
+    a, b = TMP / "sendA", TMP / "sendB"
+    for d in (a, b):
+        d.mkdir()
+        for n in ("x.NEF", "x.JPG", "y.JPG", "z.dng", "film.mp4"):
+            (d / n).write_bytes(b"x")
+    pair = lambda d, *n: [dict(path=d / n[0], twin=d / n[1] if len(n) > 1 else None, tag="590")]
+    w = MainWindow()
+    lib, clean, maps = w.library, w.clean, w.settings_tab.maplearn
+    chosen, said = [], []
+    lib._selected = lambda: chosen
+    lib._in_view_order = lambda sel: sel
+    lib.status.connect(said.append)
+    real = ML.scan, ML.darks_proposal, MP.MapLearnSection._check
+    try:
+        lib.send_menu()
+        assert "Select the photos" in said[-1]
+
+        def send(name):
+            menu = lib._fill_send_menu(QtWidgets.QMenu())
+            next(x for x in menu.actions() if x.text().startswith(name)).trigger()
+            menu = lib._fill_send_menu(QtWidgets.QMenu())
+            return [x.text() for x in menu.actions()]
+        chosen[:] = pair(a, "x.NEF", "x.JPG") + pair(a, "y.JPG") + pair(a, "film.mp4")
+        send("Check for")
+        chosen[:] = pair(b, "x.NEF", "x.JPG")
+        texts = send("Check for")                              # added to the first, not in their place
+        assert clean.hotspot.files == [str(a / "x.NEF"), str(a / "y.JPG"), str(b / "x.NEF")], clean.hotspot.files
+        assert "(3 in the list)" in texts[0] and "Sent 1 file to Clean > Check for a hotspot, 3 in" in said[-1], said
+        assert clean.tabs.currentWidget().widget() is clean.hotspot and not clean.learn.files
+        send("Check for")
+        assert len(clean.hotspot.files) == 3 and "Nothing new" in said[-1]
+        clean.learn.busy = True                                # a list being measured stays as it is
+        send("Learn")
+        assert not clean.learn.files and "busy" in said[-1]
+        clean.learn.busy = False
+        send("Learn")
+        assert clean.learn.files == [str(b / "x.NEF")] and "Clean > Learn a lens" in said[-1]
+        chosen[:] = pair(a, "x.NEF", "x.JPG") + pair(a, "z.dng") + pair(a, "film.mp4") + pair(b, "y.JPG")
+        chosen[:] = pair(a, "z.dng")
+        send("Hot-pixel")
+        assert "can't use this file" in said[-1] and not maps.photos
+        chosen[:] = pair(a, "x.NEF", "x.JPG") + pair(a, "z.dng") + pair(a, "film.mp4") + pair(b, "y.JPG")
+        send("Hot-pixel")
+        want = [str(a / "x.NEF"), str(a / "x.JPG"), str(b / "y.JPG")]
+        assert maps.photos == want and "2 left out" in said[-1], (maps.photos, said[-1])
+        assert core.load_state()["maplearn_photos"] == want and maps.learn_btn.isEnabled()
+        maps.photos_renamed({str(a / "x.NEF"): str(a / "new.NEF")})
+        assert maps.photos[0] == str(a / "new.NEF")
+        maps.photos_renamed({str(a / "new.NEF"): str(a / "x.NEF")})
+        # only the chosen photos are read, not the folders
+        assert [str(p) for p in ML.list_raws(want, jpegs=True)] == sorted(want)
+        assert [str(p) for p in ML.list_raws([a / "x.NEF", a])] == [str(a / "x.NEF")]
+        got = []
+        ML.scan = lambda st, src, **k: got.append(src) or (len(src), 0)
+        ML.darks_proposal = lambda src, m, **k: got.append(src) or {"text": "ok", "ok": False, "note": "from dark frames"}
+        MP.MapLearnSection._check = lambda self, st: self.bridge.message.emit("proposal", {"text": "ok", "ok": False})
+        for go in (maps.learn_photos, maps.dark_photos):
+            go()
+            assert not maps.learn_btn.isEnabled()
+            t = time.time()
+            while maps.running and time.time() - t < 20:
+                app.processEvents()
+                time.sleep(0.02)
+            assert maps.running is None and maps.learn_btn.isEnabled()
+        assert got == [want, want], got
+        maps.photo_list.item(0).setSelected(True)
+        maps._remove_photos()
+        assert maps.photos == want[1:]
+        maps.put_photos([])
+        assert not maps.capped_btn.isEnabled() and core.load_state()["maplearn_photos"] == []
+    finally:
+        ML.scan, ML.darks_proposal, MP.MapLearnSection._check = real
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+    return "3 lists, 2 folders"
+
+
 @check("notifications: long cleaning, blur checks and map training notify; short or switched-off work doesn't (needs Qt)")
 def _():
     try:

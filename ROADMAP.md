@@ -31,6 +31,7 @@ Needs: a folder of mixed infrared RAWs, some edited.
 - [x] Hotspot checker: tell from test shots at several apertures how strong a lens and filter's hotspot is, and from which aperture. (M, beyond, 1.33)
 - [x] Learn a lens and filter's hotspot from ordinary photos, without test shots. (M, beyond, 1.34)
 - [ ] Learn a lens from the same scene photographed at several apertures on a tripod: the scene cancels out, so the brightness gets as reliable as the colour. (M, beyond)
+- [x] Send photos from the Library to the hotspot, lens and hot-pixel lists. (S, beyond, 1.37)
 - [ ] Infrared light leaks in the camera or lens: find and reduce them. (M, beyond)
 
 Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 and f/22 with one lens, zoom setting and filter; for light leaks, a photo that shows one and a lens-cap shot at the same exposure.

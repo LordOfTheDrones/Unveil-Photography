@@ -169,6 +169,7 @@ class CleanTab(QtWidgets.QWidget):
         ql.addWidget(wrap(self.add_q_btn, self.rm_q_btn, None, self.est_q_btn, self.run_q_btn))
         tabs.addTab(q, "Queue")
         self.hotspot, self.learn = HotspotPanel(self), LearnPanel(self)
+        self._pages = {}
         for panel, name, tip in (
                 (self.hotspot, "Check for a hotspot", "Measure a lens's infrared hotspot on photos of a plain target"),
                 (self.learn, "Learn a lens", "Learn a lens's hotspot and dark corners from ordinary photos")):
@@ -178,6 +179,7 @@ class CleanTab(QtWidgets.QWidget):
             area.setWidget(panel)
             tabs.setTabToolTip(tabs.addTab(area, name), tip)
             panel.flatsMade.connect(lambda: self.main.develop.flats_changed())
+            self._pages[panel] = area
         self.tabs = tabs
         rl.addWidget(tabs, 1)
         split.addWidget(right)
@@ -245,6 +247,15 @@ class CleanTab(QtWidgets.QWidget):
         self.files, n = L.merge_selection(self.files, new)
         self._show_files()
         self.status.emit(f"Added {n} file{'s' if n != 1 else ''}." if n else "No new photos or videos there.")
+
+    def send_to(self, panel, paths):
+        """Photos sent from the Library to a page's list, which is then the open page. Returns how many
+        were new, or None while the page is measuring."""
+        if panel.busy:
+            return None
+        n = panel.add_paths(paths)
+        self.tabs.setCurrentWidget(self._pages[panel])
+        return n
 
     def photos_renamed(self, moved):
         """The Library gave photos other names, {old path: new path}: follow in the lists."""

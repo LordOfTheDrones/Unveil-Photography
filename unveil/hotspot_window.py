@@ -56,6 +56,7 @@ def save_report(parent, folder=""):
 class LensTools:
     """What the windows and the Clean tab's pages have in common: a list of photos, from as many folders as
     you like, what was measured on them, and the flat fields. made: how many flat fields were made."""
+    PAGE = "Check for a hotspot"                   # its name in the Clean tab
     TITLE, HEAD, TEXT = "Check for a hotspot", "Does this lens have an infrared hotspot?", HOW
     PICK, PICK_TIP = "Photos of a plain, evenly lit target", "The photos of the plain target, all apertures together"
     GO, LEARN = "Check", False
@@ -138,12 +139,13 @@ class LensTools:
 
     # ------------------------------------------------------------ the photos
     def add_paths(self, paths):
-        """Files and folders, added to those in the list."""
+        """Files and folders, added to those in the list. Returns how many were new."""
         new = [f for f in L.expand_paths(paths, recursive=True) if f.suffix.lower() in core.PHOTO_EXTS]
         files, n = L.merge_selection(self.files, new)
         self.put_files(files)
         self.note.setText(f"Added {n} photo{'s' if n != 1 else ''}. Click {self.GO} when the list is complete." if n
                           else "No new photos there.")
+        return n
 
     def put_files(self, files):
         self.files = [str(f) for f in files]
@@ -384,6 +386,7 @@ class LensTools:
 
 class LearnTools(LensTools):
     """The same from ordinary photos: what they have in common is the lens (ir_hotspot.learn)."""
+    PAGE = "Learn a lens"
     TITLE, HEAD, TEXT = "Learn from my photos", "Learn this lens's hotspot and dark corners from ordinary photos", LEARN_HOW
     PICK, PICK_TIP = "Ordinary photos taken with one lens and filter", "Different photos taken with this lens and filter"
     GO, LEARN = "Learn", True

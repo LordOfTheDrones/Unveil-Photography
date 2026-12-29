@@ -23,6 +23,14 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.37
+  Send photos from the Library to the lists that measure them
+  - Send to... in the Library (also in the right-click menu) adds the selected photos to Check for a
+    hotspot, Learn a lens or Hot-pixel map training. Send more from other folders as often as you
+    like; the list keeps them all, and the photos' filter tags are used.
+  - Settings > Hot-pixel map training has a list of chosen photos: learn from only those, or use them
+    as dark frames (taken with the lens or body cap on). It still reads whole folders too.
+
 New in 1.36
   Hotspots: much faster, more accurate, and better versions of the flat fields you have
   - Check for a hotspot, Learn from my photos and Make flat fields prepare RAW photos about ten times
@@ -509,7 +517,7 @@ New in 1.7
     Spots hot in most frames become "always hot"; spots that only show up in some
     settings (long exposures, high ISO) become "sometimes hot". Frames with light in
     them are left out. Every camera lives in the same map file (each by its sensor
-    size), so cleaning picks the right one by itself. "Learn from new photos" then
+    size), so cleaning picks the right one by itself. "Learn from the folders" then
     keeps that camera's map up to date like the D90's.
   - Map training also learns from camera JPEGs (their own list, separate from RAW).
   - Night burst: shots at different ISO or shutter speeds (auto ISO) now count by how
@@ -529,7 +537,7 @@ New in 1.6.5
 
 New in 1.6.4
   - Settings > Hot-pixel map training: Unveil can keep the hot-pixel map up to date
-    from your own RAW photos. "Learn from new photos" reads the photos in the chosen
+    from your own RAW photos. "Learn from the folders" reads the photos in the chosen
     folders that it hasn't read before (they are never changed), notes their hot
     photosites, and suggests additions: only spots that keep coming back across
     several shooting sessions, and only if the suggestion also holds up on photos it
