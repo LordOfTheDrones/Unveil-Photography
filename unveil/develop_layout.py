@@ -521,9 +521,12 @@ class LayoutPart:
                              "Pick photos of an evenly lit plain target (white wall, overcast sky through a white "
                              "cloth) shot with the same lens, filter, focal length and aperture"),
                    button("Delete", self.delete_flat, "Forget the chosen flat field")))
-        s.row(button("Check for a hotspot...", self.check_hotspot,
+        s.row(even(2, button("Check for a hotspot...", self.check_hotspot,
                      "Measure how strong your lens's hotspot is with this filter, and from which aperture, on photos of a "
-                     "plain target. It can make the flat fields for all apertures at once"))
+                     "plain target. It can make the flat fields for all apertures at once"),
+                   button("Save report...", self.save_hotspot_report,
+                          "A text file with what the hotspot checks measured and which corrections your photos got, to "
+                          "keep or to send. It has photo names and camera settings, but no pictures")))
 
     # ---- Masks
     def _build_masks(self):

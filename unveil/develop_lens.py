@@ -8,11 +8,12 @@ from pathlib import Path
 from PySide6 import QtWidgets
 
 from . import core
+from . import hotspot_log as HL
 from . import lenses as LN
 from . import library as LB
 from .core import C, R
 from .develop_common import TONE_CURVES, lens_key
-from .hotspot_window import HotspotDialog
+from .hotspot_window import HotspotDialog, save_report
 
 AUTO = "\x01automatic"             # in the flat field list: the one that fits the photo
 
@@ -142,6 +143,8 @@ class LensPart:
                     flat = LN.prepare_extras(p, meta, path).get("flat")
                     img = L.apply_flat(img, flat, float(p.get("flat_strength", 100)) / 100)
                 got = L.find_hotspot(img)
+                if path:
+                    HL.found(path, meta, got)
             except Exception as e:
                 core.alog(f"Develop: finding the hotspot failed: {e}", "error", exc=True)
             self.bridge.message.emit("hotspot", (token, base, got))
@@ -161,6 +164,12 @@ class LensPart:
         self._set_hotspot(hot_size=got["size"], hot_blue=got["blue"], hot_green=got["green"])
         self.status.emit("Hotspot colour removed. " + ("Adjust Brightness if the middle is still too light."
                          if got["even"] else "The photo was hard to measure, so check the result and adjust Colour."))
+
+    def save_hotspot_report(self, *_):
+        path = self.src_info.get("path")
+        said = save_report(self, str(Path(path).parent) if path else "")
+        if said:
+            self.status.emit(said)
 
     def make_flat(self, *_):
         start = str(Path(self.src_info["path"]).parent) if self.src_info.get("path") else ""

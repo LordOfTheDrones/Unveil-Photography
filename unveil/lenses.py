@@ -331,6 +331,8 @@ def make_flat(name, paths, hotpixel_map=None, progress=None, tag=None):
     tmp = f.with_suffix(".tmp.npz")
     np.savez_compressed(tmp, map=fmap, info=json.dumps(info))
     os.replace(tmp, f)
+    from . import hotspot_log as HL
+    HL.flat_made(info, paths, fmap)
     core.alog(f"Flat field '{name}' from {len(imgs)} photos: corners at {corner:.2f} of the centre")
     return info
 

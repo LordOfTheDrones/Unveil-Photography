@@ -6014,6 +6014,8 @@ def _():
         and said.endswith("None at f/2.8."), said
     assert abs(res[2]["picture"][80, 120, 2] - 1.35) < 0.08 and abs(res[2]["picture"][80, 8, 2] - 1) < 0.06, \
         (res[2]["picture"][80, 120], res[2]["picture"][80, 8])
+    only = HT.verdict(dict(gs[1], rows=gs[1]["rows"][1:]))
+    assert only.startswith("Strong hotspot at every aperture measured, f/8 to f/16, strongest at f/16: the middle"), only
     # as strong wide open as stopped down: the lamp, not the lens
     lamp = shots("lamp", {2: {}, 8: {}, 16: {}}, hot=0.15)
     g, = HT.groups([HT.look(p) for p in lamp])
@@ -6210,6 +6212,35 @@ def _():
             HotspotDialog.exec = real
             del w.library._selected
         assert seen == [0, 6], seen
+        # the report: what was measured, which flat fields, and what saving a photo with one did
+        from unveil import batch as BT, hotspot_log as HL
+        BT.render(dv.base, C.merge_params({"flat": name}), [], photo, meta=dv.meta)
+        BT.render(dv.base, C.merge_params({}), [], photo, meta=dv.meta)
+        last = HL.entries()[-1]
+        assert last["what"] == "corrected" and last["settings"]["flat"] == name and last["photo"] == "photo.png"
+        assert last["before"]["green"][0] > 120 and abs(last["after"]["green"][0] - 100) < 4, last
+        ask, QtWidgets.QFileDialog.getSaveFileName = QtWidgets.QFileDialog.getSaveFileName, \
+            staticmethod(lambda *_a, **_k: (str(d / "report.txt"), ""))
+        try:
+            dlg.save_report()
+            dv.save_hotspot_report()
+        finally:
+            QtWidgets.QFileDialog.getSaveFileName = ask
+        text = (d / "report.txt").read_text(encoding="utf-8")
+        assert "Saved report.txt" in dlg.note.text() and str(d) not in text and "see the measurements" not in text
+        for words in ("Strong hotspot from f/16", "Flat field made", "corrected", "w16_0.png (f/16, ISO 100)", "After: red"):
+            assert words in text, words
+        data = [json.loads(x) for x in text.split("for a program to read\n")[1].splitlines()]
+        assert {"check", "flat", "corrected"} <= {x["what"] for x in data}
+        # it doesn't grow for ever, and a damaged line doesn't matter
+        most, HL.MOST = HL.MOST, HL.file().stat().st_size // 2
+        try:
+            with open(HL.file(), "a", encoding="utf-8") as fh:
+                fh.write("{broken\n")
+            HL.add("find", photo="x.png", result=None)
+        finally:
+            HL.MOST = most
+        assert HL.file().stat().st_size < len(text) and HL.entries()[-1]["photo"] == "x.png"
         # closed while it is measuring: nothing breaks
         dlg = HotspotDialog(w, files, "590")
         dlg.reject()

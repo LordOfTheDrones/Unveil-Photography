@@ -3,12 +3,16 @@ how strong the lens's infrared hotspot is and from which aperture, and makes the
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ir_files import plain_reason, write_text
+
 from . import core
+from . import hotspot_log as HL
 from . import hotspots as HT
 from . import library as LB
 from .widgets import Bridge, ScaledImage, accent, button, guard_all, hint, np_to_qimage, wrap
@@ -24,6 +28,23 @@ def pick_photos(parent, start=""):
     files, _ = QtWidgets.QFileDialog.getOpenFileNames(parent, "Photos of a plain, evenly lit target", start,
                                                       f"Photos ({exts});;All files (*)")
     return files
+
+
+def save_report(parent, folder=""):
+    """Ask where, and save what was measured and corrected so far. Returns what to say, "" if cancelled."""
+    text = HL.report()
+    if not text:
+        return "Nothing to report yet: check for a hotspot first, or develop a photo with a correction."
+    out, _ = QtWidgets.QFileDialog.getSaveFileName(
+        parent, "Save the hotspot report", str(Path(folder) / f"Unveil hotspot report {time.strftime('%Y-%m-%d')}.txt"),
+        "Text (*.txt)")
+    if not out:
+        return ""
+    try:
+        write_text(Path(out), text)
+    except OSError as e:
+        return f"The report couldn't be saved: {plain_reason(e, out)}"
+    return f"Saved {Path(out).name}."
 
 
 class HotspotDialog(QtWidgets.QDialog):
@@ -85,6 +106,10 @@ class HotspotDialog(QtWidgets.QDialog):
                                       "the one that fits each photo, and takes off the hotspot and the dark corners"))
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
         bb.addButton(self.make_btn, QtWidgets.QDialogButtonBox.ActionRole)
+        self.report_btn = button("Save report...", self.save_report,
+                                 "A text file with everything that was measured, and which corrections your photos got, "
+                                 "to keep or to send. It has photo names and camera settings, but no pictures")
+        bb.addButton(self.report_btn, QtWidgets.QDialogButtonBox.ActionRole)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         self.bridge = Bridge()
@@ -100,6 +125,7 @@ class HotspotDialog(QtWidgets.QDialog):
     def _ready(self):
         self.pick_btn.setEnabled(not self.busy)
         self.filter_box.setEnabled(not self.busy)
+        self.report_btn.setEnabled(not self.busy)
         self.make_btn.setEnabled(not self.busy and bool(HT.can_make(self.groups)))
         self.bar.setVisible(self.busy)
 
@@ -141,13 +167,25 @@ class HotspotDialog(QtWidgets.QDialog):
                     return
                 shots.append(HT.look(f))
                 send("progress", (i + 1, len(files)))
-            send("measured", (shots, HT.groups(shots, tag)))
+            gs = HT.groups(shots, tag)
+            HL.checked(shots, gs)
+            send("measured", (shots, gs))
         self._run(work)
 
     def _regroup(self, *_):
         shots, tag = self.shots, self.filter_box.currentData()
         if any(not s["tag"] for s in shots):
-            self._run(lambda send: send("measured", (shots, HT.groups(shots, tag))))
+            def work(send):
+                gs = HT.groups(shots, tag)
+                HL.checked(shots, gs)
+                send("measured", (shots, gs))
+            self._run(work)
+
+    def save_report(self, *_):
+        first = self.shots[0]["path"] if self.shots else ""
+        said = save_report(self, str(Path(first).parent) if first else self.start)
+        if said:
+            self.note.setText(said)
 
     def make_flats(self, *_):
         mp = core.load_settings().get("map")

@@ -22,8 +22,9 @@ def look(path):
         s["meta"] = LN.meta_for(path)
         s["tag"] = LB.tags().get(path)
         light, white = HS.light_of(path)
-        s["problem"] = HS.problem(light, white, HS.profile(light)[1])
-        s["light"] = light
+        prof, rough = HS.profile(light)
+        s["problem"] = HS.problem(light, white, rough)
+        s.update(light=light, white=round(white, 4), rough=round(rough, 3), alone=HS.measure(prof, LN.focal35(s["meta"])))
     except Exception as e:
         core.alog(f"Hotspot check: {path}: {e}", "warning", exc=True)
         s["problem"] = plain_reason(e, path)
@@ -50,7 +51,8 @@ def groups(shots, untagged=""):
             good = [s for s in ss if not s["problem"]]
             res = HS.together([s["light"] for s in good], LN.focal35(m)) if good else None
             g["rows"].append({"f": f, "paths": [s["path"] for s in good], "result": res,
-                              "bad": {s["path"]: s["problem"] for s in ss if s["problem"]}})
+                              "bad": {s["path"]: s["problem"] for s in ss if s["problem"]},
+                              "marks": any(s["rough"] > HS.MARKS for s in good)})
         found = [(r["f"], r["result"]) for r in g["rows"] if r["result"] and r["f"]]
         for f, res in HS.across(found):
             next(r for r in g["rows"] if r["f"] == f)["result"] = res
@@ -85,7 +87,9 @@ def verdict(g):
     if res["colour"] >= HS.FAINT:
         c = sorted(range(3), key=lambda i: res["rgb"][i])
         what.append(f"has {res['colour']:.0f}% more {COLOURS[c[2]]} than {COLOURS[c[0]]}")
-    if len(rows) > 1 and worst != first:
+    if len(rows) > 1 and not first and all(level):        # where it starts isn't in these photos
+        out = f"{WORDS[max(level)]} hotspot at every aperture measured, {names[0]} to {names[-1]}, strongest at {names[worst]}"
+    elif len(rows) > 1 and worst != first:
         out = f"Hotspot from {names[first]} ({WORDS[level[first]].lower()}), strongest at {names[worst]}"
     else:
         out = f"{WORDS[max(level)]} hotspot {'at' if len(rows) == 1 else 'from'} {names[first]}"
@@ -100,6 +104,8 @@ def remarks(g):
     out, rows = [], measured(g)
     if any(r["result"]["apart"] > HS.CLEAR for r in rows):
         out.append("The photos of one aperture differ from each other, so the light was probably uneven.")
+    if any(r["marks"] for r in rows):
+        out.append("The target has marks or shadows, which makes Brighter less certain. Colour is more reliable.")
     if any(Path(p).suffix.lower() in (".jpg", ".jpeg") for r in rows for p in r["paths"]):
         out.append("RAW photos measure better: the camera has already changed a JPEG's brightness.")
     if rows and all(len(r["paths"]) < 3 for r in rows):
@@ -134,7 +140,8 @@ def make_flats(gs, hotpixel_map=None, progress=None, stop=None):
             if progress:
                 progress(k + i, n)
         try:
-            made.append(LN.make_flat(flat_name(g, r["f"], {x for x, _i in LN.flats()}), r["paths"], hotpixel_map, step, g["tag"]))
+            name = flat_name(g, r["f"], {x for x, _i in LN.flats()})
+            made.append(LN.make_flat(name, r["paths"], hotpixel_map, step, g["tag"]))
         except Exception as e:
             core.alog(f"Flat field failed: {e}", "error", exc=True)
             failed.append(plain_reason(e, r["paths"][0]))

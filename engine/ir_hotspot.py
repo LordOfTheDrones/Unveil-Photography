@@ -21,6 +21,8 @@ RINGS = 40
 # 0.6 fewer than 1 in 25
 SIZES = np.arange(0.25, 0.61, 0.05)
 FAINT, CLEAR, STRONG = 3.0, 5.0, 15.0    # percent; below FAINT is "none"
+# how uneven the target may be: walls with marks had 0.04 to 0.08, photos of anything else over 0.25
+MARKS, NOT_PLAIN = 0.05, 0.12
 WORDS = ("None", "Faint", "Clear", "Strong")
 
 
@@ -100,7 +102,7 @@ def problem(light, white, rough):
         return "overexposed"
     if float(np.median(light.max(-1))) < 0.004:
         return "too dark"
-    if rough > 0.06:
+    if rough > NOT_PLAIN:
         return "not a plain target"
     return ""
 

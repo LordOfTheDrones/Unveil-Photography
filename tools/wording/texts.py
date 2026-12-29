@@ -37,7 +37,7 @@ GROUPS = [
     ("Develop: Look", "unveil/develop_look unveil/recipe engine/ir_color engine/ir_film engine/ir_ndvi engine/ir_grade"),
     ("Develop: Adjust", "unveil/develop_adjust unveil/develop_raw unveil/develop_noise unveil/develop_hdr "
      "unveil/ai_noise unveil/darktable engine/ir_noise engine/ir_denoise engine/ir_tone engine/ir_hdr engine/ir_gpu"),
-    ("Develop: Crop and lens", "unveil/develop_crop unveil/develop_lens unveil/lenses engine/ir_lens unveil/hotspots unveil/hotspot_window engine/ir_hotspot"),
+    ("Develop: Crop and lens", "unveil/develop_crop unveil/develop_lens unveil/lenses engine/ir_lens unveil/hotspots unveil/hotspot_window unveil/hotspot_log engine/ir_hotspot"),
     ("Develop: Retouch", "unveil/develop_retouch unveil/on_photo engine/ir_retouch engine/ir_fill engine/ir_redeye"),
     ("Develop: Masks", "unveil/develop_masks unveil/develop_smart unveil/smart_masks engine/ir_smart"),
     ("Export", "unveil/export_opts unveil/export_panel engine/ir_export engine/ir_tiff engine/ir_xmp engine/ir_meta"),

@@ -13,7 +13,8 @@ import cv2
 import ir_hdr as HD
 from ir_files import plain_reason, write_picture
 
-from . import ai_noise as NR, core, darktable as DT, develop_store as DS, export_opts as EO, library as LB, smart_masks as SM, video as V
+from . import ai_noise as NR, core, darktable as DT, develop_store as DS, export_opts as EO, hotspot_log as HL, library as LB
+from . import smart_masks as SM, video as V
 from .core import C, H
 
 SAVE_FORMATS = {"TIFF (16-bit)": ".tif", "JPEG": ".jpg", "PNG (16-bit)": ".png"}
@@ -207,6 +208,8 @@ def render(base, params, action_steps, src, headroom=1.0, meta=None, dust=None, 
     ex = extras if extras is not None else LN.prepare_extras(params, meta, src)
     stages = {}
     work = C.prepare(base, params, dust, ex, stages)
+    if HL.is_corrected(params):
+        HL.corrected(src, meta, params, ex.get("flat_note"), base, stages.get("lens", base))
     params = SM.ready_to_render(params, stages.get("lens", base))
     steps = C.build_steps(params, action_steps, headroom)
     h, w = work.shape[:2]

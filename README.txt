@@ -35,6 +35,10 @@ New in 1.33
   - Flat fields now remember their filter. Automatic doesn't choose those you made before for a
     photo with a filter tag: make them again, or choose them by hand as before. Saved edits look
     the same.
+  - 1.33.1: "Save report..." next to Check for a hotspot, and in its window, saves a text file with
+    what was measured on each photo and which correction each saved photo got, before and after.
+    It has photo names and camera settings, but no pictures and no folder names. Walls with a few
+    marks are measured too, with a warning.
 
 New in 1.32
   The sky mask works at night, in the PC program and in Unveil for Android
