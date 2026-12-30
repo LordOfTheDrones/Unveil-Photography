@@ -13161,6 +13161,7 @@ def _():
 
 @check("clean: without a flat field that fits, the nearest one is tried, used only where the hotspot shows, and the log says what is missing")
 def _():
+    import gzip
     import ir_hotspot as HS
     import ir_lens as IL
     from unveil import cleaner_logic as CL, lenses as LN
@@ -13193,8 +13194,15 @@ def _():
                 if kind == "log":
                     said.append(what)
             return said
-        said = clean(output=str(d / "out"))
+        said = clean(output=str(d / "out"), diagnostics=True)
         clean(output=str(d / "plain"), fix_hotspot=False)
+        with gzip.open(next((d / "out").rglob("diagnostics_*.jsonl.gz")), "rt", encoding="utf-8") as fh:
+            head, *recs = map(json.loads, fh)
+        recs = {Path(x["file"]).stem: x for x in recs}
+        assert head["unveil_version"] == core.VERSION and head["fixes_on"] == {"hotspot": True, "light_leak": False}, head
+        assert "of the nearest" in recs["near"]["hotspot_fix"] and recs["near"]["flat_field"] == name and recs["near"]["lens"] == "lens a"
+        assert recs["clean"]["hotspot_fix"] is None and recs["clean"]["flat_field"] == name, "tried, but it didn't show"
+        assert "none was made with this camera and lens" in recs["other"]["hotspot_left"] and "flat_field" not in recs["other"]
         line = {n: next(x for x in said if x.startswith(f"{n}.dng: repaired")) for n in shots}
         assert "of the nearest flat field" in line["near"] and not any("hotspot" in line[n] for n in line if n != "near"), line
         copy = lambda where, n: next((d / where).rglob(f"{n}_clean.tif"))  # noqa: E731

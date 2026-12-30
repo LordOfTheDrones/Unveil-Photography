@@ -175,6 +175,9 @@ def build_args(s, mode="fix", set_global=True):
     if mode == "watch" and s["new_only"]:
         argv.append("--new-only")
     args = H.build_parser().parse_args(argv)
+    from . import core
+    args.unveil_version = core.VERSION   # (for the diagnostics log)
+    args.fixes_on = {"hotspot": bool(s.get("fix_hotspot")), "light_leak": bool(s.get("fix_leaks"))}
     if set_global:                       # only for a real run: checks must not disturb one in progress
         H.ARGS = args
     return args

@@ -1373,6 +1373,7 @@ class DiagLog:
                 "detect_each", "detect_each_iso", "nr", "nr_chroma", "nr_method", "bright", "raw_border", "recursive", "video_samples",
                 "video_motion", "map", "workers")
         header = {"record": "header", "version": 1, "created": stamp, "script_md5": script_md5,
+                  "unveil_version": getattr(args, "unveil_version", None), "fixes_on": getattr(args, "fixes_on", None),
                   "notes": notes or "", "settings": {k: getattr(args, k, None) for k in keep},
                   "maps": {}}
         for key, m in (maps or {}).items():
@@ -1395,6 +1396,7 @@ class DiagLog:
                "seconds": round(float(secs or 0), 2),
                "output": [Path(d).name for d in dst] if isinstance(dst, (list, tuple)) else
                          (Path(dst).name if dst else None)}
+        rec.update(getattr(args, "fix_notes", {}).get(str(f)) or {})         # its lens and filter, and what was decided
         if diag:
             rec.update(diag)
         self.write(rec)
@@ -2634,6 +2636,7 @@ def fix_one(f, maps, args, out_dir):
             diag_raw_after(dg, fr)
             dg["repaired_pixels"] = int(mask.sum())
             dg["intermittent_repaired"] = n_int
+            dg["light_leak_fix"] = fixed[0] or None
             _diag_set(dg)
         fmts = getattr(args, "only_formats", {}).get(str(f)) or raw_formats(args)
         names = {p.suffix.lstrip("."): p.name for p in expected_outputs(f, args, out_dir)}
@@ -2654,6 +2657,8 @@ def fix_one(f, maps, args, out_dir):
             if b > 0 and min(out.shape[:2]) > 4 * b:    # the camera crops them from its JPEGs too
                 out = np.ascontiguousarray(out[b:-b, b:-b])
             fixed.append(FX.take_hotspot(out, todo, args))
+            if dg is not None:
+                dg["hotspot_fix"] = fixed[-1] or None
             if args.nr > 0 or args.nr_chroma > 0:
                 if getattr(args, "nr_method", "pyramid") == "nlm":
                     out = denoise_hq(out, args.nr, args.nr_chroma)

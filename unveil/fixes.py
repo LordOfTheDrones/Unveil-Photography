@@ -30,7 +30,7 @@ class Plan:
         self.hot, self.leaks = bool(s.get("fix_hotspot")), bool(s.get("fix_leaks"))
         self.maps, self.why, self._spots, self.about = {}, {}, {}, {}
         self._leak_maps = LM.maps() if self.leaks else []
-        self.known = {}
+        self.known, self.notes = {}, {}                           # notes: for the diagnostics log
 
     def get(self, path, other=None):
         path = str(path)
@@ -46,6 +46,7 @@ class Plan:
         if not H.is_raw(Path(path)):
             return {}
         meta, todo = LN.meta_for(path) or {}, {}
+        note = self.notes[path] = {"lens": LN.lens_id(meta) or None, "filter": LN.tag_of(path) or None}
         if self.hot:
             key, why = self._spot(meta, path)
             if not key and why != "no hotspot":
@@ -54,8 +55,10 @@ class Plan:
                     todo["near"] = True
             if key:
                 todo["hotspot"] = key
+                note["flat_field"] = json.loads(key)[1 if todo.get("near") else 0]
             else:
                 self.why[path], self.about[path] = why, meta
+                note["hotspot_left"] = why
         leaks = []
         for i in LM.fitting(meta, self._leak_maps):
             much = i["rate"] * (meta.get("exposure") or 0) * (meta.get("iso") or 0) / 100 * BRIGHTER
@@ -69,6 +72,7 @@ class Plan:
             leaks.append((i["file"], min(100.0, much)))
         if leaks:
             todo["leaks"] = leaks
+            note["leak_maps"] = [Path(k).name for k, _most in leaks]
         return todo
 
     def _spot(self, meta, path):
@@ -169,8 +173,8 @@ def put_in(args, s, files=None, stop=None):
         return []
     plan = Plan(s)
     if files is None:
-        args.fixes, args.fix_maps = plan, plan.maps
+        args.fixes, args.fix_maps, args.fix_notes = plan, plan.maps, plan.notes
         return []
     lines = plan.look_at(files, stop)
-    args.fixes, args.fix_maps = plan.for_workers(), plan.maps
+    args.fixes, args.fix_maps, args.fix_notes = plan.for_workers(), plan.maps, plan.notes
     return lines

@@ -38,6 +38,8 @@ New in 1.41
   - What Unveil learned about a lens under the name the camera writes (such as EF35mm f/1.4L USM) stays in use
     after you set that lens to one of your own with the same numbers. Before, those photos were cleaned
     without taking off the hotspot. (1.41.2)
+  - The diagnostics log also has Unveil's version and, for each RAW photo, its lens, filter, the hotspot and
+    light leak fixes that were made, and why a hotspot was left. (1.41.3)
 
 New in 1.40
   Your own lenses, for those a camera doesn't recognise
