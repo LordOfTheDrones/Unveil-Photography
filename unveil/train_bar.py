@@ -7,7 +7,7 @@ from PySide6 import QtWidgets
 
 from . import core
 from . import training as TR
-from .widgets import Bridge, accent, button, wrap
+from .widgets import Bridge, accent, button, in_background, wrap
 
 
 class TrainBar(QtWidgets.QWidget):
@@ -68,7 +68,7 @@ class TrainBar(QtWidgets.QWidget):
                 core.alog(f"Training failed: {e}", "error", exc=True)
                 failed = [str(e)]
             send("done", (ready, made, failed))
-        threading.Thread(target=work, daemon=True, name="train-maps").start()
+        in_background(work, self, "train-maps")
 
     def _on_message(self, kind, payload):
         if kind == "progress":
