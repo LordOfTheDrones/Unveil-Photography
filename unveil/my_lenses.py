@@ -50,6 +50,13 @@ def words(lens):
     return f"{a:g}{f'-{b:g}' if b != a else ''} mm" + (f", f/{f:g}{f'-{g:g}' if g != f else ''}" if f else "")
 
 
+def _widest(focal, widest):
+    """The widest aperture at both ends of the zoom. Without a zoom there is only one (1.4 to 22 was typed as the
+    whole range of the aperture ring)."""
+    f, g = [float(v or 0) for v in widest][:2]
+    return [f, f if f and focal[0] == focal[1] else g]
+
+
 # ------------------------------------------------------------------ what is kept
 class Store:
     def __init__(self, path=None):
@@ -58,10 +65,12 @@ class Store:
         self.lenses, self.photos = [], {}
         for x in d.get("lenses") if isinstance(d.get("lenses"), list) else ():
             try:
-                self.lenses.append({"id": str(x["id"]), "name": str(x["name"]), "focal": [float(v) for v in x["focal"]][:2],
-                                    "widest": [float(v or 0) for v in x["widest"]][:2],
+                focal = [float(v) for v in x["focal"]][:2]
+                self.lenses.append({"id": str(x["id"]), "name": str(x["name"]), "focal": focal,
+                                    "widest": _widest(focal, x["widest"]),
                                     "profile": x["profile"] if isinstance(x.get("profile"), dict) else None,
-                                    "was": [str(n) for n in x.get("was") or ()]})
+                                    "was": [str(n) for n in x.get("was") or ()],
+                                    "recorded": [str(n) for n in x.get("recorded") or ()]})
             except (KeyError, TypeError, ValueError):
                 continue
         ph = d.get("photos")
@@ -92,14 +101,24 @@ class Store:
         with self.lock:
             lens = self.get(id_)
             if lens is None:
-                lens = {"id": uuid.uuid4().hex[:10], "was": []}
+                lens = {"id": uuid.uuid4().hex[:10], "was": [], "recorded": []}
                 self.lenses.append(lens)
             elif lens["name"].lower() != name.lower():       # what it learned is kept under the name it had
                 lens["was"] = [*(n for n in lens["was"] if n != name.lower()), lens["name"].lower()]
-            lens.update(name=name, focal=sorted(focal), widest=[float(v or 0) for v in widest], profile=profile)
+            lens.update(name=name, focal=sorted(focal), widest=_widest(sorted(focal), widest), profile=profile)
             self.lenses.sort(key=lambda x: x["name"].lower())
             self._save()
         return lens
+
+    def also_called(self, lens, name):
+        """A photo set to this lens has this lens name from the camera."""
+        with self.lock:
+            if name not in lens["recorded"]:
+                lens["recorded"] = [*lens["recorded"], name]
+                try:
+                    self._save()
+                except OSError as e:                         # (it is found again in the next photo)
+                    core.alog(f"The camera's name for {lens['name']} wasn't saved: {e}", "warning")
 
     def delete(self, id_):
         with self.lock:
@@ -185,10 +204,23 @@ def _made_from(path):
 
 
 def now_called():
-    """{the name a lens had before: its name now}, both in small letters: what was learned under it is still its own."""
-    s = store()
-    names = {x["name"].lower() for x in s.lenses}
-    return {n: x["name"].lower() for x in s.lenses for n in x["was"] if n not in names}
+    """{another name of a lens: its name now}, all in small letters: the names it had before, and what the camera
+    calls it. What was learned under those is still its own."""
+    lenses = store().lenses
+    names, out = {x["name"].lower() for x in lenses}, {}
+    for x in lenses:
+        for n in x["recorded"]:
+            out[n] = "" if n in out else x["name"].lower()       # (two lenses of the user's: it can't be told which)
+    out = {n: name for n, name in out.items() if name}
+    out.update({n: x["name"].lower() for x in lenses for n in x["was"]})
+    return {n: name for n, name in out.items() if n not in names}
+
+
+def _same_numbers(recorded, lens):
+    """Can the lens the camera recorded be this one, by the numbers in its name? (A camera may also write another
+    lens's name for a manual lens or an adapter.)"""
+    a, b, f, _g = parse(recorded)
+    return bool(a) and [a, b] == lens["focal"] and (not (f and lens["widest"][0]) or f == lens["widest"][0])
 
 
 def by_numbers(lens_range):
@@ -209,6 +241,9 @@ def apply(meta, path):
     if lens is None:
         return meta
     a, b = lens["focal"]
+    name = " ".join(str(meta.get("lens") or "").split()).lower()
+    if name and name != lens["name"].lower() and name not in lens["recorded"] and _same_numbers(name, lens):
+        s.also_called(lens, name)
     recorded = meta.get("focal")
     fits = recorded and a * 0.98 <= recorded <= b * 1.02
     return dict(meta, lens=lens["name"], lens_range=(a, b, *lens["widest"]), lens_by_hand=lens["id"],

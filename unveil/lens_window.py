@@ -84,6 +84,8 @@ class EditLensDialog(QtWidgets.QDialog):
             self._typed.update(self.focal)
         for w in (*self.focal, *self.widest):
             w.valueChanged.connect(lambda v, w=w: self._typed.add(w) if v else self._typed.discard(w))
+        for w in self.focal:                                  # a lens without a zoom has one widest aperture
+            w.valueChanged.connect(lambda _=0: self._one_or_two())
         self.name.textChanged.connect(lambda _="": self._fill_numbers())
         self.bridge = Bridge()
         self.bridge.message.connect(self._on_message)
@@ -91,6 +93,7 @@ class EditLensDialog(QtWidgets.QDialog):
         self.found.currentRowChanged.connect(lambda _=0: self._fill_numbers())
         if self.profile:
             self._fill_numbers()                          # (a lens that was saved without its aperture)
+        self._one_or_two()
         guard_all(self)
         self.resize(600, 560)
         self.name.setFocus()
@@ -105,6 +108,11 @@ class EditLensDialog(QtWidgets.QDialog):
                 w.blockSignals(True)
                 w.setValue(v or 0)
                 w.blockSignals(False)
+        self._one_or_two()
+
+    def _one_or_two(self):
+        a, b = (w.value() for w in self.focal)
+        self.widest[1].setEnabled(bool(b and b != a))
 
     def numbers(self):
         a, b = (w.value() for w in self.focal)

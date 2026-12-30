@@ -13254,6 +13254,41 @@ def _():
             s.delete(x["id"])
 
 
+@check("my lenses: flat fields learned under the camera's own name for a lens still count once the lens is set by hand")
+def _():
+    from unveil import lenses as LN, my_lenses as ML
+    d, s, flat, made = TMP / "samelens", ML.store(), np.ones((8, 12, 3), np.float32), []
+    d.mkdir()
+    fs = [d / f"S{i}.cr3" for i in range(3)]
+    canon = {"camera": "Same cam", "lens": "EF35mm f/1.4L USM", "lens_range": (35.0, 35.0, 0.0, 0.0), "focal": 35.0}
+    for f, m in zip(fs, (dict(canon, fnumber=11.0), dict(canon, fnumber=11.0), dict(canon, lens="EF50mm f/1.8 II", fnumber=11.0))):
+        f.write_bytes(str(f).encode())
+        LN._META[(str(f), f.stat().st_mtime)] = m
+    try:
+        made.append(LN.keep_flat("under the camera's name", flat, dict(canon, fnumber=11.0), "720", fs[:2], (400, 600))["name"])
+        assert LN.choose_flat(LN.meta_for(fs[0]), "720")[0]
+        lens = s.put("EF 35mm f/1.4", (35, 35), (1.4, 22))
+        assert lens["widest"] == [1.4, 1.4], "the whole aperture ring as the widest aperture"
+        s.set([fs[0], fs[2]], lens["id"])
+        m = LN.meta_for(fs[0])
+        assert m["lens"] == "EF 35mm f/1.4" and LN.choose_flat(m, "720")[0], "setting the lens by hand lost its flat fields"
+        assert [i["name"] for i in ML.learned(lens)[0]] == made
+        made.append(LN.keep_flat("under my name", flat, dict(m, fnumber=22.0), "720", fs[:1], (400, 600))["name"])
+        assert LN.choose_flat(dict(LN.meta_for(fs[1]), fnumber=22.0), "720")[0], "a photo that wasn't set doesn't get them"
+        assert LN.meta_for(fs[2])["lens"] == "EF 35mm f/1.4" and ML.Store().get(lens["id"])["recorded"] == ["ef35mm f/1.4l usm"], \
+            "another lens's name was taken for this one"
+        assert LN.lens_id({"lens": "EF50mm f/1.8 II"}) == "ef50mm f/1.8 ii"
+        two = s.put("EF 35mm, second copy", (35, 35), (1.4, 1.4))                 # which of two can't be told
+        s.set([fs[1]], two["id"])
+        LN.meta_for(fs[1])
+        assert LN.lens_id(canon) == "ef35mm f/1.4l usm"
+    finally:
+        for n in made:
+            LN.delete_flat(n)
+        for x in list(s.lenses):
+            s.delete(x["id"])
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

@@ -35,6 +35,9 @@ New in 1.41
   - The log says for which camera, lens, filter, zoom positions and apertures a flat field is missing.
   - Cameras that only write a lens's numbers, such as the Nikon D90: a lens you added with the same numbers
     now counts as the same lens, whether you set it for a photo or not.
+  - What Unveil learned about a lens under the name the camera writes (such as EF35mm f/1.4L USM) stays in use
+    after you set that lens to one of your own with the same numbers. Before, those photos were cleaned
+    without taking off the hotspot. (1.41.2)
 
 New in 1.40
   Your own lenses, for those a camera doesn't recognise
