@@ -29,6 +29,12 @@ LEARN_HOW = ("Choose ordinary photos taken with one lens and filter, the more an
              "grass or walls help most. Test shots of a plain target are more exact, if you can take them.")
 
 
+# what flat fields are used for, once they are made
+USED = ("RAW photos that fit get their hotspot taken off while they are being cleaned (Clean > Options). For photos you don't "
+        "clean, and for the dark corners: open one in Develop, click Retouch, and under Infrared hotspot set Flat field to "
+        "Automatic.")
+
+
 def pick_photos(parent, start="", title="Photos of a plain, evenly lit target"):
     exts = " ".join(f"*{e}" for e in sorted(core.PHOTO_EXTS))
     files, _ = QtWidgets.QFileDialog.getOpenFileNames(parent, title, start,
@@ -131,7 +137,8 @@ class LensTools:
         self.bar.hide()
         lay.addWidget(self.bar)
         self.make_btn = accent(button("Make flat fields", self.make_flats,
-                                      "One for each aperture in the list. With Flat field set to Automatic, Develop uses "
+                                      "One for each aperture in the list. Cleaning takes the hotspot off RAW photos that fit. "
+                                      "With Flat field set to Automatic, Develop uses "
                                       "the one that fits each photo, and takes off the hotspot and the dark corners"))
         self.report_btn = button("Save report...", self.save_report,
                                  "A text file with everything that was measured, and which corrections your photos got, "
@@ -325,8 +332,7 @@ class LensTools:
             if made:
                 self.flatsMade.emit()
             n = len(made)
-            self.note.setText((f"{n} flat field{'s' if n != 1 else ''} made. Choose Flat field > Automatic in Develop > "
-                               "Retouch > Infrared hotspot to use them. " if n else "")
+            self.note.setText((f"{n} flat field{'s' if n != 1 else ''} made. {USED} " if n else "")
                               + (f"Not made: {'; '.join(dict.fromkeys(failed))}" if failed else ""))
         elif kind == "improved":
             made, failed = payload
@@ -334,8 +340,7 @@ class LensTools:
             if made:
                 self.flatsMade.emit()
             n = len(made)
-            self.note.setText((f"{n} improved flat field{'s' if n != 1 else ''} made. Flat field > Automatic uses "
-                               f"{'them' if n != 1 else 'it'}, and the old ones stay. " if n else "" if failed else
+            self.note.setText((f"{n} improved flat field{'s' if n != 1 else ''} made, and the old ones stay. {USED} " if n else "" if failed else
                                "There is nothing to improve: no flat fields that say their lens and aperture, or all "
                                "of them are improved already.")
                               + (f"Not made: {'; '.join(dict.fromkeys(failed))}" if failed else ""))

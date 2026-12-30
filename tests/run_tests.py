@@ -6908,7 +6908,7 @@ def _():
         assert dv.params["flat_auto"] and abs(middle() - was) < 1e-6
         dlg.make_flats()
         wait(lambda: not dlg.busy)
-        assert dlg.made == 2 and "2 flat fields made" in dlg.note.text(), dlg.note.text()
+        assert dlg.made == 2 and "2 flat fields made" in dlg.note.text() and "being cleaned" in dlg.note.text(), dlg.note.text()
         dv.flats_changed()
         wait(lambda: "In use:" in dv.flat_lbl.text())
         assert was > 1.25 and abs(middle() - 1) < 0.03, (was, middle())

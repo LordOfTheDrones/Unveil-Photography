@@ -29,7 +29,7 @@ GROUPS = [
     ("Library: people", "unveil/people unveil/people_window engine/ir_faces"),
     ("Library: map", "unveil/map_view unveil/places"),
     ("Compare and slideshow", "unveil/compare unveil/slideshow unveil/slides"),
-    ("Clean", "unveil/clean_tab unveil/cleaner_logic unveil/dustmap engine/ir_hotpixel_fix"),
+    ("Clean", "unveil/clean_tab unveil/cleaner_logic unveil/fixes unveil/training unveil/train_bar unveil/leakmaps engine/ir_fixes unveil/dustmap engine/ir_hotpixel_fix"),
     ("Review", "unveil/review_tab unveil/review_util engine/ir_focus"),
     ("Develop", "unveil/develop_tab unveil/develop_common unveil/develop_layout unveil/develop_panels "
      "unveil/develop_edits unveil/develop_store unveil/develop_tools unveil/develop_video unveil/edit_history "

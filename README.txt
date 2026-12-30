@@ -43,6 +43,7 @@ New in 1.39
   - The light leak check leaves out photos shorter than half a second and other ordinary photos.
   1.39.1: Unveil no longer crashes when you stop the download of an AI model, or close a window (Rename,
   People, Print, hotspots, Compare, slideshow) while it is still reading photos.
+  1.39.2: after making flat fields, Unveil says that cleaning uses them too, and where to find Automatic.
 
 New in 1.38
   Light leaks: does infrared light get into the camera?
