@@ -13094,6 +13094,101 @@ def _():
         w.close()
 
 
+@check("clean: without a flat field that fits, the nearest one is tried, used only where the hotspot shows, and the log says what is missing")
+def _():
+    import ir_hotspot as HS
+    import ir_lens as IL
+    from unveil import cleaner_logic as CL, lenses as LN
+    d = TMP / "nearflat"
+    (d / "in").mkdir(parents=True)
+    r = (np.arange(HS.RINGS) + 0.5) / HS.RINGS
+    glow = HS._shape(r, 0.3)
+    spot = np.exp(HS.spread(np.stack([k * glow for k in (0.08, 0.10, 0.20)], 1), 96, 144))
+    plain = np.random.default_rng(3).normal(1, 0.004, (96, 144, 3)) * 0.15
+    shots = {"near": (plain * spot, 11.0, 38.0, "Lens A"), "clean": (plain, 11.0, 38.0, "Lens A"), "wide": (plain * spot, 2.0, 35.0, "Lens A"),
+             "zoom": (plain * spot, 22.0, 200.0, "Lens A"), "other": (plain * spot, 22.0, 35.0, "Lens B")}
+    for n, (light, *_more) in shots.items():
+        _small_raw(d / "in" / f"{n}.dng", light)
+    meta = lambda p: dict(zip(("fnumber", "focal", "lens"), shots[Path(p).stem.replace("_clean", "")][1:]),  # noqa: E731
+                          camera="Near cam", exposure=0.01, iso=100)
+    real, cores = LN.meta_for, H.plan_cores
+    LN.meta_for, H.plan_cores = meta, lambda *_: (1, 2)
+    name = ""
+    try:
+        name = LN.keep_flat("near f22", IL.flat_of(np.repeat(-0.3 * r[:, None] ** 2, 3, 1) + np.stack([k * glow for k in (0.08, 0.10, 0.20)], 1),
+                                                   (420, 640)), dict(meta("zoom"), focal=35.0), "", [], (420, 640))["name"]
+        assert not LN.choose_flat(meta("near"), "")[0] and [n for n, _i in LN.nearest_flats(meta("near"), "")] == [name]
+        assert not any(LN.nearest_flats(meta(n), "") for n in ("wide", "zoom", "other")) and not LN.nearest_flats(meta("near"), "720")
+
+        def clean(**k):
+            run, said = CL.Runner(), []
+            run._run(dict(CL.DEFAULTS, input=str(d / "in"), map="", noise="Off", find_training=False, fix_leaks=False, **k), "fix")
+            while not run.q.empty():
+                kind, what = run.q.get()
+                if kind == "log":
+                    said.append(what)
+            return said
+        said = clean(output=str(d / "out"))
+        clean(output=str(d / "plain"), fix_hotspot=False)
+        line = {n: next(x for x in said if x.startswith(f"{n}.dng: repaired")) for n in shots}
+        assert "of the nearest flat field" in line["near"] and not any("hotspot" in line[n] for n in line if n != "near"), line
+        copy = lambda where, n: next((d / where).rglob(f"{n}_clean.tif"))  # noqa: E731
+
+        def blue(where, n):
+            p = HS.profile(HS.light_in(cv2.imread(str(copy(where, n)), -1)[..., ::-1])[0])[0]
+            return float(np.ptp((p - np.median(p[24:30], axis=0))[:4].mean(0)))
+        assert blue("plain", "near") > 0.08 and blue("out", "near") < 0.03, (blue("plain", "near"), blue("out", "near"))
+        assert np.array_equal(cv2.imread(str(copy("plain", "clean")), -1), cv2.imread(str(copy("out", "clean")), -1)), "a photo without it changed"
+        assert H.hotspot_is_off(copy("out", "near")) and not H.hotspot_is_off(copy("out", "clean"))
+        assert any("2 photos have no flat field that fits" in x for x in said), said
+        assert any("2 photos left as they are. Near cam, Lens A, no filter tag" in x and "35 mm f/2 (1)" in x and "200 mm f/22 (1)" in x
+                   for x in said) and any("Lens B" in x and "none was made with this camera and lens" in x for x in said), said
+    finally:
+        LN.meta_for, H.plan_cores = real, cores
+        LN.delete_flat(name)
+
+
+@check("learning a lens: zoom positions near each other count together; a lens set by hand and the same one by its numbers are one")
+def _():
+    from unveil import hotspots as HT, lenses as LN, my_lenses as ML, training as TR
+    assert HT.zooms([18, 20, 21, 24, 28, 35, 200, 0, 18]) == {0: 0, 18: 19.4, 20: 19.4, 21: 19.4, 24: 26, 28: 26, 35: 35, 200: 200}
+    every = HT.zooms(range(18, 201))
+    assert all(abs(np.log(a / b)) < 0.1 for a, b in every.items() if a), "a flat field wouldn't fit the photos it is from"
+    shot = lambda i, mm: {"path": f"z{i}", "tag": "720", "problem": "", "rough": 0, "shape": (400, 600), "slopes": None,  # noqa: E731
+                          "meta": {"camera": "Cam", "lens": "Zoom", "focal": mm, "fnumber": 8.0}}
+    real, HT._learn = HT._learn, lambda good, _m: (None, f"{len(good)} photos")
+    try:
+        gs = HT.groups([shot(i, mm) for i, mm in enumerate((18, 20, 20, 21, 50))], learn=True)
+        assert [(g["focal"], len(g["rows"][0]["paths"])) for g in gs] == [(19.4, 4), (50, 1)] and "18-21 mm" in gs[0]["title"], gs
+        assert gs[0]["rows"][0]["meta"]["focal"] == 19.4
+    finally:
+        HT._learn = real
+    d, before = TMP / "zoomready", TR._read()
+    d.mkdir()
+    try:
+        waiting = {}
+        for i, mm in enumerate((100, 105, 100, 105, 110, 100, 100, 110)):
+            (d / f"{i}.cr3").write_bytes(b"x")
+            waiting[str(d / f"{i}.cr3")] = ["Cam", "zoom", mm, "720", 8.0]
+        TR._write(dict(before, lens=waiting))
+        assert [(g[2], len(ps)) for g, ps in TR.ready()["lens"]] == [(105, 8)], TR.ready()
+    finally:
+        TR._write(before)
+    s = ML.store()
+    nikon = {"camera": "NIKON D90", "lens": None, "lens_range": (18.0, 200.0, 3.5, 5.6)}
+    assert LN.lens_id(nikon) == "18-200-3.5-5.6"
+    x = s.put("AF-S Nikkor 18-200mm", (18, 200))
+    try:
+        assert LN.lens_id(nikon) == LN.lens_id({"lens": "AF-S Nikkor 18-200mm"}) == "af-s nikkor 18-200mm"
+        s.put("Other 18-200mm", (18, 200), (3.5, 6.3))
+        assert LN.lens_id(nikon) == "af-s nikkor 18-200mm", "a lens with other numbers"
+        s.put("Second 18-200mm", (18, 200), (3.5, 5.6))
+        assert LN.lens_id(nikon) == "18-200-3.5-5.6", "two could be it"
+    finally:
+        for x in list(s.lenses):
+            s.delete(x["id"])
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

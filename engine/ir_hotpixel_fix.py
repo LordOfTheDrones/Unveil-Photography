@@ -2495,8 +2495,13 @@ class History:
             pass
 
 
-def _spot_off(args, f):
-    return bool((getattr(args, "fixes", {}).get(str(f)) or {}).get("hotspot"))
+def _spot_off(args, f, said=""):
+    """Was the hotspot taken off this photo? said: the line of the process that cleaned it."""
+    todo = getattr(args, "fixes", {}).get(str(f)) or {}
+    if todo.get("near"):                                     # only that process knows whether it showed
+        import ir_fixes as FX
+        return bool(todo.get("off")) or FX.SPOT_OFF in (said or "")
+    return bool(todo.get("hotspot"))
 
 
 _OFF = {}

@@ -428,6 +428,39 @@ def only_spot(fmap, focal35=None):
     return np.exp(spread(light[:, None] + p - p.mean(1, keepdims=True), *fmap.shape[:2])).astype(np.float32), m
 
 
+SURE = 0.4                        # so much of a hotspot has to show, in every part of the photo
+
+
+def amount(light, spot):
+    """How much of a hotspot (a map from only_spot, of the same lens at another setting) is in a photo, by its colour in
+    the smooth areas: (part, 0 to 1; whether every part of the photo says so). light: from light_in()."""
+    import ir_lens as L
+    s = slopes(light, 1)
+    if s is None:
+        return 0.0, False
+    prof = profile_of(L.turned_as(spot, light.shape))
+    colour = prof[:, 2] - prof[:, 0]
+    if np.ptp(colour) < 0.02:                              # only brighter: a photo can't tell that from its subject
+        return 0.0, False
+    at = (np.arange(RINGS) + 0.5) / RINGS
+    along = np.interp(s[:, 0, 0], at, np.gradient(colour, at))
+    X, y, wt0 = along[:, None] * s[..., 1], s[..., 4], s[..., 5]
+
+    def fit(k):
+        x, v, w0 = X[k], y[k], wt0[k]
+        a, e = 0.0, v - np.median(v, axis=0)
+        for _ in range(30):                                # edges count for less and less
+            size = 0.7 * float(np.median(np.abs(e))) + 1e-3
+            w = w0 / (size ** 2 + e ** 2)
+            xm, vm = (w * x).sum(0) / w.sum(0), (w * v).sum(0) / w.sum(0)
+            a = float((w * (x - xm) * (v - vm)).sum() / max((w * (x - xm) ** 2).sum(), 1e-9))
+            e = v - vm - a * (x - xm)
+        return a
+    side = ((np.arctan2(s[:, 1, 1], s[:, 0, 1]) + np.pi) / (np.pi / 2)).astype(int) % 4
+    whole, parts = fit(slice(None)), [fit(side != k) for k in range(4)]
+    return min(1.0, max(0.0, whole)), min(whole, *parts) >= SURE and max(parts) - min(parts) <= 0.5 * max(1.0, whole)
+
+
 def improved(stops, maps):
     """Flat field maps of one lens and filter at several apertures (0: not known), from the widest, made
     better without their photos: light from one side, dips in the middle and marks go, and their colours are

@@ -126,6 +126,14 @@ def ready():
     by = {}
     for p, g in d["lens"].items():
         by.setdefault(tuple(g), []).append(p)
+    near = {}                                                    # zoom positions close to each other count together
+    for camera, lens, focal, tag, _f in by:
+        near.setdefault((camera, lens, tag), []).append(focal)
+    near = {k: HT.zooms(v) for k, v in near.items()}
+    joined = {}
+    for (camera, lens, focal, tag, f), ps in by.items():
+        joined.setdefault((camera, lens, near[camera, lens, tag][focal], tag, f), []).extend(ps)
+    by = joined
     hot = here(d["hot"])
     lens = [(list(g), ps) for g, ps in ((g, here(ps)) for g, ps in sorted(by.items(), key=str)) if len(ps) >= HS.LEAST]
     return {"hot": hot if len(hot) >= ENOUGH_HOT else [], "lens": lens, "cap": here(d["cap"])}
@@ -189,7 +197,7 @@ def train_lenses(lens, progress=None, stop=None):
     new flat fields; the old ones stay. Returns ([info], [error text])."""
     import ir_lens as L
     made, failed, k, n = [], [], 0, sum(len(ps) for _g, ps in lens)
-    for (_camera, _lens, _focal, tag, f), paths in lens:
+    for (_camera, _lens, focal, tag, f), paths in lens:
         shots = []
         for s in HT.each(HT.look_ordinary, paths, stop):
             shots.append(s)
@@ -203,7 +211,7 @@ def train_lenses(lens, progress=None, stop=None):
             if len(good) < HS.LEAST:
                 done("lens", [s["path"] for s in shots if s["problem"]])
                 continue
-            meta = dict(good[0]["meta"], fnumber=f or None)
+            meta = dict(good[0]["meta"], fnumber=f or None, focal=float(focal))
             prof = HS.learn([s["slopes"] for s in good], LN.focal35(meta))["profile"]
             old, count = _best_flat(meta, tag), len(good)
             was = LN.load_flat(old[0]) if old and old[1].get("learned") else None

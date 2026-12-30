@@ -241,6 +241,11 @@ def lens_id(meta):
         name = " ".join(str(m["lens"]).split()).lower()
         return ML.now_called().get(name, name)
     r = m.get("lens_range")
+    if r and any(r):                                       # one of the user's own lenses, for a camera that only writes numbers
+        from . import my_lenses as ML
+        name = ML.by_numbers(r)
+        if name:
+            return name
     return "-".join(f"{float(x):g}" for x in r) if r and any(r) else ""      # (all 0: a lens without contacts)
 
 
@@ -301,6 +306,25 @@ def choose_flat(meta, tag):
     if abs(stops[best]) <= STOPS_OFF:
         return [at[best]], 0, at[best][0]
     return [], 0, f"none for this lens and filter was made near f/{f:g}"
+
+
+NEAR_STOPS, NEAR_ZOOM = 2.2, 0.4   # a hotspot from a setting this far off (stops; logarithm of the focal length) may show too
+
+
+def nearest_flats(meta, tag):
+    """Flat fields of the same camera, lens and filter from other settings, the nearest first: [(name, info)]. Whether
+    their hotspot is in the photo has to be measured in it (ir_hotspot.amount)."""
+    m, out = meta or {}, []
+    lens, f, focal = lens_id(m), m.get("fnumber"), m.get("focal")
+    if not (lens and focal and m.get("camera")):
+        return []
+    for n, i in flats():
+        if i.get("camera") == m["camera"] and lens_id(i) == lens and (i.get("filter") or "") == (tag or "") and i.get("focal"):
+            zoom = abs(np.log(i["focal"] / focal))
+            stops = abs(2 * np.log2(i["fnumber"] / f)) if f and i.get("fnumber") else 1.0
+            if zoom <= NEAR_ZOOM and stops <= NEAR_STOPS:
+                out.append((zoom / 0.2 + stops, -(i.get("stamp") or 0), n, i))
+    return [(n, i) for _far, _new, n, i in sorted(out, key=lambda x: x[:3])]
 
 
 def tag_of(path):

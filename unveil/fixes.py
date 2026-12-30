@@ -12,8 +12,10 @@ from . import core
 from . import leakmaps as LM
 from . import lenses as LN
 from .core import H
+from .hotspots import full_stop
 
 BRIGHTER = 30                     # photos may be taken in this much stronger light than those a leak map is from
+MOST_TOLD = 10                    # lines in the log about photos that are left alone
 WIDE = 2.7                        # wider than this only a coloured middle counts: dark corners look like a hotspot
 
 
@@ -26,7 +28,7 @@ class Plan:
 
     def __init__(self, s):
         self.hot, self.leaks = bool(s.get("fix_hotspot")), bool(s.get("fix_leaks"))
-        self.maps, self.why, self._spots = {}, {}, {}
+        self.maps, self.why, self._spots, self.about = {}, {}, {}, {}
         self._leak_maps = LM.maps() if self.leaks else []
         self.known = {}
 
@@ -46,10 +48,14 @@ class Plan:
         meta, todo = LN.meta_for(path) or {}, {}
         if self.hot:
             key, why = self._spot(meta, path)
+            if not key and why != "no hotspot":
+                key = self._near(meta, path)
+                if key:
+                    todo["near"] = True
             if key:
                 todo["hotspot"] = key
             else:
-                self.why[path] = why
+                self.why[path], self.about[path] = why, meta
         leaks = []
         for i in LM.fitting(meta, self._leak_maps):
             much = i["rate"] * (meta.get("exposure") or 0) * (meta.get("iso") or 0) / 100 * BRIGHTER
@@ -80,6 +86,19 @@ class Plan:
                 self.maps[key] = spot
         return (key, "") if self._spots[key] else (None, "no hotspot")
 
+    def _near(self, meta, path):
+        """The hotspot of the nearest flat field for this lens and filter, for a photo without one of its own."""
+        for n, _i in LN.nearest_flats(meta, LN.tag_of(path))[:1]:
+            key = json.dumps(["near", n])
+            if key not in self._spots:
+                flat = LN.load_flat(n)
+                spot = HS.only_spot(flat, LN.focal35(meta)) if flat is not None else (None, {"colour": 0})
+                self._spots[key] = spot[0] is not None and spot[1]["colour"] >= HS.FAINT      # (its colour is what is measured)
+                if self._spots[key]:
+                    self.maps[key] = spot[0]
+            return key if self._spots[key] else None
+        return None
+
     def look_at(self, files, stop=None):
         """Decide for all these photos. Returns lines for the log."""
         raws = [str(f) for f in files if H.is_raw(Path(f))]
@@ -93,20 +112,42 @@ class Plan:
         n = lambda k, one, more: f"{k} {one if k == 1 else more}"  # noqa: E731
         out, todo = [], [self.known.get(f) or {} for f in raws]
         if self.hot and raws:
-            k = sum("hotspot" in t for t in todo)
+            k = sum("hotspot" in t and not t.get("near") for t in todo)
             if k:
                 out.append(f"Hotspot: {n(k, 'photo needs', 'photos need')} it taken off.")
-            reasons = {}
-            for f in raws:
-                w = self.why.get(f)
-                if w and w != "no hotspot":
-                    reasons[w] = reasons.get(w, 0) + 1
-            for w, k in sorted(reasons.items(), key=lambda x: -x[1])[:4]:
-                out.append(f"Hotspot: {n(k, 'photo', 'photos')} left as {'it is' if k == 1 else 'they are'} (flat fields: {w}).")
+            k = sum(bool(t.get("near")) for t in todo)
+            if k:
+                out.append(f"Hotspot: {n(k, 'photo has', 'photos have')} no flat field that fits. The nearest one for the lens and "
+                           "filter is tried, and used only where the hotspot shows.")
+            out += self._missing(raws)
         k = sum("leaks" in t for t in todo)
         if k:
             out.append(f"Light leak: {n(k, 'photo is', 'photos are')} checked for it, and it is taken out where it shows.")
         return out
+
+    def _missing(self, raws):
+        """Which photos are left alone, and what is missing for them."""
+        by = {}
+        for f in raws:
+            why, m = self.why.get(f), self.about.get(f) or {}
+            if not why or why == "no hotspot":
+                continue
+            lens = m.get("lens") or ("%g-%g mm lens" % tuple(m["lens_range"][:2]) if any(m.get("lens_range") or ()) else "lens not recorded")
+            what = ", ".join(x for x in (m.get("camera") or "", lens, LN.filter_name(LN.tag_of(f)) or "no filter tag") if x)
+            if "was made near" in why:
+                why = "no flat field near its zoom position and aperture"
+            at = by.setdefault((what, why), {})
+            focal, stop = m.get("focal"), full_stop(m.get("fnumber"))
+            setting = " ".join(x for x in (f"{focal:g} mm" if focal else "", f"f/{stop:g}" if stop else "") if x)
+            at[setting] = at.get(setting, 0) + 1
+        out = []
+        for (what, why), at in sorted(by.items(), key=lambda x: -sum(x[1].values())):
+            k = sum(at.values())
+            most = [f"{s} ({c})" for s, c in sorted(at.items(), key=lambda x: -x[1]) if s]
+            out.append(f"Hotspot: {k} photo{'s' if k != 1 else ''} left as {'they are' if k != 1 else 'it is'}. {what}: {why}."
+                       + (f" Taken at {', '.join(most[:6])}{f' and {len(most) - 6} other settings' if len(most) > 6 else ''}." if most else ""))
+        return out[:MOST_TOLD] + ([f"Hotspot: {len(out) - MOST_TOLD} more lenses or filters without a flat field that fits."]
+                                  if len(out) > MOST_TOLD else [])
 
     def for_workers(self):
         """The decisions as a plain dict, to send to the processes that clean."""

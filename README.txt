@@ -23,6 +23,17 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.41
+  Hotspots without a flat field that fits exactly
+  - Clean tries the nearest flat field for the same camera, lens and filter: up to 2 stops and about a third
+    of the zoom position away. It measures how much of that hotspot is in the photo, takes no more off
+    than the flat field has, and leaves the photo alone when the hotspot doesn't show clearly.
+  - Learn a lens and Train the maps count zoom positions close to each other together (such as 24 to 28 mm), so
+    zoom lenses need far fewer photos.
+  - The log says for which camera, lens, filter, zoom positions and apertures a flat field is missing.
+  - Cameras that only write a lens's numbers, such as the Nikon D90: a lens you added with the same numbers
+    now counts as the same lens, whether you set it for a photo or not.
+
 New in 1.40
   Your own lenses, for those a camera doesn't recognise
   - After an import, the Library asks which lens was used for photos that don't say it. Select the photos of

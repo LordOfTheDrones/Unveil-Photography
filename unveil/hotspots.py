@@ -58,6 +58,22 @@ def full_stop(f):
     return min((1.0, 1.4, 2.0, 2.8, 4.0, 5.6, 8.0, 11.0, 16.0, 22.0, 32.0, 45.0), key=lambda x: abs(math.log(x / f))) if f else 0.0
 
 
+ZOOM = 1.2                        # zoom positions this close (as a factor) are learned together, and one flat field fits them
+
+
+def zooms(focals):
+    """{focal length: the one that stands for it and those near it}. 0 is one that wasn't recorded."""
+    out, run = {}, []
+    for f in [*sorted({x for x in focals if x}), None]:
+        if run and (f is None or f > ZOOM * run[0]):
+            mid = math.sqrt(run[0] * run[-1])
+            fits = max(abs(math.log(x / round(mid))) for x in (run[0], run[-1])) < 0.095         # (lenses.choose_flat: 0.1)
+            out.update(dict.fromkeys(run, round(mid) if fits else round(mid, 1)))
+            run = []
+        run.append(f)
+    return {0: 0, **out}
+
+
 def _learn(good, meta):
     """The result of a row of ordinary photos; None and why not when there are too few."""
     if len(good) < HS.LEAST:
@@ -65,15 +81,28 @@ def _learn(good, meta):
     return HS.learn([s["slopes"] for s in good], LN.focal35(meta)), ""
 
 
+def _span(at, focal):
+    """The zoom positions in a group: "18-20 mm"."""
+    every = {round(float(s["meta"].get("focal") or 0)) for ss in at.values() for s in ss}
+    return f"{min(every)}-{max(every)} mm" if len(every) > 1 else f"{focal} mm"
+
+
 def groups(shots, untagged="", learn=False):
     """The shots by camera, lens, focal length and filter, each with a row per aperture from the widest:
     [{"title", "camera", "lens", "focal", "tag", "rows": [{"f", "paths", "bad": {path: why}, "result" or None}]}].
     untagged: the filter tag to take for photos that have none. learn: the shots are ordinary photos
     (look_ordinary); they are put together by full stops, and "few" says how many more a row needs."""
-    by = {}
+    by, near = {}, {}
+    focal_of = lambda m: round(float(m.get("focal") or 0))  # noqa: E731
+    set_of = lambda s: (s["meta"].get("camera") or "", LN.lens_id(s["meta"]), s["tag"] or untagged)  # noqa: E731
+    if learn:
+        for s in shots:
+            near.setdefault(set_of(s), []).append(focal_of(s["meta"]))
+        near = {k: zooms(v) for k, v in near.items()}
     for s in shots:
         m = s["meta"]
-        key = (m.get("camera") or "", LN.lens_id(m), round(float(m.get("focal") or 0)), s["tag"] or untagged)
+        focal = focal_of(m)
+        key = (m.get("camera") or "", LN.lens_id(m), near[set_of(s)][focal] if learn else focal, s["tag"] or untagged)
         by.setdefault(key, {}).setdefault(
             full_stop(m.get("fnumber")) if learn else round(float(m.get("fnumber") or 0), 1), []).append(s)
     out = []
@@ -81,7 +110,7 @@ def groups(shots, untagged="", learn=False):
         m = next(iter(at.values()))[0]["meta"]
         lens = m.get("lens") or ("%g-%g mm lens" % tuple(m["lens_range"][:2]) if m.get("lens_range") else "")
         g = {"camera": camera, "lens": lens, "focal": focal, "tag": tag, "rows": [], "title": ", ".join(
-            x for x in (lens or "Lens not recorded", f"{focal} mm" if focal else "",
+            x for x in (lens or "Lens not recorded", _span(at, focal) if focal else "",
                         LN.filter_name(tag) or "filter not tagged") if x)}
         rows = [(f, ss, [s for s in ss if not s["problem"]]) for f, ss in sorted(at.items())]
         learned = list(each(lambda r: _learn(r[2], m), rows)) if learn else []
@@ -93,7 +122,7 @@ def groups(shots, untagged="", learn=False):
             g["rows"].append({"f": f, "paths": [s["path"] for s in good], "result": res,
                               "bad": {s["path"]: s["problem"] for s in ss if s["problem"]},
                               "marks": not learn and any(s["rough"] > HS.MARKS for s in good), "few": few,
-                              "meta": dict(good[0]["meta"], fnumber=f) if good else {},
+                              "meta": dict(good[0]["meta"], fnumber=f, **({"focal": float(focal)} if learn and focal else {})) if good else {},
                               "shape": max((s["shape"] for s in good), key=lambda x: x[1]) if learn and good else None})
         if learn:
             rows = [r for r in g["rows"] if r["result"] and r["f"]]

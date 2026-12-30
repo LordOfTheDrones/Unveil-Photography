@@ -1120,7 +1120,7 @@ class Runner:
                     done, total, f, ok, text, secs, dst, dg = payload
                     clock.finished(f, secs, text, dst if ok else None)
                     if ok:
-                        history.record(f, dst, hotspot=H._spot_off(args, f))
+                        history.record(f, dst, hotspot=H._spot_off(args, f, text))
                         cleaned.append(f)
                     else:
                         failed.append(f)

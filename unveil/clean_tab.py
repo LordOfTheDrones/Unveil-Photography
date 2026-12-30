@@ -105,7 +105,8 @@ class CleanTab(QtWidgets.QWidget):
         s = Section("Options", key="clean:options")
         self.spot_chk = QtWidgets.QCheckBox("Take off the lens's hotspot")
         self.spot_chk.setToolTip("RAW files: with the flat field made for the photo's camera, lens, zoom position, filter tag and "
-                                 "aperture, if it shows a hotspot there. Photos without one that fits stay as they are, and a "
+                                 "aperture, if it shows a hotspot there. Without one that fits, the nearest is tried, and used only where "
+                                 "the hotspot shows. Other photos stay as they are, and a "
                                  "DNG keeps its hotspot (Develop takes it off with Flat field > Automatic). The lens's dark "
                                  "corners stay too.")
         self.leak_chk = QtWidgets.QCheckBox("Take out light leaks")

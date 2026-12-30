@@ -191,6 +191,15 @@ def now_called():
     return {n: x["name"].lower() for x in s.lenses for n in x["was"] if n not in names}
 
 
+def by_numbers(lens_range):
+    """The name of the one lens of the user's with these numbers, in small letters, or "". (A Nikon D90 only writes
+    "18-200 mm f/3.5-5.6" for its lenses, so they are the same whether they were set by hand or not.)"""
+    r = [round(float(v or 0), 1) for v in lens_range]
+    fit = [x["name"].lower() for x in store().lenses if [round(v, 1) for v in x["focal"]] == r[:2]
+           and (not x["widest"][0] or [round(v, 1) for v in x["widest"]] == r[2:4])]
+    return fit[0] if len(fit) == 1 else ""
+
+
 # ------------------------------------------------------------------ a photo's lens
 def apply(meta, path):
     """A photo's camera data with the lens that was set for it."""

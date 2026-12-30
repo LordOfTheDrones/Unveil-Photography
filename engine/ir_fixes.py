@@ -2,15 +2,17 @@
 the RAW data, and the lens's infrared hotspot, from the picture made of it. Which photo needs what is
 decided beforehand (unveil/fixes.py). No GUI here.
 
-args.fixes: {file: {"hotspot": key, "leaks": [(key, most)]}}, args.fix_maps: {key: small map}."""
+args.fixes: {file: {"hotspot": key, "near": the map is from another setting of the lens, "leaks": [(key, most)]}}, args.fix_maps: {key: small map}."""
 from __future__ import annotations
 
 import cv2
 import numpy as np
 
+import ir_hotspot as HS
 import ir_leak as LK
 from ir_hotpixel_fix import in_strips, look_up
 
+SPOT_OFF = "hotspot taken off"
 WHITE = 0.95                      # from here on (linear) a photo is overexposed: white has to stay white
 _TABLES = []
 
@@ -42,7 +44,13 @@ def take_hotspot(img, todo, args):
     if not key:
         return ""
     h, w = img.shape[:2]
-    spot = L.turned_as(args.fix_maps[key], img.shape)
+    spot, note = L.turned_as(args.fix_maps[key], img.shape), ""
+    if todo.get("near"):
+        a, sure = HS.amount(HS.light_in(img)[0], spot)
+        todo["off"] = bool(sure)
+        if not sure:
+            return ""
+        spot, note = spot ** a, f" ({100 * a:.0f}% of the nearest flat field's)"
     gain = 1 / np.clip(spot, 0.05, None).astype(np.float32)
     top = np.iinfo(img.dtype).max
     if not _TABLES or _TABLES[0] != top:
@@ -60,4 +68,4 @@ def take_hotspot(img, todo, args):
         lin *= g + (1 - g) * white
         img[a:b] = look_up(cv2.multiply(lin, (65535.0,) * 3 + (0.0,), dtype=cv2.CV_16U), curve)
     in_strips(strip, h)
-    return "hotspot taken off"
+    return SPOT_OFF + note
