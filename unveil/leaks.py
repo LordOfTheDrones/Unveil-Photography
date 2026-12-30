@@ -20,7 +20,10 @@ def look(path):
     try:
         s["meta"] = LN.meta_for(path) or {}
         s["picture"], s["found"], s["problem"] = LK.look(path)
-        if not s["problem"] and s["found"]["level"] > 2 and s["found"]["detail"] > LK.ORDINARY:
+        seconds = s["meta"].get("exposure")
+        if not s["problem"] and seconds and seconds < LK.SHORT:
+            s["problem"] = f"{shutter(seconds)} is too short to show a leak, or this is an ordinary photo"
+        elif not s["problem"] and s["found"]["level"] > 2 and s["found"]["detail"] > LK.ORDINARY:
             s["problem"] = "looks like an ordinary photo, not one with the lens cap on"
     except Exception as e:
         core.alog(f"Light leak check: {path}: {e}", "warning", exc=True)
@@ -98,10 +101,14 @@ def remarks(c):
     return " ".join(out)
 
 
+def shutter(e):
+    return f"{e:g} s" if e >= 0.4 else f"1/{1 / e:.0f} s"
+
+
 def camera_words(m):
     """The zoom position and aperture, and the exposure, of a photo."""
     lens = " ".join(x for x in (f"{m['focal']:g} mm" if m.get("focal") else "", f"f/{m['fnumber']:g}" if m.get("fnumber") else "") if x)
     e = m.get("exposure")
-    shot = ", ".join(x for x in ((f"{e:g} s" if e >= 0.4 else f"1/{1 / e:.0f} s") if e else "",
+    shot = ", ".join(x for x in (shutter(e) if e else "",
                                  f"ISO {m['iso']:g}" if m.get("iso") else "") if x)
     return lens or "No lens", shot or "Not recorded"

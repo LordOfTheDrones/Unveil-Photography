@@ -7,9 +7,10 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import hotspot_log as HL
+from . import leakmaps as LM
 from . import leaks as LS
 from .hotspot_window import LensTools, _Page
-from .widgets import np_to_qimage
+from .widgets import button, hint, np_to_qimage
 
 Qt = QtCore.Qt
 HOW = ("Put the lens cap on and take RAW photos close to a bright light, with long-exposure noise reduction off: 30 seconds "
@@ -29,14 +30,60 @@ class LeakTools(LensTools):
     def _setup(self, lay, tag="", start=""):
         self.cameras = []
         super()._setup(lay, tag, start)
-        for w in (self.filter_lbl, self.filter_box, self.make_btn, self.better_btn):   # (a cap has no filter)
+        for w in (self.filter_lbl, self.filter_box, self.better_btn):       # (a cap has no filter)
             w.hide()
+        self.make_btn.setText("Make leak maps")
+        self.make_btn.setToolTip("Keep where this leak falls. When photos are cleaned, it is taken out of the long exposures that "
+                                 "show it. One map for the camera if the leak is in the body, or else one for each lens and zoom "
+                                 "position. A map that is there already gets better with new photos")
+        self.maps_lbl = hint("")
+        lay.addWidget(self.maps_lbl)
 
     def _can_make(self):
-        return False
+        return LM.can_make(self.cameras)
 
     def _actions(self):
-        return (self.report_btn,)
+        self.drop_btn = button("Delete leak maps...", self.delete_maps, "Cleaning then leaves these leaks in the photos")
+        self._map_words()
+        return self.make_btn, self.drop_btn, self.report_btn
+
+    def _map_words(self):
+        there = LM.maps()
+        self.drop_btn.setEnabled(bool(there) and not self.busy)
+        by = {}
+        for i in there:
+            by.setdefault(i["camera"], []).append(i)
+        self.maps_lbl.setText("Leak maps: " + "; ".join(f"{c}, {LM.words(ii)}" for c, ii in sorted(by.items())) + "."
+                              if by else "No leak maps yet.")
+
+    def _ready(self):
+        super()._ready()
+        if hasattr(self, "drop_btn"):
+            self._map_words()
+
+    def make_flats(self, *_):
+        cameras = self.cameras
+        self.note.setText("Making the leak maps...")
+        self._run(lambda send: send("maps", LM.make(cameras)))
+
+    def _on_message(self, kind, payload):
+        super()._on_message(kind, payload)
+        if kind == "maps":
+            n = len(payload)
+            self.note.setText(f"{n} leak map{'s' if n != 1 else ''} made. Cleaning uses {'them' if n != 1 else 'it'} from now on "
+                              "for long exposures that show the leak."
+                              + (" A leak past the lens cap isn't there without the cap, so most of your photos stay as they are."
+                                 if any(i["where"] != "body" for i in payload) else ""))
+
+    def delete_maps(self, *_):
+        there = LM.maps()
+        n = len(there)
+        if QtWidgets.QMessageBox.question(self, "Delete leak maps", f"Delete {'all ' if n != 1 else 'the '}{n if n != 1 else ''}"
+                                          f"{' ' if n != 1 else ''}leak map{'s' if n != 1 else ''}? Your photos stay as they are.") \
+                != QtWidgets.QMessageBox.Yes:
+            return
+        LM.delete(there)
+        self._map_words()
 
     def _key(self, path, tag):
         return super()._key(path, "")[:2]

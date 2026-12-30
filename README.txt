@@ -23,6 +23,25 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.39
+  Cleaning fixes hot pixels, the lens's hotspot and light leaks in one go
+  - Clean looks at each RAW photo's camera, lens, zoom position, filter tag, aperture and exposure and
+    does only what that photo needs. The log says what was done to it, and why photos were left alone.
+  - The hotspot is taken off when a flat field fits the photo and shows a hotspot at its aperture. The
+    lens's dark corners stay, for Develop. There, Flat field > Automatic knows that the hotspot is gone
+    already, as long as the cleaned copy stays in its output folder. A DNG keeps its hotspot. After
+    cleaning a photo again that you corrected by hand, take back the correction in Develop.
+  - Clean > Light leaks makes leak maps from the lens-cap photos you checked: one for the camera if the
+    leak is in the body, or else one for each lens and zoom position. Cleaning measures how much of the
+    leak is in a photo and takes that out of the RAW data, so out of DNGs too. If that can't be told
+    for certain, the photo stays as it is. A leak past the lens cap isn't there without the cap.
+  - After cleaning, Unveil says which of the photos can train the hot-pixel map, the lens's flat fields or
+    the leak maps, and remembers them until there are enough. Train the maps does it; without that
+    click nothing changes. New flat fields build on what was learned before, and the old ones stay.
+  - All three can be switched off in Clean > Options. Sets that were in the queue already are cleaned as
+    they were set up.
+  - The light leak check leaves out photos shorter than half a second and other ordinary photos.
+
 New in 1.38
   Light leaks: does infrared light get into the camera?
   - Clean > Light leaks measures RAW photos taken with the lens cap on: how strong a leak is, what it

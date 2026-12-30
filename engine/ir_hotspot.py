@@ -406,17 +406,35 @@ def lens_shaped(prof):
     return prof + (A @ x - lum)[:, None]
 
 
+def profile_of(fmap):
+    """A flat field map's profile."""
+    lg = np.log(np.maximum(fmap, 1e-4))
+    lg = (lg + lg[::-1, ::-1]) / 2
+    r = _radius(*lg.shape[:2])
+    p = np.array([np.median(lg[np.abs(r - (k + 0.5) / RINGS) < 0.6 / RINGS + 0.005], axis=0) for k in range(RINGS)])
+    return p - np.median(p[24:30], axis=0)
+
+
+def only_spot(fmap, focal35=None):
+    """The hotspot alone in a flat field map, without the lens's own dark corners: (map or None if there is
+    none to take off, measure()'s result). Its colour goes completely, its brightness as far as the middle
+    stands out."""
+    p = profile_of(fmap)
+    m = measure(p, focal35)
+    if m["colour"] < FAINT and m["bright"] < CLEAR:
+        return None, m
+    at = (np.arange(RINGS) + 0.5) / RINGS
+    light = np.mean([np.log1p(max(v, 0) / 100 * _shape(at, m["size"] / 100)) for v in m["rgb"]], 0)
+    return np.exp(spread(light[:, None] + p - p.mean(1, keepdims=True), *fmap.shape[:2])).astype(np.float32), m
+
+
 def improved(stops, maps):
     """Flat field maps of one lens and filter at several apertures (0: not known), from the widest, made
     better without their photos: light from one side, dips in the middle and marks go, and their colours are
     corrected with each other. As profiles."""
     profs = []
     for m in maps:
-        lg = np.log(np.maximum(m, 1e-4))
-        lg = (lg + lg[::-1, ::-1]) / 2
-        r = _radius(*lg.shape[:2])
-        p = np.array([np.median(lg[np.abs(r - (k + 0.5) / RINGS) < 0.6 / RINGS + 0.005], axis=0) for k in range(RINGS)])
-        profs.append(lens_shaped(p - np.median(p[24:30], axis=0)))
+        profs.append(lens_shaped(profile_of(m)))
     return list(_joined(stops, profs, [1] * len(profs))) if len(profs) >= JOIN and all(stops) else profs
 
 

@@ -33,9 +33,11 @@ Needs: a folder of mixed infrared RAWs, some edited.
 - [ ] Learn a lens from the same scene photographed at several apertures on a tripod: the scene cancels out, so the brightness gets as reliable as the colour. (M, beyond)
 - [x] Send photos from the Library to the hotspot, lens and hot-pixel lists. (S, beyond, 1.37)
 - [x] Infrared light leaks in the camera or lens: find them on photos taken with the lens cap on. (M, beyond, 1.38)
-- [ ] Take a light leak out of a photo with a lens-cap shot at the same exposure. (M, beyond)
+- [x] Take a light leak out of photos, with maps made from lens-cap shots. (M, beyond, 1.39)
+- [x] Cleaning takes out hot pixels, hotspot and light leak in one go, for the photos that need it, and says which photos can train the maps. (L, beyond, 1.39)
+- [ ] Take the hotspot out of DNGs too when cleaning. (M, beyond)
 
-Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 and f/22 with one lens, zoom setting and filter; for light leaks, a photo that shows one and a lens-cap shot at the same exposure.
+Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 and f/22 with one lens, zoom setting and filter; for light leaks, an ordinary long exposure that shows one.
 
 ## Stage 4: Missing editing controls
 

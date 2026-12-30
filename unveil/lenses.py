@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from . import core, programs
-from .core import C
+from .core import C, H
 from ir_files import cant_open
 
 _DB = None
@@ -292,13 +292,30 @@ def flat_for(meta, path):
     return (maps[0] if len(maps) == 1 else L.between(maps[0], maps[1], part)), words
 
 
+def without_spot(flat, meta, path):
+    """A flat field for a cleaned copy whose hotspot was taken off already: only the dark corners are left in it."""
+    import ir_lens as L
+    if flat is None or not path or not H.hotspot_is_off(path):
+        return flat, ""
+    from . import fixes
+    spot = fixes.spot_of(flat, meta or {})
+    if spot is None:
+        return flat, ""
+    rest = flat / spot
+    h, w = rest.shape[:2]
+    return (rest / rest[h // 2 - h // 10:h // 2 + h // 10 + 1, w // 2 - w // 10:w // 2 + w // 10 + 1].reshape(-1, 3).mean(0)
+            ).astype(np.float32), "only the dark corners, because cleaning took the hotspot off"
+
+
 def flat_now(params, meta, path):
     """What the automatic choice comes to at the moment, as text: whatever is kept of a photo that was
-    drawn with it is out of date once this changes. "" with the choice made by hand."""
-    if not (params or {}).get("flat_auto"):
-        return ""
+    drawn with it is out of date once this changes. "" with the choice made by hand of a photo as it was taken."""
+    p = params or {}
+    off = bool((p.get("flat_auto") or p.get("flat")) and path and H.hotspot_is_off(path))
+    if not p.get("flat_auto"):
+        return "hotspot off" if off else ""
     got, part, _words = choose_flat(meta, tag_of(path))
-    return json.dumps([[n, i.get("made"), i.get("stamp")] for n, i in got] + [round(part, 4)])
+    return json.dumps([[n, i.get("made"), i.get("stamp")] for n, i in got] + [round(part, 4)] + ["hotspot off"] * off)
 
 
 def small_photo(path, tag):
@@ -383,6 +400,8 @@ def prepare_extras(params, meta, path=None):
             flat = np.repeat(flat.mean(2, keepdims=True), 3, 2)
     else:
         flat = load_flat(params.get("flat")) if params.get("flat") else None
+    flat, more = without_spot(flat, meta, path)
+    words = "; ".join(x for x in (words, more) if x)
     corr, note = correction(params, meta, flat_on=flat is not None)
     return {"lens": corr, "flat": flat, "focal35": focal35(meta), "lens_note": note, "flat_note": words}
 

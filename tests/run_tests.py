@@ -4195,6 +4195,248 @@ def _():
     return f"10% leak measured as {100 * pic[..., 1].max():.1f}%"
 
 
+def _small_raw(path, light, black=512, white=16383):
+    """A RAW file (DNG) of 640 x 420 that shows light, height x width x 3, 0..1."""
+    import types
+    h, w = 420, 640
+    big = cv2.resize(light.astype(np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
+    cols = np.tile(np.array([[0, 1], [3, 2]], np.uint8), (h // 2, w // 2))
+    m = np.take_along_axis(big, np.array([0, 1, 2, 1])[cols][..., None], 2)[..., 0]
+    m = np.clip(black + m * (white - black) + np.random.default_rng(1).normal(0, 4, (h, w)), 0, white).astype(np.uint16)
+    raw = types.SimpleNamespace(
+        raw_image_visible=m, raw_colors_visible=cols, color_desc=b"RGBG", black_level_per_channel=[black] * 4, white_level=white,
+        camera_whitebalance=[1.0] * 4, daylight_whitebalance=[1.0] * 4, sizes=types.SimpleNamespace(flip=0),
+        rgb_xyz_matrix=np.array([[0.8, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.1, 0.2, 0.7], [0, 0, 0]]))
+    H.write_dng(path, types.SimpleNamespace(raw=raw), path)
+
+
+def _scene(seed, level=0.2):
+    """A small linear picture with a subject: a sky that gets lighter, and dark and bright things."""
+    rng = np.random.default_rng(seed)
+    s = cv2.GaussianBlur(rng.normal(0, 1, (96, 144, 3)).astype(np.float32), (0, 0), 5)
+    s = s / s.std() * 0.1 + cv2.GaussianBlur(rng.normal(0, 1, (96, 144, 1)).astype(np.float32), (0, 0), 2)[..., None] * 0.4
+    return level * np.exp(s + np.linspace(0.3, -0.3, 96)[:, None, None])
+
+
+@check("light leaks: taken out of a photo as strong as they are in it, and never where there is none")
+def _():
+    import ir_leak as LK
+    leak = LK.pattern([_leak(v, x=.8, size=.12, seed=i) for i, v in enumerate((30, 12, 20))])
+    assert leak.max() < 1.25 and leak.min() >= 0
+    off = []
+    for seed in range(6):
+        photo = _scene(seed, 0.07)
+        assert not LK.amount(photo, leak)[1] or LK.amount(photo, leak)[0] < 0.004, LK.amount(photo, leak)
+        a, sure = LK.amount(photo + 0.1 * leak, leak)
+        assert sure, seed
+        off.append(abs(a - 0.1))
+    assert max(off) < 0.015, off
+    assert not LK.amount(_leak(20, x=.1, size=.3), leak)[1]                  # another leak
+    # out of the RAW data itself, up to the noise
+    f = TMP / "leaky.dng"
+    _small_raw(f, _scene(3, 0.05))
+    without = LK.look(f)[0]
+    _small_raw(f, _scene(3, 0.05) + 0.1 * leak)
+    fr = H.RawFrame(f)
+    try:
+        a, sure = LK.amount(LK.small(fr), leak)
+        LK.take_out(fr, leak, a)
+        left = LK.small(fr) - without
+        vis = fr.raw.raw_image_visible
+        assert sure and abs(a - 0.1) < 0.01 and np.abs(left[5:-5, 5:-5]).max() < 0.02, (a, np.abs(left).max())
+        assert vis.min() > 400                                              # nothing below black
+    finally:
+        fr.close()
+    return f"10% found within {100 * max(off):.1f}%"
+
+
+@check("clean: hot pixels, hotspot and light leak in one go, only for the photos that need it, and Develop doesn't repeat it")
+def _():
+    import json
+    import ir_hotspot as HS
+    import ir_leak as LK
+    import ir_lens as IL
+    import types
+    from unveil import cleaner_logic as CL, fixes, leakmaps as LM, lenses as LN, library as LB
+    d = TMP / "onego"
+    (d / "in").mkdir(parents=True)
+    r = (np.arange(HS.RINGS) + 0.5) / HS.RINGS
+    glow, dark = HS._shape(r, 0.3), -0.35 * r ** 2
+    prof = np.stack([dark + k * glow for k in (0.08, 0.10, 0.20)], 1)        # a bluer middle, and dark corners
+    flat = np.exp(HS.spread(prof, 96, 144))
+    leak = LK.pattern([_leak(20, x=.8, size=.12)])
+    sky = np.full((96, 144, 3), 0.15) * flat
+    shots = {"spot": (sky, 1 / 60, 22.0, "Lens A"), "wide": (sky, 1 / 60, 1.4, "Lens A"), "other": (sky, 1 / 60, 22.0, "Lens B"),
+             "long": (_scene(2, 0.05) + 0.1 * leak, 30.0, 22.0, "Lens B"), "clear": (_scene(2, 0.05), 30.0, 22.0, "Lens B")}
+    for n, (light, *_more) in shots.items():
+        _small_raw(d / "in" / f"{n}.dng", light)
+    meta = lambda p: dict(zip(("exposure", "fnumber", "lens"), shots[Path(p).stem.replace("_clean", "")][1:]),  # noqa: E731
+                          camera="Test cam", focal=35.0, iso=800)
+    real, before, cores = LN.meta_for, {i["file"] for i in LM.maps()}, H.plan_cores
+    LN.meta_for, H.plan_cores = meta, lambda *_: (1, 2)
+    made = []
+    try:
+        for f, fmap in ((22.0, flat), (1.4, flat)):
+            made.append(LN.keep_flat(f"one go {f:g}", IL.flat_of(np.log(1) + (prof if f > 2 else np.repeat(prof.mean(1, keepdims=True), 3, 1)),
+                                                               (420, 640)), dict(meta("spot"), fnumber=f), "", [], (420, 640)))
+        cap = {"path": "cap.CR3", "meta": dict(meta("long"), exposure=30.0), "picture": _leak(20, x=.8, size=.12), "problem": "",
+               "found": {"level": 20.0}}
+        assert len(LM.make([{"camera": "Test cam", "where": "one", "shots": [cap]}])) == 1
+        s = dict(CL.DEFAULTS, input=str(d / "in"), output=str(d / "out"), map="", noise="Off", raw_format="TIFF + DNG (both)",
+                 find_training=False)
+
+        def clean(s):
+            run, said = CL.Runner(), []
+            run._run(s, "fix")
+            while not run.q.empty():
+                kind, what = run.q.get()
+                if kind == "log":
+                    said.append(what)
+            return said
+        said = clean(s)
+        assert any("Finished 5" in x for x in said), said
+        line = {n: next(x for x in said if x.startswith(f"{n}.dng: repaired")) for n in shots}
+        assert "hotspot taken off" in line["spot"] and not any("hotspot" in line[n] for n in line if n != "spot"), said
+        assert 9 < float(line["long"].split("light leak of ")[1].split("%")[0]) < 11 and not any("leak" in line[n] for n in line if n != "long"), said
+        assert any(x.startswith("Hotspot: 1 photo needs it") for x in said) and any("3 photos are checked" in x for x in said), said
+        clean(dict(s, output=str(d / "plain"), fix_hotspot=False, fix_leaks=False))
+        copy = lambda where, name: next((d / where).rglob(name))  # noqa: E731
+        read = lambda where, n: cv2.imread(str(copy(where, f"{n}_clean.tif")), -1)[..., ::-1]  # noqa: E731
+
+        def middle(img):
+            p = HS.profile(HS.light_in(img)[0])[0]
+            return (p - np.median(p[24:30], axis=0))[:4].mean(0)
+        was, now = middle(read("plain", "spot")), middle(read("out", "spot"))
+        assert np.ptp(was) > 0.08 and np.ptp(now) < 0.01 and now.mean() < was.mean() - 0.08 and now.mean() > 0.02, (was, now)
+        assert np.array_equal(read("plain", "wide"), read("out", "wide")) and np.array_equal(read("plain", "clear"), read("out", "clear"))
+        # Develop: the flat field of the cleaned copy has only the dark corners left, and the result is the same
+        done, raw = copy("out", "spot_clean.tif"), d / "in" / "spot.dng"
+        assert H.hotspot_is_off(done) and not H.hotspot_is_off(copy("out", "spot_clean.dng")) and not H.hotspot_is_off(copy("out", "wide_clean.tif"))
+        ex = LN.prepare_extras({"flat_auto": True}, meta("spot"), done)
+        full = LN.prepare_extras({"flat_auto": True}, meta("spot"), raw)
+        a = middle(IL.apply_flat(read("out", "spot"), ex["flat"]))
+        b = middle(IL.apply_flat(read("plain", "spot"), full["flat"]))
+        assert "only the dark corners" in ex["flat_note"] and np.abs(a - b).max() < 0.01 and np.abs(a).max() < 0.02, (a, b)
+        auto = {"flat_auto": True}
+        assert LN.flat_now(auto, meta("spot"), done) != LN.flat_now(auto, meta("spot"), raw)
+        assert LN.flat_now({}, {}, done) == LN.flat_now({"flat": "x"}, {}, raw) == ""
+        # cleaned again without it: the copy is as it was
+        clean(dict(s, fix_hotspot=False, skip_existing=False))
+        assert not H.hotspot_is_off(done)
+        # a watched folder decides when a photo arrives
+        args = types.SimpleNamespace()
+        assert fixes.put_in(args, s, None) == [] and args.fixes.get(str(raw))["hotspot"] in args.fix_maps
+        assert args.fixes.get("x.jpg") is None and fixes.put_in(args, dict(s, fix_hotspot=False, fix_leaks=False)) == []
+        # sets queued before 1.39 stay as they were set up
+        CL.queue_path().write_text(json.dumps([{"id": "a", "settings": {"input": "x"}}, {"id": "b", "settings": {"fix_leaks": True}}]))
+        jobs = CL.load_queue()
+        assert [(j["settings"]["fix_hotspot"], j["settings"]["fix_leaks"]) for j in jobs] == [(False, False), (False, True)]
+        assert "light leaks" in CL.job_summary(jobs[1])[2] and "light leaks" not in CL.job_summary(jobs[0])[2]
+    finally:
+        LN.meta_for, H.plan_cores = real, cores
+        CL.queue_path().unlink(missing_ok=True)
+        for i in made:
+            LN.delete_flat(i["name"])
+        LM.delete([i for i in LM.maps() if i["file"] not in before])
+    return "5 RAW photos"
+
+
+@check("clean: which photos can train the maps is kept until there are enough, and training adds to what is known (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    import ir_hotspot as HS
+    import ir_leak as LK
+    from unveil import hotspots as HT, lenses as LN, library as LB, training as TR
+    from unveil.app import MainWindow
+    d = TMP / "train"
+    d.mkdir()
+    names = [f"p{i:02d}.NEF" for i in range(20)] + ["cap.NEF", "untagged.NEF"]
+    for i, n in enumerate(names):
+        (d / n).write_bytes(b"x" * (i + 1))
+    files = [str(d / n) for n in names]
+    real = LN.meta_for, HT.look_ordinary, LK.look, HS.learn
+    number = lambda p: names.index(Path(p).name)  # noqa: E731
+    LN.meta_for = lambda p: dict(camera="Test cam", lens="Prime", focal=35.0, fnumber=8.0 if number(p) % 2 else 16.0, iso=100,
+                                 taken=str(number(p)), exposure=30.0 if "cap" in str(p) else 0.01)
+    HT.look_ordinary = lambda p, t="": {"path": str(p), "meta": LN.meta_for(p), "tag": "720", "shape": (420, 640),
+                                        "slopes": number(p), "problem": "" if number(p) != 3 else "too dark"}
+    LK.look = lambda p: (None, {"level": 20.0, "detail": 0.005, "red": 1.1, "blue": 1.1}, "")
+    r = (np.arange(HS.RINGS) + 0.5) / HS.RINGS
+    curve = lambda k: np.repeat((k * HS._shape(r, 0.3))[:, None], 3, 1)  # noqa: E731
+    learned = []
+
+    def learn(found, _f35=None):
+        learned.append(sorted(found))
+        return {"profile": curve(0.1 if len(learned) == 1 else 0.4)}
+    HS.learn = learn
+    LB.tags().set(files[:-1], "720")
+    TR.file().unlink(missing_ok=True)
+    w = MainWindow()
+    try:
+        TR.look(files[:9])
+        assert TR.words() == "", TR.words()                               # 5 and 3 of an aperture, 9 for the hot pixels
+        TR.look(files[9:16] + files[-2:])
+        ready = TR.ready()
+        assert [(g[-1], len(ps)) for g, ps in ready["lens"]] == [(16.0, 8)] and len(ready["cap"]) == 1, ready
+        assert len(ready["hot"]) == 18 and "f/16 (8)" in TR.words() and "18 new photos" in TR.words(), TR.words()
+        bar = w.clean.train
+        bar.offer(TR.words())
+        assert not bar.isHidden() and "f/16 (8)" in bar.text.text()
+        # the click: a flat field, the lens-cap photos to Light leaks, the rest to the hot-pixel map
+        maps, sent = w.settings_tab.maplearn, []
+        maps.learn_photos = lambda *_: sent.append(list(maps.photos))
+        w.clean.leak.go = lambda: sent.append(list(w.clean.leak.files))
+        bar.go()
+        t = time.time()
+        while bar.busy and time.time() - t < 20:
+            app.processEvents()
+            time.sleep(0.02)
+        flats = [(n, i) for n, i in LN.flats() if i.get("camera") == "Test cam" and i.get("lens") == "Prime"]
+        assert len(flats) == 1 and flats[0][1]["photos"] == 8 and flats[0][1]["learned"] and flats[0][1]["fnumber"] == 16.0, flats
+        assert sent[0] == [files[-2]] and len(sent[1]) == 18 and "1 flat field made" in bar.text.text(), (sent, bar.text.text())
+        # the same photos aren't suggested again; 8 new ones are put together with the 8 from before
+        TR.look(files[:16] + [files[-2]])
+        assert not TR.ready()["lens"] and not TR.ready()["cap"]
+        more = []
+        for i in range(0, 16, 2):
+            p = d / f"q{i}.NEF"
+            p.write_bytes(b"y" * (100 + i))
+            more.append(str(p))
+        names += [Path(p).name for p in more]
+        LN.meta_for = lambda p, was=LN.meta_for: dict(was(p), fnumber=16.0)
+        LB.tags().set(more, "720")
+        TR.look(more)
+        made, failed = TR.train_lenses([x for x in TR.ready()["lens"]])
+        assert not failed and made[0]["photos"] == 16 and made[0]["trained"] == 8 and made[0]["name"] != flats[0][0], (made, failed)
+        mid = HS.profile_of(LN.load_flat(made[0]["name"]))[1].mean()
+        assert abs(mid - 0.25 * HS._shape(r, 0.3)[1]) < 0.02, mid
+        TR.renamed(lambda p: p + "x" if p.endswith("p01.NEF") else None)
+        TR.forget()
+        assert TR.words() == ""
+        # a flat field measured on a plain target isn't replaced by a learned one
+        LN.keep_flat("measured", LN.load_flat(made[0]["name"]), LN.meta_for(more[0]), "720", [], (420, 640))
+        p = d / "z.NEF"
+        p.write_bytes(b"z" * 999)
+        names.append("z.NEF")
+        LB.tags().set([str(p)], "720")
+        TR.look([p])
+        assert str(p) not in TR._read()["lens"] and str(p) in TR._read()["hot"]
+    finally:
+        LN.meta_for, HT.look_ordinary, LK.look, HS.learn = real
+        for n, i in LN.flats():
+            if i.get("lens") == "Prime":
+                LN.delete_flat(n)
+        TR.file().unlink(missing_ok=True)
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+    return "8 photos, then 8 more"
+
+
 @check("Clean tab: Light leaks page says how strong and from where, what is left out, and is in the report (needs Qt)")
 def _():
     try:
@@ -4203,18 +4445,19 @@ def _():
         raise _Skip("PySide6 not installed here")
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     import ir_leak as LK
-    from unveil import hotspot_log as HL, leaks as LS, open_work as OW
+    from unveil import hotspot_log as HL, leakmaps as LM, leaks as LS, open_work as OW
     from unveil.app import MainWindow
     d = TMP / "capped"
     d.mkdir()
     rng = np.random.default_rng(3)
     shots = {"a24.CR3": (_leak(20, x=.8, size=.1), 24.0), "b240.CR3": (_leak(8, x=.1, size=.3), 240.0),
-             "c24.CR3": (_leak(0.01), 24.0), "scene.CR3": (rng.random((96, 144, 3)) * 0.4, 24.0)}
+             "c24.CR3": (_leak(0.01), 24.0), "scene.CR3": (rng.random((96, 144, 3)) * 0.4, 24.0),
+             "short.CR3": (_leak(30), 24.0)}                  # smooth, but at 1/20 s: a photo of the sky
     for n in (*shots, "photo.jpg"):
         (d / n).write_bytes(b"x")
     real = LK._sensor, LS.LN.meta_for
     LK._sensor = lambda p: shots[Path(p).name][0]
-    LS.LN.meta_for = lambda p: dict(camera="Test cam", lens="Zoom", fnumber=5.6, iso=1600, exposure=30.0,
+    LS.LN.meta_for = lambda p: dict(camera="Test cam", lens="Zoom", fnumber=5.6, iso=1600, exposure=0.05 if "short" in str(p) else 30.0,
                                     focal=shots.get(Path(p).name, (0, 24.0))[1])
     w = MainWindow()
     try:
@@ -4228,17 +4471,32 @@ def _():
                 app.processEvents()
                 time.sleep(0.02)
             assert not p.busy
-        assert w.clean.send_to(p, [d]) == 5 and w.clean.tabs.currentWidget().widget() is p
+        assert w.clean.send_to(p, [d]) == 6 and w.clean.tabs.currentWidget().widget() is p
         check(p.files)
         said = p.verdict.text()
         assert said.startswith("Strong light leak: up to 19%") and "a24.CR3" in said and "through the lens cap" in said, said
         assert "infrared" in p.note.text() and "1 photo shows no leak" in p.note.text(), p.note.text()
         rows = [p.file_list.item(i).text() for i in range(p.file_list.count())]
-        assert sum("left out" in r for r in rows) == 2 and any("ordinary photo" in r for r in rows), rows
-        assert p.list.topLevelItem(0).childCount() == 3 and p.make_btn.isHidden() and p.report_btn.isEnabled()
+        assert sum("left out" in r for r in rows) == 3 and any("1/20 s is too short" in r for r in rows) and any("ordinary photo" in r for r in rows), rows
+        assert p.list.topLevelItem(0).childCount() == 3 and p.make_btn.isEnabled() and p.report_btn.isEnabled()
+        # the leak maps: one for each zoom position, and they can be deleted again
+        p.make_btn.click()
+        t = time.time()
+        while p.busy and time.time() - t < 20:
+            app.processEvents()
+            time.sleep(0.02)
+        made = LM.maps("Test cam")
+        assert [(i["focal"], i["photos"]) for i in made] == [(240.0, 1), (24.0, 1)][::1 if made[0]["focal"] > 100 else -1], made
+        assert p.note.text().startswith("2 leak maps made") and "24, 240 mm" in p.maps_lbl.text() and p.drop_btn.isEnabled()
+        ask, QtWidgets.QMessageBox.question = QtWidgets.QMessageBox.question, lambda *a, **k: QtWidgets.QMessageBox.Yes
+        try:
+            p.delete_maps()
+        finally:
+            QtWidgets.QMessageBox.question = ask
+        assert not LM.maps() and p.maps_lbl.text() == "No leak maps yet." and not p.drop_btn.isEnabled()
         assert "Check for light leaks" in HL.report() and "Strong light leak" in HL.report()
         got = OW.look({"tabs": {"Clean": w.clean.open_work()}})["tabs"]["Clean"]
-        assert len(got["leak"]) == 5 and "light leaks" in OW._clean(got)[0]
+        assert len(got["leak"]) == 6 and "light leaks" in OW._clean(got)[0]
         check([str(d / "c24.CR3")])
         assert "No light leak found" in p.verdict.text() and not p.note.text()
         check([str(d / "photo.jpg")])
