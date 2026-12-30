@@ -38,6 +38,7 @@ New in 1.40
     lens in Clean > Learn a lens, and Clean and Develop then choose what belongs to that lens.
   - Manual lenses don't tell the camera the aperture. Choose it with the lens if you remember it. Otherwise
     Unveil learns the lens without it, and uses that for photos without one.
+  - Stars and keywords that another program saved twice within a moment are always read again. (1.40.2)
 
 New in 1.39
   Cleaning fixes hot pixels, the lens's hotspot and light leaks in one go

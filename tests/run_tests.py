@@ -495,7 +495,9 @@ def _():
     assert shown(raw, jpg) == 4 and shown(jpg) == 2
     adobe.write_text(xmp(star(3)))
     assert shown(raw, jpg) == 3 and shown(jpg) == 2
+    clock = adobe.stat().st_mtime_ns
     adobe.write_text(xmp(star(0)))
+    os.utime(adobe, ns=(clock, clock))                     # saved again within one tick of a coarse clock (Windows, memory cards)
     assert KW.outside_rating(raw) == 0 and shown(raw, jpg) == 2, "taken away in Lightroom"
     adobe.write_text(xmp())
     assert shown(raw) == 4, "Adobe's file says nothing about stars"

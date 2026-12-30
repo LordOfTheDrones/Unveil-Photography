@@ -19,6 +19,7 @@ from __future__ import annotations
 import html
 import os
 import re
+import time
 import unicodedata
 from pathlib import Path
 
@@ -133,16 +134,19 @@ def change(text, add=(), remove=()):
 
 
 # ================================================================ from other programs
-_SEEN = {}                        # file -> ((size, time), what was read from it), for this session
+_SEEN = {}                        # file -> ((size, time), what was read from it, whether to rely on it), for this session
+_TICK = 3e9                       # nanoseconds: file times can be this coarse (2 s on memory cards, 16 ms on Windows)
 
 
 def _remember(path, get):
     """get(path), read again only when the file has changed; None if it isn't there."""
     try:
+        clock = time.time_ns()
         st = os.stat(path)
         now, old = (st.st_size, st.st_mtime_ns), _SEEN.get(str(path))
-        if old is None or old[0] != now:
-            old = _SEEN[str(path)] = (now, patiently(lambda: get(path)))
+        if old is None or old[0] != now or not old[2]:
+            # saved only just now: saved once more, it could have the same size and time
+            old = _SEEN[str(path)] = (now, patiently(lambda: get(path)), abs(clock - now[1]) > _TICK)
         return old[1]
     except OSError:
         return None
