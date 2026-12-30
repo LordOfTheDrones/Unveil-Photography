@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- Only to download the models for smart masks, after asking -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- ONNX Runtime wants this for its reports to Microsoft, which are off (see below) -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
     <!-- The screen (MainActivity) is in the ui part -->
     <application
         android:name=".UnveilApp"
@@ -9,5 +12,12 @@
         android:icon="@drawable/icon"
         android:allowBackup="true"
         android:fullBackupContent="@xml/backup"
-        android:dataExtractionRules="@xml/backup_12" />
+        android:dataExtractionRules="@xml/backup_12">
+        <!-- Would start ONNX Runtime's reports to Microsoft with the app: without it they have no way out.
+             UnveilApp.kt switches them off as well -->
+        <provider
+            android:name="ai.onnxruntime.TelemetryInitializer"
+            android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
+            tools:node="remove" />
+    </application>
 </manifest>

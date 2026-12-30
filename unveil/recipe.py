@@ -21,7 +21,7 @@ PER_PHOTO = ("wb", "wb_axes", "temp", "tint", "exposure") + RETOUCH          # k
 LOOK_DETAIL = ("defringe", "defringe_radius", "nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze",
                "tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail",
                "hdr", "hdr_peak", "hdr_boost")
-CAMERA = ("auto_dust", "lens_on", "lens_name", "lens_dist", "lens_tca", "lens_vig", "flat", "flat_strength",
+CAMERA = ("auto_dust", "lens_on", "lens_name", "lens_dist", "lens_tca", "lens_vig", "flat", "flat_auto", "flat_strength",
           "hot_size", "hot_bright", "hot_blue", "hot_green", "mono_raw", "gamut", "nr_method")
 DETAIL = LOOK_DETAIL + CAMERA
 

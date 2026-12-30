@@ -11,7 +11,8 @@ from . import albums as AL
 from . import core
 from . import models as MD
 from . import people as PP
-from .widgets import Bridge, GridDelegate, accent, button, even, flat, guard_all, hbox, hint, np_to_qimage, splitter
+from .widgets import (Bridge, GridDelegate, accent, button, even, flat, guard_all, hbox, hint, in_background,
+                      np_to_qimage, splitter)
 from ir_files import plain_reason
 
 Qt = QtCore.Qt
@@ -182,7 +183,7 @@ class PeopleDialog(QtWidgets.QDialog):
             except Exception as e:
                 core.alog(f"People: the download failed: {e}", "warning")
                 tell("downloaded", str(e))
-        threading.Thread(target=work, daemon=True, name="people-download").start()
+        in_background(work, self, "people-download")
 
     def _on_message(self, kind, payload):
         if kind == "bytes":
@@ -315,7 +316,7 @@ class PeopleDialog(QtWidgets.QDialog):
                 bridge.message.emit("groups", (token, *got))
             except RuntimeError:                        # closed meanwhile
                 pass
-        threading.Thread(target=work, daemon=True, name="people-groups").start()
+        in_background(work, self, "people-groups")
 
     def _icon(self, face):
         if face not in self._icons:

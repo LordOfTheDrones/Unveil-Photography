@@ -815,9 +815,10 @@ def default_params():
         "teq": [0.0] * 7, "teq_smooth": 50, "teq_detail": 50,
         # local adjustments: [{name, on, shapes, range, invert, opacity, mask_blur, exposure, ...}]
         "local": [],
-        # lens (ir_lens): lensfun profile and / or a flat field
+        # lens (ir_lens): lensfun profile and / or a flat field: the one named, or with flat_auto the one that
+        # fits the photo (unveil/lenses.flat_for)
         "lens_on": False, "lens_name": "", "lens_dist": True, "lens_tca": False, "lens_vig": True,
-        "flat": "", "flat_strength": 100,
+        "flat": "", "flat_auto": False, "flat_strength": 100,
         # infrared hotspot by hand (ir_lens.hotspot_map), percent
         "hot_size": 100, "hot_bright": 0, "hot_blue": 0, "hot_green": 0,
         # colours too saturated for sRGB: "soft" keeps their gradients, "clip" cuts them off (edits

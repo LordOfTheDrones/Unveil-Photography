@@ -15,8 +15,8 @@ from ir_files import plain_reason
 
 from . import core, export_opts as EO, printing as P
 from .ai_noise import Stopped
-from .widgets import (COLORS, Bridge, Section, SliderRow, accent, button, guard_all, hbox, hint, np_to_qimage,
-                      scroll_panel, tool_button)
+from .widgets import (COLORS, Bridge, Section, SliderRow, accent, button, guard_all, hbox, hint, in_background,
+                      np_to_qimage, scroll_panel, tool_button)
 
 Qt = QtCore.Qt
 MM = QtGui.QPageSize.Millimeter
@@ -305,8 +305,8 @@ class PrintDialog(QtWidgets.QDialog):
                 core.alog(f"Print: no printers found: {e}", "warning")
                 got = {}, ""
             self._say("printers", got)
-        threading.Thread(target=look, daemon=True, name="printers").start()
-        threading.Thread(target=self._load_pictures, daemon=True, name="print-preview").start()
+        in_background(look, self, "printers")
+        in_background(self._load_pictures, self, "print-preview")
         self.show_page(0)
 
     # ---- layout

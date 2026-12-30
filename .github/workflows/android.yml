@@ -59,7 +59,11 @@ jobs:
           python android/tests/reference.py android/app/src/androidTest/assets
       - name: The screens, with the engine of this computer
         working-directory: android
-        run: gradle --no-daemon --console=plain :ui:testDebugUnitTest
+        run: >-
+          gradle --no-daemon --console=plain
+          -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
+          -Drobolectric.dependency.repo.id=google-mirror
+          :ui:testDebugUnitTest
       - name: Build
         working-directory: android
         run: gradle --no-daemon --console=plain -Pabi=x86_64 :app:assembleRelease :app:assembleReleaseAndroidTest

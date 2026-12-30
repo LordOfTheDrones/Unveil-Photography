@@ -1373,6 +1373,7 @@ class DiagLog:
                 "detect_each", "detect_each_iso", "nr", "nr_chroma", "nr_method", "bright", "raw_border", "recursive", "video_samples",
                 "video_motion", "map", "workers")
         header = {"record": "header", "version": 1, "created": stamp, "script_md5": script_md5,
+                  "unveil_version": getattr(args, "unveil_version", None), "fixes_on": getattr(args, "fixes_on", None),
                   "notes": notes or "", "settings": {k: getattr(args, k, None) for k in keep},
                   "maps": {}}
         for key, m in (maps or {}).items():
@@ -1395,6 +1396,7 @@ class DiagLog:
                "seconds": round(float(secs or 0), 2),
                "output": [Path(d).name for d in dst] if isinstance(dst, (list, tuple)) else
                          (Path(dst).name if dst else None)}
+        rec.update(getattr(args, "fix_notes", {}).get(str(f)) or {})         # its lens and filter, and what was decided
         if diag:
             rec.update(diag)
         self.write(rec)
@@ -2467,10 +2469,11 @@ class History:
         owner = self.owner.get(rel)
         return owner is not None and owner != self.fp(f)
 
-    def record(self, f, dst):
+    def record(self, f, dst, hotspot=False):
+        """hotspot: the lens's hotspot was taken off (of pictures; a DNG keeps it)."""
         if isinstance(dst, (list, tuple)):          # a raw file can have several outputs
             for d in dst:
-                self.record(f, d)
+                self.record(f, d, hotspot)
             return
         fp = self.fp(f)
         if not fp or not dst:
@@ -2482,6 +2485,8 @@ class History:
         import datetime
         e = {"fp": fp, "source": Path(f).name, "output": rel,
              "cleaned": datetime.datetime.now().isoformat(timespec="seconds")}
+        if hotspot and Path(rel).suffix.lower() != ".dng":
+            e["hotspot"] = True
         self.entries[(fp, Path(rel).suffix.lower())] = e
         self.owner[rel] = fp
         try:
@@ -2490,6 +2495,47 @@ class History:
                 fh.write(json.dumps(e) + "\n")
         except OSError:
             pass
+
+
+def _spot_off(args, f, said=""):
+    """Was the hotspot taken off this photo? said: the line of the process that cleaned it."""
+    todo = getattr(args, "fixes", {}).get(str(f)) or {}
+    if todo.get("near"):                                     # only that process knows whether it showed
+        import ir_fixes as FX
+        return bool(todo.get("off")) or FX.SPOT_OFF in (said or "")
+    return bool(todo.get("hotspot"))
+
+
+_OFF = {}
+
+
+def hotspot_is_off(path):
+    """Is this a cleaned copy whose hotspot was taken off when it was cleaned? The output folder knows."""
+    path = Path(os.path.abspath(path))
+    if path.suffix.lower() == ".dng":
+        return False
+    for d in list(path.parents)[:4]:
+        try:
+            st = (d / HISTORY_NAME).stat()
+        except OSError:
+            continue
+        got = _OFF.get(d)
+        if got is None or got[0] != (st.st_mtime_ns, st.st_size):
+            names = {}
+            try:
+                text = (d / HISTORY_NAME).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return False
+            for line in text.splitlines() if '"hotspot"' in text else ():
+                try:
+                    e = json.loads(line)
+                    if "output" in e:
+                        names[e["output"]] = bool(e.get("hotspot"))
+                except Exception:
+                    continue
+            got = _OFF[d] = ((st.st_mtime_ns, st.st_size), {k for k, v in names.items() if v})
+        return path.relative_to(d).as_posix() in got[1]
+    return False
 
 
 def outputs_renamed(moved):
@@ -2583,10 +2629,14 @@ def fix_one(f, maps, args, out_dir):
             except Exception as e:
                 dg = {"kind": "raw", "diag_error": str(e)}
         repair_raw(fr, mask)
+        import ir_fixes as FX
+        todo = FX.of(args, f)
+        fixed = [FX.take_leaks(fr, todo, args)]
         if dg is not None:
             diag_raw_after(dg, fr)
             dg["repaired_pixels"] = int(mask.sum())
             dg["intermittent_repaired"] = n_int
+            dg["light_leak_fix"] = fixed[0] or None
             _diag_set(dg)
         fmts = getattr(args, "only_formats", {}).get(str(f)) or raw_formats(args)
         names = {p.suffix.lstrip("."): p.name for p in expected_outputs(f, args, out_dir)}
@@ -2606,6 +2656,9 @@ def fix_one(f, maps, args, out_dir):
             b = args.raw_border                     # sensor edge rows/cols are much noisier;
             if b > 0 and min(out.shape[:2]) > 4 * b:    # the camera crops them from its JPEGs too
                 out = np.ascontiguousarray(out[b:-b, b:-b])
+            fixed.append(FX.take_hotspot(out, todo, args))
+            if dg is not None:
+                dg["hotspot_fix"] = fixed[-1] or None
             if args.nr > 0 or args.nr_chroma > 0:
                 if getattr(args, "nr_method", "pyramid") == "nlm":
                     out = denoise_hq(out, args.nr, args.nr_chroma)
@@ -2621,7 +2674,9 @@ def fix_one(f, maps, args, out_dir):
         n = int(mask.sum())
         dst = outputs
         meta_note = " (+metadata)" if notes else ""
+        also = "".join(f", {x}" for x in fixed if x)
     else:
+        also = ""
         rgb, info, fr = obj
         if fr:
             fr.close()
@@ -2661,7 +2716,7 @@ def fix_one(f, maps, args, out_dir):
         write_picture(out_dir / f"{f.stem}_mask.png",
                     cv2.dilate(mask.astype(np.uint8) * 255, np.ones((3, 3), np.uint8)))
     shown = " + ".join(p.name for p in dst) if isinstance(dst, list) else dst.name
-    print(f"  {label}: repaired {n} pixels -> {shown}{meta_note}")
+    print(f"  {label}: repaired {n} pixels{also} -> {shown}{meta_note}")
     return dst
 
 
@@ -2908,7 +2963,7 @@ def watch(args, maps, stop=None):
                         print(f"  {p.name}: will retry if the file changes (incomplete copy?)")
                     else:
                         history.fps.pop(str(p), None)          # fingerprint the finished file
-                        history.record(p, dst)
+                        history.record(p, dst, hotspot=_spot_off(args, p))
                 except Exception as e:          # keep watching whatever happens
                     print(f"  {p.name}: failed ({plain_reason(e, p)}); will retry if the file changes")
             t_end = time.time() + args.interval

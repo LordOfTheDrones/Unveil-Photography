@@ -17,11 +17,12 @@ PANEL_MIN = 300                  # the settings on the right are at least this w
 SAVE_FORMATS = {**BT.SAVE_FORMATS, "Layers for GIMP / Krita (.ora)": ".ora"}
 
 
-def lens_key(params, dust):
-    """What the lens-corrected stage (dust, flat field, lens) depends on besides the photo."""
+def lens_key(params, dust, flat=""):
+    """What the lens-corrected stage (dust, flat field, lens) depends on besides the photo.
+    flat: the flat field chosen automatically (lenses.flat_now)."""
     p = params or {}
     return json.dumps([[p.get(k) for k in CAMERA],
-                       [[float(v) for v in d] for d in dust] if p.get("auto_dust") else []], default=str)
+                       [[float(v) for v in d] for d in dust] if p.get("auto_dust") else [], flat], default=str)
 # applying a look keeps the photo's own settings and its camera / lens settings; detail and tone
 # settings are kept only when the look doesn't have its own (built-in looks don't)
 KEEP_ON_LOOK = PER_PHOTO + DETAIL

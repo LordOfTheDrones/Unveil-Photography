@@ -478,16 +478,53 @@ def flat_from(images):
         h, w = f.shape[:2]
         s = FLAT_SIZE / max(h, w)
         small = cv2.resize(f, (max(2, int(round(w * s))), max(2, int(round(h * s)))), interpolation=cv2.INTER_AREA)
-        small = cv2.GaussianBlur(small, (0, 0), max(1.0, 0.04 * FLAT_SIZE))
+        small = cv2.GaussianBlur(small, (0, 0), max(1.0, 0.02 * FLAT_SIZE))
         hh, ww = small.shape[:2]
         c = small[hh // 2 - max(1, hh // 10):hh // 2 + max(1, hh // 10) + 1,
                   ww // 2 - max(1, ww // 10):ww // 2 + max(1, ww // 10) + 1].reshape(-1, 3).mean(0)
-        maps.append(small / np.maximum(c, 1e-6))
+        dim = c < 0.01 * c.max()                       # a channel without light has no shape of its own
+        small[:, :, dim] = small[:, :, [int(c.argmax())]]
+        maps.append(small / np.maximum(np.where(dim, c.max(), c), 1e-6))
     if not maps:
         return None
     shape = maps[0].shape
+    maps = [turned_as(m, shape) for m in maps]
     maps = [m if m.shape == shape else cv2.resize(m, shape[1::-1], interpolation=cv2.INTER_LINEAR) for m in maps]
     return np.median(np.stack(maps), axis=0).astype(np.float32)
+
+
+def evened(flat):
+    """(the flat field without light that was stronger on one side of the target, how strong that was in
+    percent). Little of it is left alone: it can be the lens's own."""
+    import ir_hotspot as HS
+    lg = np.log(np.maximum(flat, 1e-4))
+    much = HS.one_sided(lg)
+    if much <= HS.ONE_SIDED:
+        return flat, much
+    return np.exp((lg + lg[::-1, ::-1]) / 2).astype(np.float32), much
+
+
+def flat_of(profile, shape):
+    """A flat field map from a profile (ir_hotspot.learn), for photos of this shape (height, width)."""
+    import ir_hotspot as HS
+    s = FLAT_SIZE / max(shape[:2])
+    out = np.exp(HS.spread(profile, max(2, round(shape[0] * s)), max(2, round(shape[1] * s))))
+    h, w = out.shape[:2]
+    middle = out[h // 2 - h // 10:h // 2 + h // 10 + 1, w // 2 - w // 10:w // 2 + w // 10 + 1]
+    return (out / middle.reshape(-1, 3).mean(0)).astype(np.float32)
+
+
+def turned_as(flat, shape):
+    """The map turned a quarter when the other one is the other way round."""
+    return flat if (flat.shape[1] >= flat.shape[0]) == (shape[1] >= shape[0]) else np.ascontiguousarray(np.rot90(flat))
+
+
+def between(a, b, part):
+    """The flat field of a setting between those of two others (part 0: a, 1: b)."""
+    b = turned_as(b, a.shape)
+    if b.shape != a.shape:
+        b = cv2.resize(b, a.shape[1::-1], interpolation=cv2.INTER_LINEAR)
+    return np.exp((1 - part) * np.log(np.maximum(a, 1e-3)) + part * np.log(np.maximum(b, 1e-3))).astype(np.float32)
 
 
 def apply_flat(img, flat, strength=1.0):
@@ -495,9 +532,7 @@ def apply_flat(img, flat, strength=1.0):
     if flat is None:
         return img
     h, w = img.shape[:2]
-    fh, fw = flat.shape[:2]
-    if (fw >= fh) != (w >= h):                         # map made the other way round
-        flat = np.ascontiguousarray(np.rot90(flat))
+    flat = turned_as(flat, img.shape)                  # (it may be made the other way round)
     g = 1.0 / np.clip(cv2.resize(flat, (w, h), interpolation=cv2.INTER_CUBIC), 0.05, None)
     if strength < 1:
         g = 1 + (g - 1) * float(strength)
@@ -550,6 +585,28 @@ def _fit_slope(gx, gy, sx, sy, mask):
         e = np.abs(y - a * x)
         wt = 1 / (1 + (e / (np.median(e) * 1.5 + 1e-7)) ** 2)
     return a, float(np.log1p((e / 1e-3) ** 2).mean())
+
+
+def fit_flat(img, flat):
+    """How much of a flat field's colour is in this photo, percent, going by its smooth areas: to tell
+    whether it fits, not how strong to use it (on real skies with clouds it said 60 to 80); None when it can't be told (little colour in the flat field, or nothing smooth in the photo)."""
+    import ir_hotspot as HS
+    light = HS.light_in(img)[0]
+    s = HS.slopes(light)
+    if s is None:
+        return None
+    h, w = light.shape[:2]
+    lg = np.log(np.clip(cv2.resize(turned_as(flat, light.shape), (w, h), interpolation=cv2.INTER_CUBIC), 0.05, None))
+    colour = lg[..., 2] - lg[..., 0]
+    if np.ptp(cv2.GaussianBlur(colour, (0, 0), 3)) < 0.04:
+        return None
+    r = _hot_radius(w, h)
+    prof = np.array([np.median(colour[np.abs(r - q) < 0.02]) for q in np.linspace(0.02, 0.98, 49)])
+    d = np.gradient(cv2.GaussianBlur(prof[:, None], (1, 5), 0, borderType=cv2.BORDER_REPLICATE).ravel(), np.linspace(0.02, 0.98, 49))
+    along = np.interp(s[:, 0, 0], np.linspace(0.02, 0.98, 49), d)
+    y = s[..., 4] - np.median(s[..., 4], axis=0)                       # a sky that changes to one side
+    a, _err = _fit_slope(y[:, 0], y[:, 1], along * s[:, 0, 1], along * s[:, 1, 1], np.ones(len(along), bool))
+    return round(100 * a)
 
 
 def find_hotspot(img):

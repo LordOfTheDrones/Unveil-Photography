@@ -35,7 +35,7 @@ DEFAULTS = {
     "noise": "Normal", "detect_each": False, "detect_each_iso": 1600, "workers": 0, "cpu_cores": 0, "new_only": True,
     "skip_existing": True, "diagnostics": False, "diag_note": "", "drag_drop": True,
     "raw_wb": "As shot (camera)", "layout": "Folder per camera folder", "blur_check": False,
-    "soft_gamut": True,
+    "soft_gamut": True, "fix_hotspot": True, "fix_leaks": True, "find_training": True,
 }
 # How cleaned files are arranged in the output folder (names shown -> script values)
 LAYOUT_CHOICES = {"Folder per camera folder": "folders", "Folder name in file name": "prefix",
@@ -82,7 +82,8 @@ def save_settings(s):
 # ------------------------------------------------------------------ queue
 QUEUE_KEYS = ("input", "output", "map", "recursive", "layout", "raw_format", "raw_wb", "bright_stops", "noise",
               "detect_each", "detect_each_iso", "workers", "cpu_cores", "skip_existing", "diagnostics", "diag_note", "blur_check",
-              "soft_gamut")
+              "soft_gamut", "fix_hotspot", "fix_leaks", "find_training")
+LATER_KEYS = ("fix_hotspot", "fix_leaks", "find_training")       # sets queued before 1.39 are cleaned as they were set up
 
 
 def queue_path():
@@ -91,7 +92,7 @@ def queue_path():
 
 def load_queue():
     jobs = read_json(queue_path(), list, log=alog)
-    return [dict(j, settings=_checked(j["settings"])) for j in jobs
+    return [dict(j, settings=_checked({**dict.fromkeys(LATER_KEYS, False), **j["settings"]})) for j in jobs
             if isinstance(j, dict) and isinstance(j.get("settings"), dict)]
 
 
@@ -131,6 +132,9 @@ def job_summary(job):
         opts.append("one-off pixels")
     elif s.get("detect_each_iso"):
         opts.append(f"one-off pixels at ISO {int(s['detect_each_iso'])}+")
+    fixes = [w for k, w in (("fix_hotspot", "hotspots"), ("fix_leaks", "light leaks")) if s.get(k)]
+    if fixes:
+        opts.append(" and ".join(fixes))
     if s.get("skip_existing"):
         opts.append("skip cleaned")
     if s.get("blur_check"):
@@ -171,6 +175,9 @@ def build_args(s, mode="fix", set_global=True):
     if mode == "watch" and s["new_only"]:
         argv.append("--new-only")
     args = H.build_parser().parse_args(argv)
+    from . import core
+    args.unveil_version = core.VERSION   # (for the diagnostics log)
+    args.fixes_on = {"hotspot": bool(s.get("fix_hotspot")), "light_leak": bool(s.get("fix_leaks"))}
     if set_global:                       # only for a real run: checks must not disturb one in progress
         H.ARGS = args
     return args
@@ -1029,6 +1036,32 @@ class Runner:
             log(f"Blur check failed: {e}")
             alog(f"Blur check failed: {e}", "error", exc=True)
 
+    def fixes(self, args, s, files):
+        """Decide which photos need their hotspot or a light leak taken out. files None: those that arrive."""
+        from . import fixes
+        try:
+            return fixes.put_in(args, s, files, self.stop)
+        except Exception as e:
+            alog(f"Hotspots and light leaks: {e}", "error", exc=True)
+            return [f"Hotspots and light leaks couldn't be looked up: {plain_reason(e)}"]
+
+    def find_training(self, files, log):
+        """Look which of the photos just cleaned can train the maps; the Clean tab then offers it."""
+        from . import training
+        try:
+            raws = [f for f in files if H.is_raw(Path(f))]
+            if not raws:
+                return
+            log(f"Looking which of the {len(raws)} RAW photos can train the maps..." if len(raws) != 1
+                else "Looking if the RAW photo can train the maps...")
+            training.look(raws, self.stop)
+            words = training.words()
+            log(f"Can train the maps: {words}" if words else "Nothing there to train the maps with yet.")
+            self.q.put(("training", words))
+        except Exception as e:
+            log(f"Looking for photos to train the maps failed: {plain_reason(e)}")
+            alog(f"Training photos: {e}", "error", exc=True)
+
     def _run(self, s, mode, final=True):
         """Returns True if the run finished without an error."""
         import contextlib
@@ -1042,6 +1075,7 @@ class Runner:
             out_dir.mkdir(parents=True, exist_ok=True)
             if mode == "watch":
                 log(f"Watching {s['input']} - new photos and videos are cleaned as they arrive.")
+                self.fixes(args, s, None)
                 self.q.put(("watching", True))
                 with contextlib.redirect_stdout(QueueWriter(self.q)):
                     H.watch(args, maps, stop=self.stop)
@@ -1076,6 +1110,8 @@ class Runner:
                 self.q.put(("summary", f"{len(items)} files to clean - about {H.human_time(est)}, "
                                        f"~{H.human_size(out_bytes)} of cleaned files."))
                 return
+            for line in self.fixes(args, s, [it["path"] for it in items]):
+                log(line)
             clock = H.ProgressClock(items, model, n, sizes)
             cleaned, failed = [], []
             dlog = H.DiagLog(out_dir, args, maps, s.get("diag_note", "")) if s.get("diagnostics") else None
@@ -1087,7 +1123,7 @@ class Runner:
                     done, total, f, ok, text, secs, dst, dg = payload
                     clock.finished(f, secs, text, dst if ok else None)
                     if ok:
-                        history.record(f, dst)
+                        history.record(f, dst, hotspot=H._spot_off(args, f, text))
                         cleaned.append(f)
                     else:
                         failed.append(f)
@@ -1117,6 +1153,8 @@ class Runner:
             sizes.save()                                  # ... and how big its outputs get
             if s.get("blur_check") and cleaned and not self.stop.is_set():
                 self.blur_check(cleaned, out_dir, log)
+            if s.get("find_training") and cleaned and not self.stop.is_set():
+                self.find_training(cleaned, log)
             ok = True
         except SystemExit as e:
             log(f"Stopped: {e}")

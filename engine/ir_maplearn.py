@@ -217,14 +217,18 @@ class Store:
 
 
 def list_raws(folders, recursive=True, jpegs=False):
-    """RAW photos (not DNGs, which are usually Unveil's cleaned copies) - and camera JPEGs if asked."""
+    """RAW photos (not DNGs, which are usually Unveil's cleaned copies) - and camera JPEGs if asked.
+    `folders` can hold single photos too."""
     H = _hp()
     out, seen = [], set()
     for d in folders:
         d = Path(d)
-        if not d.is_dir():
+        if d.is_file():
+            it = [d]
+        elif d.is_dir():
+            it = d.rglob("*") if recursive else d.iterdir()
+        else:
             continue
-        it = d.rglob("*") if recursive else d.iterdir()
         for p in it:
             try:
                 if p.is_file() and str(p) not in seen and (
@@ -661,7 +665,7 @@ def darks_proposal(folders, maps, progress=None, stop=None, workers=None, recurs
     ok = bool(added)
     if ok:
         say("\nApplying adds them to the map file. Nothing is removed; the current map is kept as a "
-            "backup and can be restored with Undo. Then use \"Learn from new photos\" with ordinary "
+            "backup and can be restored with Undo. Then use \"Learn from the folders\" with ordinary "
             "photos from the same camera to find the spots that only show up sometimes.")
     elif checked:
         say("\nNothing to add: the map already has these photosites.")

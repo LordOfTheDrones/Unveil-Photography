@@ -125,9 +125,9 @@ def _draw(path, settings, long_side):
         img = RU.fit(img, round(long_side / part), round(long_side / part))
     small_w = img.shape[1]
     ex = {}
-    if params.get("lens_on") or params.get("flat") or params.get("persp_v") or params.get("persp_h") \
+    if params.get("lens_on") or params.get("flat") or params.get("flat_auto") or params.get("persp_v") or params.get("persp_h") \
             or params.get("local"):
-        ex = LN.prepare_extras(params, LN.meta_for(path))
+        ex = LN.prepare_extras(params, LN.meta_for(path), path)
     work = C.to_float(C.prepare(img, dict(params, spots=[s for s in params.get("spots") or [] if s.get("kind") in ("fill", "eye")]), (), ex))
     steps = C.build_steps(params, settings.get("steps") or [], headroom)
     full_w, full_h = (max(1, round(n * w / small_w)) for n in work.shape[1::-1])
@@ -146,7 +146,16 @@ def _cache_file(got, thumb_dir, name=None):
         st = os.stat(src)
     except OSError:
         return None
-    what = json.dumps([s.get("params"), s.get("steps"), str(_raw_wb(s))], sort_keys=True, default=str)
+    auto = ""
+    if (s.get("params") or {}).get("flat_auto"):                  # another flat field may fit by now
+        from . import lenses as LN
+        auto = LN.flat_now(s["params"], LN.meta_for(src), src)
+    if (s.get("params") or {}).get("lens_on"):                    # another lens may have been set
+        from . import my_lenses as ML
+        mine = ML.store().of(src)
+        lens = ML.store().get(mine["lens"]) if mine else None
+        auto += json.dumps([mine, lens and lens["profile"]], sort_keys=True, default=str) if lens else ""
+    what = auto + json.dumps([s.get("params"), s.get("steps"), str(_raw_wb(s))], sort_keys=True, default=str)
     key = f"{os.path.normcase(os.path.abspath(name or src))}|{st.st_size}|{int(st.st_mtime)}|{RU.TW}x{RU.TH}|ir{VERSION}|{what}"
     return Path(thumb_dir) / (hashlib.md5(key.encode("utf-8")).hexdigest() + ".jpg")
 

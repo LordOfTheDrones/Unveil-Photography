@@ -26,12 +26,21 @@ Needs: a folder of mixed infrared RAWs, some edited.
 
 ## Stage 3: Hotspots
 
-- [ ] Pick the flat field automatically from camera, lens, aperture and filter tag. (S)
+- [x] Pick the flat field automatically from camera, lens, aperture and filter tag. (S, 1.33)
 - [x] Manual hotspot correction for photos without calibration shots: size, brightness and colour, with a button that measures the colour from the photo. (M, beyond)
-- [ ] Hotspot checker: tell from test shots at several apertures how strong a lens and filter's hotspot is, and from which aperture. (M, beyond)
-- [ ] Infrared light leaks in the camera or lens: find and reduce them. (M, beyond)
+- [x] Hotspot checker: tell from test shots at several apertures how strong a lens and filter's hotspot is, and from which aperture. (M, beyond, 1.33)
+- [x] Learn a lens and filter's hotspot from ordinary photos, without test shots. (M, beyond, 1.34)
+- [ ] Learn a lens from the same scene photographed at several apertures on a tripod: the scene cancels out, so the brightness gets as reliable as the colour. (M, beyond)
+- [x] Send photos from the Library to the hotspot, lens and hot-pixel lists. (S, beyond, 1.37)
+- [x] Infrared light leaks in the camera or lens: find them on photos taken with the lens cap on. (M, beyond, 1.38)
+- [x] Take a light leak out of photos, with maps made from lens-cap shots. (M, beyond, 1.39)
+- [x] Cleaning takes out hot pixels, hotspot and light leak in one go, for the photos that need it, and says which photos can train the maps. (L, beyond, 1.39)
+- [x] Your own lenses, for those a camera doesn't recognise: asked for after an import, with a search for a profile, and each learned by itself. (M, beyond, 1.40)
+- [x] Cleaning takes off a hotspot without a flat field for the exact zoom position and aperture, by measuring how much of the nearest one is in the photo. (M, beyond, 1.41)
+- [ ] Take the hotspot out of DNGs too when cleaning. (M, beyond)
+- [ ] Check the hotspot cleaning on ordinary outdoor photos (f/8 to f/22), the RAW next to its cleaned copy, and adjust it if needed. So far it was measured on evenly lit walls and skies, and the walls were also used to learn the flat fields. (S, asked for by Nemo for a future pass on cleaning)
 
-Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 and f/22 with one lens, zoom setting and filter; for light leaks, a photo that shows one and a lens-cap shot at the same exposure.
+Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 and f/22 with one lens, zoom setting and filter; for light leaks, an ordinary long exposure that shows one.
 
 ## Stage 4: Missing editing controls
 
@@ -58,6 +67,7 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [x] Customisable shortcuts (S-M)
 - [x] After a crash of Unveil or the computer, offer to restore the open work in the tabs (M, 1.26)
 - [ ] Restore, later: windows that were open on top of the tabs (Print, Rename, People), the zoom, and going on by itself with cleaning or developing that was cut off (M)
+- [ ] Filter the Library by lens and filter tag: a search that finds them, and toggles to show or hide each lens and filter, also combined. (M, asked for by Nemo for a future pass)
 
 ## Optional extras
 

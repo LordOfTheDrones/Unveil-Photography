@@ -5,6 +5,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
+import android.system.Os
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.PyApplication
@@ -17,6 +18,13 @@ import java.nio.ByteOrder
 
 class UnveilApp : PyApplication(), HasModel {
     override val model by lazy { Model(this) { PythonEngine(this) } }
+
+    /** Runs before anything else in the app. ONNX Runtime reports to Microsoft how it is used, unless this
+     *  is set when it loads. (Its part that starts with the app is taken out in the manifest.) */
+    override fun attachBaseContext(base: Context) {
+        Os.setenv("ORT_DISABLE_TELEMETRY", "1", true)
+        super.attachBaseContext(base)
+    }
 }
 
 /** What the engine tells how far it is (report_to in unveil_phone.py). */
@@ -29,7 +37,7 @@ class Progress(private val told: (Float) -> Unit, private val stopping: () -> Bo
 /** Runs the AI models of the smart masks, for run_models_with in unveil_phone.py. */
 @Suppress("unused")
 class Models {
-    fun load(path: String) = Loaded(OrtEnvironment.getEnvironment().createSession(path,
+    fun load(path: String) = Loaded(OrtEnvironment.getEnvironment().apply { setTelemetry(false) }.createSession(path,
         OrtSession.SessionOptions().apply { setIntraOpNumThreads(4) }))
 }
 

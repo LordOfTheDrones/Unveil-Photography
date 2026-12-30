@@ -135,6 +135,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         self.bridge = Bridge()
         self.bridge.message.connect(self._on_message)
         photo_hub().skinChanged.connect(self._fill_history)
+        photo_hub().looksChanged.connect(self._refit_flat)
         self.req = None
         self.req_lock = threading.Lock()
         self.req_event = threading.Event()
@@ -432,12 +433,12 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                 except Exception as e:
                     core.alog(f"Develop: dust map not used for {path}: {e}", "warning")
                     dust = []
-                extras = LN.prepare_extras(prep_params, meta)
+                extras = LN.prepare_extras(prep_params, meta, path)
                 stages = {}
                 work = C.prepare(img, prep_params, dust if prep_params.get("auto_dust") else [], extras, stages)
                 info["_base"], info["_dust"] = img, dust
                 info["_base_lc"] = stages.get("lens", img)
-                info["_lc_key"] = lens_key(prep_params, dust)
+                info["_lc_key"] = lens_key(prep_params, dust, LN.flat_now(prep_params, meta, path))
                 info["_meta"], info["_extras"] = meta, extras
                 info["_nlf"] = LN.noise_model(stages.get("lens", img), meta)   # before spots and crop
                 self.bridge.message.emit("loaded", (token, work, info, analysis_of(work), time.time() - t0))
@@ -817,7 +818,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         """Spots, dust, crop, then the look at full size; saved as f (.ora: layers)."""
         f = Path(f)
         p = job["params"]
-        extras = LN.prepare_extras(p, job.get("meta") or {})
+        extras = LN.prepare_extras(p, job.get("meta") or {}, job.get("src") or src)
         info = {}
         out = BT.render(job["base"], p, job.get("action_steps") or [], job.get("src") or src,
                         job.get("headroom", 1.0), meta=job.get("meta") or {}, dust=job["dust"],
@@ -862,7 +863,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             p["crop"] = [0, 0, 1, 1]
         self.autosave_timer.start()
         meta = dict(self.meta)
-        key = lens_key(p, self.dust_spots)
+        path = self.src_info.get("path")
+        key = lens_key(p, self.dust_spots, LN.flat_now(p, meta, path))
         # same camera settings: the lens-corrected photo and its noise model are kept,
         # only spots and straighten / crop are redone
         cached = (self.base_lc, self.nlf) if (key == self._lc_key and self.base_lc is not None
@@ -872,7 +874,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             if token != self.prep_token:
                 return                                   # a newer change is on its way
             try:
-                extras = LN.prepare_extras(p, meta)
+                extras = LN.prepare_extras(p, meta, path)
                 stages = {}
                 if cached is not None:
                     lc, nlf = cached

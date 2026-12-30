@@ -22,14 +22,14 @@ LINE = 118                                         # the longest line written in
 GROUPS = [
     ("Main window and start-up", "unveil/app unveil/boot unveil/python_screen unveil/pythons unveil/restore_window "
      "unveil/open_work unveil/notify unveil/skin_menu unveil/skins unveil/core Unveil.pyw"),
-    ("Library", "unveil/library_tab unveil/library unveil/foldertree unveil/ir_thumbs unveil/batch unveil/batch_dialog "
+    ("Library", "unveil/library_tab unveil/my_lenses unveil/lens_window unveil/library unveil/foldertree unveil/ir_thumbs unveil/batch unveil/batch_dialog "
      "unveil/edit_copy"),
     ("Library: albums and keywords", "unveil/album_list unveil/albums unveil/keyword_panel unveil/keywords"),
     ("Library: rename", "unveil/rename unveil/rename_dialog"),
     ("Library: people", "unveil/people unveil/people_window engine/ir_faces"),
     ("Library: map", "unveil/map_view unveil/places"),
     ("Compare and slideshow", "unveil/compare unveil/slideshow unveil/slides"),
-    ("Clean", "unveil/clean_tab unveil/cleaner_logic unveil/dustmap engine/ir_hotpixel_fix"),
+    ("Clean", "unveil/clean_tab unveil/cleaner_logic unveil/fixes unveil/training unveil/train_bar unveil/leakmaps engine/ir_fixes unveil/dustmap engine/ir_hotpixel_fix"),
     ("Review", "unveil/review_tab unveil/review_util engine/ir_focus"),
     ("Develop", "unveil/develop_tab unveil/develop_common unveil/develop_layout unveil/develop_panels "
      "unveil/develop_edits unveil/develop_store unveil/develop_tools unveil/develop_video unveil/edit_history "
@@ -37,7 +37,7 @@ GROUPS = [
     ("Develop: Look", "unveil/develop_look unveil/recipe engine/ir_color engine/ir_film engine/ir_ndvi engine/ir_grade"),
     ("Develop: Adjust", "unveil/develop_adjust unveil/develop_raw unveil/develop_noise unveil/develop_hdr "
      "unveil/ai_noise unveil/darktable engine/ir_noise engine/ir_denoise engine/ir_tone engine/ir_hdr engine/ir_gpu"),
-    ("Develop: Crop and lens", "unveil/develop_crop unveil/develop_lens unveil/lenses engine/ir_lens"),
+    ("Develop: Crop and lens", "unveil/develop_crop unveil/develop_lens unveil/lenses engine/ir_lens unveil/hotspots unveil/hotspot_window unveil/hotspot_log engine/ir_hotspot unveil/leaks unveil/leak_window"),
     ("Develop: Retouch", "unveil/develop_retouch unveil/on_photo engine/ir_retouch engine/ir_fill engine/ir_redeye"),
     ("Develop: Masks", "unveil/develop_masks unveil/develop_smart unveil/smart_masks engine/ir_smart"),
     ("Export", "unveil/export_opts unveil/export_panel engine/ir_export engine/ir_tiff engine/ir_xmp engine/ir_meta"),

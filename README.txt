@@ -23,6 +23,134 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.41
+  Hotspots without a flat field that fits exactly
+  - Clean tries the nearest flat field for the same camera, lens and filter: up to 2 stops and about a third
+    of the zoom position away. It measures how much of that hotspot is in the photo, takes no more off
+    than the flat field has, and leaves the photo alone when the hotspot doesn't show clearly.
+  - Learn a lens and Train the maps count zoom positions close to each other together (such as 24 to 28 mm), so
+    zoom lenses need far fewer photos.
+  - Learn a lens flags photos set to a zoom lens that have no zoom position recorded, because they may be from
+    another lens. You can set their lens there, or take them off the list. (1.41.1)
+  - The log says for which camera, lens, filter, zoom positions and apertures a flat field is missing.
+  - Cameras that only write a lens's numbers, such as the Nikon D90: a lens you added with the same numbers
+    now counts as the same lens, whether you set it for a photo or not.
+  - What Unveil learned about a lens under the name the camera writes (such as EF35mm f/1.4L USM) stays in use
+    after you set that lens to one of your own with the same numbers. Before, those photos were cleaned
+    without taking off the hotspot. (1.41.2)
+  - The diagnostics log also has Unveil's version and, for each RAW photo, its lens, filter, the hotspot and
+    light leak fixes that were made, and why a hotspot was left. (1.41.3)
+
+New in 1.40
+  Your own lenses, for those a camera doesn't recognise
+  - After an import, the Library asks which lens was used for photos that don't say it. Select the photos of
+    each lens and choose it. "Not now" leaves them as they are.
+  - Set lens (Library, also in the right-click menu) does the same for photos you have already. With nothing
+    selected it finds those in the folder that don't say their lens.
+  - My lenses (Library, Develop > Crop > Lens correction, and Settings > Data) keeps your lenses and their numbers. A name such
+    as "Soligor 35mm f/2.8" fills in the numbers by itself.
+  - Search online for a profile looks in the database of the Lensfun project. It is downloaded once (1.5 MB) and
+    searched on your computer, so the name of your lens isn't sent anywhere. Many old lenses aren't in it.
+    The profile you choose fills in the widest aperture, unless you typed one. (1.40.1)
+  - Every lens has its own flat fields and light leak maps. Learn from its photos puts all photos of a
+    lens in Clean > Learn a lens, and Clean and Develop then choose what belongs to that lens.
+  - Manual lenses don't tell the camera the aperture. Choose it with the lens if you remember it. Otherwise
+    Unveil learns the lens without it, and uses that for photos without one.
+  - Stars and keywords that another program saved twice within a moment are always read again. (1.40.2)
+
+New in 1.39
+  Cleaning fixes hot pixels, the lens's hotspot and light leaks in one go
+  - Clean looks at each RAW photo's camera, lens, zoom position, filter tag, aperture and exposure and
+    does only what that photo needs. The log says what was done to it, and why photos were left alone.
+  - The hotspot is taken off when a flat field fits the photo and shows a hotspot at its aperture. The
+    lens's dark corners stay, for Develop. There, Flat field > Automatic knows that the hotspot is gone
+    already, as long as the cleaned copy stays in its output folder. A DNG keeps its hotspot. After
+    cleaning a photo again that you corrected by hand, take back the correction in Develop.
+  - Clean > Light leaks makes leak maps from the lens-cap photos you checked: one for the camera if the
+    leak is in the body, or else one for each lens and zoom position. Cleaning measures how much of the
+    leak is in a photo and takes that out of the RAW data, so out of DNGs too. If that can't be told
+    for certain, the photo stays as it is. A leak past the lens cap isn't there without the cap.
+  - After cleaning, Unveil says which of the photos can train the hot-pixel map, the lens's flat fields or
+    the leak maps, and remembers them until there are enough. Train the maps does it; without that
+    click nothing changes. New flat fields build on what was learned before, and the old ones stay.
+  - All three can be switched off in Clean > Options. Sets that were in the queue already are cleaned as
+    they were set up.
+  - The light leak check leaves out photos shorter than half a second and other ordinary photos.
+  1.39.1: Unveil no longer crashes when you stop the download of an AI model, or close a window (Rename,
+  People, Print, hotspots, Compare, slideshow) while it is still reading photos.
+  1.39.2: after making flat fields, Unveil says that cleaning uses them too, and where to find Automatic.
+
+New in 1.38
+  Light leaks: does infrared light get into the camera?
+  - Clean > Light leaks measures RAW photos taken with the lens cap on: how strong a leak is, what it
+    looks like, whether it is probably infrared, and after how many seconds it starts to show.
+  - With photos at two or more zoom positions or with different lenses it also tells whether the
+    light comes in past the lens cap or into the camera itself.
+  - Send to... in the Library has it too, and Save report... includes it.
+  - Learn a lens no longer calls dark corners a hotspot when all photos were taken wide open.
+
+New in 1.37
+  Send photos from the Library to the lists that measure them
+  - Send to... in the Library (also in the right-click menu) adds the selected photos to Check for a
+    hotspot, Learn a lens or Hot-pixel map training. Send more from other folders as often as you
+    like; the list keeps them all, and the photos' filter tags are used.
+  - Settings > Hot-pixel map training has a list of chosen photos: learn from only those, or use them
+    as dark frames (taken with the lens or body cap on). It still reads whole folders too.
+
+New in 1.36
+  Hotspots: much faster, more accurate, and better versions of the flat fields you have
+  - Check for a hotspot, Learn from my photos and Make flat fields prepare RAW photos about ten times
+    faster, and several at a time.
+  - Learn from my photos uses 4 or more apertures to correct each other's colours, because a hotspot
+    changes gradually from one to the next.
+  - "Improve existing", next to Make flat fields, makes better versions of all flat fields you already
+    have, without their photos: light from one side and dips in the middle go, and the colours of 4 or
+    more apertures are corrected with each other. The old ones stay, for the edits that use them.
+
+New in 1.35
+  Hotspot tools in the Clean tab, with photos from several folders
+  - The Clean tab has two new pages next to Log and Queue: "Check for a hotspot" and "Learn a
+    lens". They do the same as the windows in Develop and the Library.
+  - Both have a list of photos, like Clean's own: add photos or whole folders as often as you like,
+    drop them on it, remove some, then click Check or Learn. Photos from different folders are
+    measured together, and those measured before go quickly when you add more.
+  - Photos that were left out say why in the list, and measuring can be stopped.
+
+New in 1.34
+  Learn a lens from ordinary photos
+  - Learn from my photos (Develop > Retouch > Infrared hotspot, or right-click photos in the
+    Library > "Learn the lens from these photos"): choose 20 or more different photos taken with
+    one lens and filter, at least 8 at about the same aperture. Unveil works out the hotspot and
+    dark corners they have in common, and makes flat fields from them. No test shots are needed.
+  - Find hotspot uses the flat field for your lens, filter and aperture when there is one and the
+    photo shows that hotspot, instead of guessing its shape.
+  - A lamp or window that lights the target from one side no longer ends up in new flat fields.
+    Those you made before stay as they are: if the light came from one side, make them again
+    from the same photos. The new ones get "(2)" in their name, and Automatic uses those.
+  - 1.34.1: Learn from my photos is more exact in the very middle, where a flat field could be a few
+    percent too dark, and in the corners. It no longer takes dark corners at wide apertures for a hotspot.
+
+New in 1.33
+  Infrared hotspots: check a lens, and flat fields that choose themselves
+  - Check for a hotspot (Develop > Retouch > Infrared hotspot, or right-click photos in the
+    Library): give it photos of a plain wall or an overcast sky at several apertures. It says how
+    strong the lens's hotspot is with your filter, and from which aperture it starts.
+  - "Make flat fields" there makes one for every aperture in one go.
+  - Flat field > Automatic uses the flat field that fits each photo's camera, lens, filter tag,
+    focal length and aperture. Between two apertures it mixes the two. When none fits, it says so
+    and leaves the photo as it is.
+  - Flat fields now remember their filter. Automatic doesn't choose those you made before for a
+    photo with a filter tag: make them again, or choose them by hand as before. Saved edits look
+    the same.
+  - 1.33.1: "Save report..." next to Check for a hotspot, and in its window, saves a text file with
+    what was measured on each photo and which correction each saved photo got, before and after.
+    It has photo names and camera settings, but no pictures and no folder names. Walls with a few
+    marks are measured too, with a warning.
+  1.33.2: no reports to Microsoft, in the PC program and in Unveil for Android
+  - ONNX Runtime, the library by Microsoft that runs the optional AI models, tells Microsoft how it
+    is used unless it is told not to. Unveil now switches that off. Your photos were never part of
+    it. Nothing else in Unveil reports anything.
+
 New in 1.32
   The sky mask works at night, in the PC program and in Unveil for Android
   - A second model, trained for Unveil on photos turned into nights, finds starry skies and the
@@ -455,7 +583,7 @@ New in 1.7
     Spots hot in most frames become "always hot"; spots that only show up in some
     settings (long exposures, high ISO) become "sometimes hot". Frames with light in
     them are left out. Every camera lives in the same map file (each by its sensor
-    size), so cleaning picks the right one by itself. "Learn from new photos" then
+    size), so cleaning picks the right one by itself. "Learn from the folders" then
     keeps that camera's map up to date like the D90's.
   - Map training also learns from camera JPEGs (their own list, separate from RAW).
   - Night burst: shots at different ISO or shutter speeds (auto ISO) now count by how
@@ -475,7 +603,7 @@ New in 1.6.5
 
 New in 1.6.4
   - Settings > Hot-pixel map training: Unveil can keep the hot-pixel map up to date
-    from your own RAW photos. "Learn from new photos" reads the photos in the chosen
+    from your own RAW photos. "Learn from the folders" reads the photos in the chosen
     folders that it hasn't read before (they are never changed), notes their hot
     photosites, and suggests additions: only spots that keep coming back across
     several shooting sessions, and only if the suggestion also holds up on photos it
@@ -638,7 +766,9 @@ Camera profiles (Develop) - any camera, e.g. Nikon D90, Canon EOS R6 Mark II (CR
   Lens correction: distortion, colour fringing (off by default - visible-light data),
   vignetting; the lens is picked from the photo's EXIF, or choose it.
   Flat field: Make flat field... from shots of an evenly lit target with the same
-  lens / filter / focal length / aperture - removes IR hotspots and vignetting.
+  lens / filter / focal length / aperture - removes IR hotspots and vignetting. Check for a
+  hotspot makes them for all apertures at once; Automatic picks the one that fits the photo.
+  Learn from my photos makes them without test shots, from 20 or more ordinary photos.
   Noise reduction measures each photo's own noise (shaped by the camera's profile
   at its ISO), so strength 50 means the same on every camera and ISO.
 

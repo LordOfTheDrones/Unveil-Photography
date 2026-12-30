@@ -9,4 +9,4 @@ adb shell am instrument -w $app.test/androidx.test.runner.AndroidJUnitRunner | t
 adb logcat -d -s UnveilTest Unveil python.stdout python.stderr AndroidRuntime lowmemorykiller DEBUG | tail -150
 adb shell content query --uri content://media/external/images/media --projection _display_name:relative_path:_size:is_pending
 adb pull /sdcard/Android/data/$app/files/shots shots
-grep -q "^OK (2 tests)" result.txt
+grep -q "^OK (3 tests)" result.txt

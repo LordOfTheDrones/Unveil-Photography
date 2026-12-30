@@ -1,9 +1,11 @@
 package unveil.app
 
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.MediaStore
+import android.system.Os
 import android.util.Log
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
@@ -98,6 +100,19 @@ class OnPhoneTest {
             assertTrue("case $i: $d, $e", d < 0.3 && e < 0.3)
         }
         File(app.filesDir, "edits").deleteRecursively()
+    }
+
+    /** ONNX Runtime reports to Microsoft unless it is stopped: nothing of that may be in the app or start with it. */
+    @Test
+    fun nothingIsReported() {
+        assertEquals("1", Os.getenv("ORT_DISABLE_TELEMETRY"))
+        val info = app.packageManager.getPackageInfo(app.packageName,
+            PackageManager.GET_PROVIDERS or PackageManager.GET_PERMISSIONS)
+        val names = info.providers.orEmpty().map { it.name }
+        assertTrue("$names", names.none { "onnxruntime" in it })
+        assertTrue("android.permission.ACCESS_NETWORK_STATE" !in info.requestedPermissions.orEmpty())
+        val client = Class.forName("ai.onnxruntime.TelemetryInitializer").getDeclaredField("client").apply { isAccessible = true }
+        assertNull("the part that sends the reports", client.get(null))
     }
 
     private fun settle(name: String? = null) {

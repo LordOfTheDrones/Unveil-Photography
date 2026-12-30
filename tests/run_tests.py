@@ -495,7 +495,9 @@ def _():
     assert shown(raw, jpg) == 4 and shown(jpg) == 2
     adobe.write_text(xmp(star(3)))
     assert shown(raw, jpg) == 3 and shown(jpg) == 2
+    clock = adobe.stat().st_mtime_ns
     adobe.write_text(xmp(star(0)))
+    os.utime(adobe, ns=(clock, clock))                     # saved again within one tick of a coarse clock (Windows, memory cards)
     assert KW.outside_rating(raw) == 0 and shown(raw, jpg) == 2, "taken away in Lightroom"
     adobe.write_text(xmp())
     assert shown(raw) == 4, "Adobe's file says nothing about stars"
@@ -4063,6 +4065,452 @@ def _():
     return f"{n} photosites added through the Settings section, then undone"
 
 
+@check("Library: Send to adds photos from several folders to the hotspot, lens and hot-pixel lists (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    import ir_maplearn as ML
+    from unveil import core, maplearn_panel as MP
+    from unveil.app import MainWindow
+    a, b = TMP / "sendA", TMP / "sendB"
+    for d in (a, b):
+        d.mkdir()
+        for n in ("x.NEF", "x.JPG", "y.JPG", "z.dng", "film.mp4"):
+            (d / n).write_bytes(b"x")
+    pair = lambda d, *n: [dict(path=d / n[0], twin=d / n[1] if len(n) > 1 else None, tag="590")]
+    w = MainWindow()
+    lib, clean, maps = w.library, w.clean, w.settings_tab.maplearn
+    chosen, said = [], []
+    lib._selected = lambda: chosen
+    lib._in_view_order = lambda sel: sel
+    lib.status.connect(said.append)
+    real = ML.scan, ML.darks_proposal, MP.MapLearnSection._check
+    try:
+        lib.send_menu()
+        assert "Select the photos" in said[-1]
+
+        def send(name):
+            menu = lib._fill_send_menu(QtWidgets.QMenu())
+            next(x for x in menu.actions() if x.text().startswith(name)).trigger()
+            menu = lib._fill_send_menu(QtWidgets.QMenu())
+            return [x.text() for x in menu.actions()]
+        chosen[:] = pair(a, "x.NEF", "x.JPG") + pair(a, "y.JPG") + pair(a, "film.mp4")
+        send("Check for")
+        chosen[:] = pair(b, "x.NEF", "x.JPG")
+        texts = send("Check for")                              # added to the first, not in their place
+        assert clean.hotspot.files == [str(a / "x.NEF"), str(a / "y.JPG"), str(b / "x.NEF")], clean.hotspot.files
+        assert "(3 in the list)" in texts[0] and "Sent 1 file to Clean > Check for a hotspot, 3 in" in said[-1], said
+        assert clean.tabs.currentWidget().widget() is clean.hotspot and not clean.learn.files
+        send("Check for")
+        assert len(clean.hotspot.files) == 3 and "Nothing new" in said[-1]
+        clean.learn.busy = True                                # a list being measured stays as it is
+        send("Learn")
+        assert not clean.learn.files and "busy" in said[-1]
+        clean.learn.busy = False
+        send("Learn")
+        assert clean.learn.files == [str(b / "x.NEF")] and "Clean > Learn a lens" in said[-1]
+        chosen[:] = pair(a, "x.NEF", "x.JPG") + pair(a, "z.dng") + pair(a, "film.mp4") + pair(b, "y.JPG")
+        chosen[:] = pair(a, "z.dng")
+        send("Hot-pixel")
+        assert "can't use this file" in said[-1] and not maps.photos
+        chosen[:] = pair(a, "x.NEF", "x.JPG") + pair(a, "z.dng") + pair(a, "film.mp4") + pair(b, "y.JPG")
+        send("Hot-pixel")
+        want = [str(a / "x.NEF"), str(a / "x.JPG"), str(b / "y.JPG")]
+        assert maps.photos == want and "2 left out" in said[-1], (maps.photos, said[-1])
+        assert core.load_state()["maplearn_photos"] == want and maps.learn_btn.isEnabled()
+        maps.photos_renamed({str(a / "x.NEF"): str(a / "new.NEF")})
+        assert maps.photos[0] == str(a / "new.NEF")
+        maps.photos_renamed({str(a / "new.NEF"): str(a / "x.NEF")})
+        # only the chosen photos are read, not the folders
+        assert [str(p) for p in ML.list_raws(want, jpegs=True)] == sorted(want)
+        assert [str(p) for p in ML.list_raws([a / "x.NEF", a])] == [str(a / "x.NEF")]
+        got = []
+        ML.scan = lambda st, src, **k: got.append(src) or (len(src), 0)
+        ML.darks_proposal = lambda src, m, **k: got.append(src) or {"text": "ok", "ok": False, "note": "from dark frames"}
+        MP.MapLearnSection._check = lambda self, st: self.bridge.message.emit("proposal", {"text": "ok", "ok": False})
+        for go in (maps.learn_photos, maps.dark_photos):
+            go()
+            assert not maps.learn_btn.isEnabled()
+            t = time.time()
+            while maps.running and time.time() - t < 20:
+                app.processEvents()
+                time.sleep(0.02)
+            assert maps.running is None and maps.learn_btn.isEnabled()
+        assert got == [want, want], got
+        maps.photo_list.item(0).setSelected(True)
+        maps._remove_photos()
+        assert maps.photos == want[1:]
+        maps.put_photos([])
+        assert not maps.capped_btn.isEnabled() and core.load_state()["maplearn_photos"] == []
+    finally:
+        ML.scan, ML.darks_proposal, MP.MapLearnSection._check = real
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+    return "3 lists, 2 folders"
+
+
+def _leak(level, x=0.6, y=0.4, size=0.25, rgb=(1.2, 1.0, 1.15), seed=0):
+    """A small picture of a light leak, as ir_leak measures them: level in % of full brightness."""
+    yy, xx = np.mgrid[:96, :144]
+    spot = np.exp(-((xx / 144 - x) ** 2 + ((yy / 96 - y) * 2 / 3) ** 2) / (2 * size ** 2))
+    noise = np.random.default_rng(seed).normal(0, 2e-5, (96, 144, 3))
+    return level / 100 * spot[..., None] * np.array(rgb) / np.mean(rgb) + noise
+
+
+@check("light leaks: measured above black without hot pixels; through the lens, into the body, or none")
+def _():
+    import types
+    import ir_leak as LK
+    # a sensor with a leak of 10% on the right, black at 2048, hot pixels, and red, green and blue of their own
+    h, w = 1000, 1500
+    spot = np.exp(-((np.mgrid[:h, :w][1] / w - 0.8) ** 2) / 0.02)
+    mos = 2048 + 0.1 * (16383 - 2048) * spot
+    cols = np.tile([[0, 1], [3, 2]], (h // 2, w // 2))
+    mos[cols == 2] = 2048 + (mos[cols == 2] - 2048) * 0.5
+    mos[np.random.default_rng(1).random((h, w)) < 0.002] = 16383
+    raw = types.SimpleNamespace(raw_image_visible=mos.astype(np.uint16), raw_colors_visible=cols, color_desc=b"RGBG",
+                                black_level_per_channel=[2048] * 4)
+    real = H.RawFrame
+    H.RawFrame = lambda p: types.SimpleNamespace(bayer=True, raw=raw, white=16383.0, close=lambda: None)
+    try:
+        pic, m, why = LK.look("x.CR3")
+    finally:
+        H.RawFrame = real
+    assert not why and pic.shape[1] == LK.SMALL and abs(m["at"][0] - 0.8) < 0.03, (why, pic.shape, m)
+    assert abs(pic[..., 1].max() - 0.1) < 0.004 and abs(m["blue"] - 0.5) < 0.03 and abs(m["red"] - 1) < 0.02, m
+    assert LK.look("x.jpg")[2] == "not a RAW photo"
+    # the same place at every zoom position: the body. Another place: through the lens
+    shot = lambda lens, focal, **k: ((p := _leak(**k)), LK.measure(p)["level"], lens, focal)
+    body = [shot("Zoom", f, level=v, seed=i) for i, (f, v) in enumerate(((24, 8), (24, 4), (240, 6)))]
+    front = [shot("Zoom", f, level=8, x=x, size=s, seed=i) for i, (f, x, s) in enumerate(((24, .8, .1), (50, .5, .2), (240, .1, .3)))]
+    assert LK.comes_in(body) == "body" and LK.comes_in(front) == "lens"
+    assert LK.comes_in(body[:2]) == "one" and LK.comes_in([shot("Zoom", 24, level=5), shot("Zoom", 28, level=5)]) == "one"
+    assert LK.comes_in([shot("", 0, level=5)]) == "body"                   # a body cap
+    assert LK.comes_in([shot("Zoom", f, level=0) for f in (24, 240)]) == ""
+    assert LK.comes_in([shot("A", 50, level=5), shot("B", 50, level=5)]) == "body"
+    assert LK.measure(_leak(0) + 0.01)["level"] < LK.FAINT                  # the sensor's own even glow
+    assert LK.infrared(LK.measure(_leak(5))) and not LK.infrared(LK.measure(_leak(5, rgb=(0.5, 1, 0.6))))
+    return f"10% leak measured as {100 * pic[..., 1].max():.1f}%"
+
+
+def _small_raw(path, light, black=512, white=16383):
+    """A RAW file (DNG) of 640 x 420 that shows light, height x width x 3, 0..1."""
+    import types
+    h, w = 420, 640
+    big = cv2.resize(light.astype(np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
+    cols = np.tile(np.array([[0, 1], [3, 2]], np.uint8), (h // 2, w // 2))
+    m = np.take_along_axis(big, np.array([0, 1, 2, 1])[cols][..., None], 2)[..., 0]
+    m = np.clip(black + m * (white - black) + np.random.default_rng(1).normal(0, 4, (h, w)), 0, white).astype(np.uint16)
+    raw = types.SimpleNamespace(
+        raw_image_visible=m, raw_colors_visible=cols, color_desc=b"RGBG", black_level_per_channel=[black] * 4, white_level=white,
+        camera_whitebalance=[1.0] * 4, daylight_whitebalance=[1.0] * 4, sizes=types.SimpleNamespace(flip=0),
+        rgb_xyz_matrix=np.array([[0.8, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.1, 0.2, 0.7], [0, 0, 0]]))
+    H.write_dng(path, types.SimpleNamespace(raw=raw), path)
+
+
+def _scene(seed, level=0.2):
+    """A small linear picture with a subject: a sky that gets lighter, and dark and bright things."""
+    rng = np.random.default_rng(seed)
+    s = cv2.GaussianBlur(rng.normal(0, 1, (96, 144, 3)).astype(np.float32), (0, 0), 5)
+    s = s / s.std() * 0.1 + cv2.GaussianBlur(rng.normal(0, 1, (96, 144, 1)).astype(np.float32), (0, 0), 2)[..., None] * 0.4
+    return level * np.exp(s + np.linspace(0.3, -0.3, 96)[:, None, None])
+
+
+@check("light leaks: taken out of a photo as strong as they are in it, and never where there is none")
+def _():
+    import ir_leak as LK
+    leak = LK.pattern([_leak(v, x=.8, size=.12, seed=i) for i, v in enumerate((30, 12, 20))])
+    assert leak.max() < 1.25 and leak.min() >= 0
+    off = []
+    for seed in range(6):
+        photo = _scene(seed, 0.07)
+        assert not LK.amount(photo, leak)[1] or LK.amount(photo, leak)[0] < 0.004, LK.amount(photo, leak)
+        a, sure = LK.amount(photo + 0.1 * leak, leak)
+        assert sure, seed
+        off.append(abs(a - 0.1))
+    assert max(off) < 0.015, off
+    assert not LK.amount(_leak(20, x=.1, size=.3), leak)[1]                  # another leak
+    # out of the RAW data itself, up to the noise
+    f = TMP / "leaky.dng"
+    _small_raw(f, _scene(3, 0.05))
+    without = LK.look(f)[0]
+    _small_raw(f, _scene(3, 0.05) + 0.1 * leak)
+    fr = H.RawFrame(f)
+    try:
+        a, sure = LK.amount(LK.small(fr), leak)
+        LK.take_out(fr, leak, a)
+        left = LK.small(fr) - without
+        vis = fr.raw.raw_image_visible
+        assert sure and abs(a - 0.1) < 0.01 and np.abs(left[5:-5, 5:-5]).max() < 0.02, (a, np.abs(left).max())
+        assert vis.min() > 400                                              # nothing below black
+    finally:
+        fr.close()
+    return f"10% found within {100 * max(off):.1f}%"
+
+
+@check("clean: hot pixels, hotspot and light leak in one go, only for the photos that need it, and Develop doesn't repeat it")
+def _():
+    import json
+    import ir_hotspot as HS
+    import ir_leak as LK
+    import ir_lens as IL
+    import types
+    from unveil import cleaner_logic as CL, fixes, leakmaps as LM, lenses as LN, library as LB
+    d = TMP / "onego"
+    (d / "in").mkdir(parents=True)
+    r = (np.arange(HS.RINGS) + 0.5) / HS.RINGS
+    glow, dark = HS._shape(r, 0.3), -0.35 * r ** 2
+    prof = np.stack([dark + k * glow for k in (0.08, 0.10, 0.20)], 1)        # a bluer middle, and dark corners
+    flat = np.exp(HS.spread(prof, 96, 144))
+    leak = LK.pattern([_leak(20, x=.8, size=.12)])
+    sky = np.full((96, 144, 3), 0.15) * flat
+    shots = {"spot": (sky, 1 / 60, 22.0, "Lens A"), "wide": (sky, 1 / 60, 1.4, "Lens A"), "other": (sky, 1 / 60, 22.0, "Lens B"),
+             "long": (_scene(2, 0.05) + 0.1 * leak, 30.0, 22.0, "Lens B"), "clear": (_scene(2, 0.05), 30.0, 22.0, "Lens B")}
+    for n, (light, *_more) in shots.items():
+        _small_raw(d / "in" / f"{n}.dng", light)
+    meta = lambda p: dict(zip(("exposure", "fnumber", "lens"), shots[Path(p).stem.replace("_clean", "")][1:]),  # noqa: E731
+                          camera="Test cam", focal=35.0, iso=800)
+    real, before, cores = LN.meta_for, {i["file"] for i in LM.maps()}, H.plan_cores
+    LN.meta_for, H.plan_cores = meta, lambda *_: (1, 2)
+    made = []
+    try:
+        for f, fmap in ((22.0, flat), (1.4, flat)):
+            made.append(LN.keep_flat(f"one go {f:g}", IL.flat_of(np.log(1) + (prof if f > 2 else np.repeat(prof.mean(1, keepdims=True), 3, 1)),
+                                                               (420, 640)), dict(meta("spot"), fnumber=f), "", [], (420, 640)))
+        cap = {"path": "cap.CR3", "meta": dict(meta("long"), exposure=30.0), "picture": _leak(20, x=.8, size=.12), "problem": "",
+               "found": {"level": 20.0}}
+        assert len(LM.make([{"camera": "Test cam", "where": "one", "shots": [cap]}])) == 1
+        s = dict(CL.DEFAULTS, input=str(d / "in"), output=str(d / "out"), map="", noise="Off", raw_format="TIFF + DNG (both)",
+                 find_training=False)
+
+        def clean(s):
+            run, said = CL.Runner(), []
+            run._run(s, "fix")
+            while not run.q.empty():
+                kind, what = run.q.get()
+                if kind == "log":
+                    said.append(what)
+            return said
+        said = clean(s)
+        assert any("Finished 5" in x for x in said), said
+        line = {n: next(x for x in said if x.startswith(f"{n}.dng: repaired")) for n in shots}
+        assert "hotspot taken off" in line["spot"] and not any("hotspot" in line[n] for n in line if n != "spot"), said
+        assert 9 < float(line["long"].split("light leak of ")[1].split("%")[0]) < 11 and not any("leak" in line[n] for n in line if n != "long"), said
+        assert any(x.startswith("Hotspot: 1 photo needs it") for x in said) and any("3 photos are checked" in x for x in said), said
+        clean(dict(s, output=str(d / "plain"), fix_hotspot=False, fix_leaks=False))
+        copy = lambda where, name: next((d / where).rglob(name))  # noqa: E731
+        read = lambda where, n: cv2.imread(str(copy(where, f"{n}_clean.tif")), -1)[..., ::-1]  # noqa: E731
+
+        def middle(img):
+            p = HS.profile(HS.light_in(img)[0])[0]
+            return (p - np.median(p[24:30], axis=0))[:4].mean(0)
+        was, now = middle(read("plain", "spot")), middle(read("out", "spot"))
+        assert np.ptp(was) > 0.08 and np.ptp(now) < 0.01 and now.mean() < was.mean() - 0.08 and now.mean() > 0.02, (was, now)
+        assert np.array_equal(read("plain", "wide"), read("out", "wide")) and np.array_equal(read("plain", "clear"), read("out", "clear"))
+        # Develop: the flat field of the cleaned copy has only the dark corners left, and the result is the same
+        done, raw = copy("out", "spot_clean.tif"), d / "in" / "spot.dng"
+        assert H.hotspot_is_off(done) and not H.hotspot_is_off(copy("out", "spot_clean.dng")) and not H.hotspot_is_off(copy("out", "wide_clean.tif"))
+        ex = LN.prepare_extras({"flat_auto": True}, meta("spot"), done)
+        full = LN.prepare_extras({"flat_auto": True}, meta("spot"), raw)
+        a = middle(IL.apply_flat(read("out", "spot"), ex["flat"]))
+        b = middle(IL.apply_flat(read("plain", "spot"), full["flat"]))
+        assert "only the dark corners" in ex["flat_note"] and np.abs(a - b).max() < 0.01 and np.abs(a).max() < 0.02, (a, b)
+        auto = {"flat_auto": True}
+        assert LN.flat_now(auto, meta("spot"), done) != LN.flat_now(auto, meta("spot"), raw)
+        assert LN.flat_now({}, {}, done) == LN.flat_now({"flat": "x"}, {}, raw) == ""
+        # cleaned again without it: the copy is as it was
+        clean(dict(s, fix_hotspot=False, skip_existing=False))
+        assert not H.hotspot_is_off(done)
+        # a watched folder decides when a photo arrives
+        args = types.SimpleNamespace()
+        assert fixes.put_in(args, s, None) == [] and args.fixes.get(str(raw))["hotspot"] in args.fix_maps
+        assert args.fixes.get("x.jpg") is None and fixes.put_in(args, dict(s, fix_hotspot=False, fix_leaks=False)) == []
+        # sets queued before 1.39 stay as they were set up
+        CL.queue_path().write_text(json.dumps([{"id": "a", "settings": {"input": "x"}}, {"id": "b", "settings": {"fix_leaks": True}}]))
+        jobs = CL.load_queue()
+        assert [(j["settings"]["fix_hotspot"], j["settings"]["fix_leaks"]) for j in jobs] == [(False, False), (False, True)]
+        assert "light leaks" in CL.job_summary(jobs[1])[2] and "light leaks" not in CL.job_summary(jobs[0])[2]
+    finally:
+        LN.meta_for, H.plan_cores = real, cores
+        CL.queue_path().unlink(missing_ok=True)
+        for i in made:
+            LN.delete_flat(i["name"])
+        LM.delete([i for i in LM.maps() if i["file"] not in before])
+    return "5 RAW photos"
+
+
+@check("clean: which photos can train the maps is kept until there are enough, and training adds to what is known (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    import ir_hotspot as HS
+    import ir_leak as LK
+    from unveil import hotspots as HT, lenses as LN, library as LB, training as TR
+    from unveil.app import MainWindow
+    d = TMP / "train"
+    d.mkdir()
+    names = [f"p{i:02d}.NEF" for i in range(20)] + ["cap.NEF", "untagged.NEF"]
+    for i, n in enumerate(names):
+        (d / n).write_bytes(b"x" * (i + 1))
+    files = [str(d / n) for n in names]
+    real = LN.meta_for, HT.look_ordinary, LK.look, HS.learn
+    number = lambda p: names.index(Path(p).name)  # noqa: E731
+    LN.meta_for = lambda p: dict(camera="Test cam", lens="Prime", focal=35.0, fnumber=8.0 if number(p) % 2 else 16.0, iso=100,
+                                 taken=str(number(p)), exposure=30.0 if "cap" in str(p) else 0.01)
+    HT.look_ordinary = lambda p, t="": {"path": str(p), "meta": LN.meta_for(p), "tag": "720", "shape": (420, 640),
+                                        "slopes": number(p), "problem": "" if number(p) != 3 else "too dark"}
+    LK.look = lambda p: (None, {"level": 20.0, "detail": 0.005, "red": 1.1, "blue": 1.1}, "")
+    r = (np.arange(HS.RINGS) + 0.5) / HS.RINGS
+    curve = lambda k: np.repeat((k * HS._shape(r, 0.3))[:, None], 3, 1)  # noqa: E731
+    learned = []
+
+    def learn(found, _f35=None):
+        learned.append(sorted(found))
+        return {"profile": curve(0.1 if len(learned) == 1 else 0.4)}
+    HS.learn = learn
+    LB.tags().set(files[:-1], "720")
+    TR.file().unlink(missing_ok=True)
+    w = MainWindow()
+    try:
+        TR.look(files[:9])
+        assert TR.words() == "", TR.words()                               # 5 and 3 of an aperture, 9 for the hot pixels
+        TR.look(files[9:16] + files[-2:])
+        ready = TR.ready()
+        assert [(g[-1], len(ps)) for g, ps in ready["lens"]] == [(16.0, 8)] and len(ready["cap"]) == 1, ready
+        assert len(ready["hot"]) == 18 and "f/16 (8)" in TR.words() and "18 new photos" in TR.words(), TR.words()
+        bar = w.clean.train
+        bar.offer(TR.words())
+        assert not bar.isHidden() and "f/16 (8)" in bar.text.text()
+        # the click: a flat field, the lens-cap photos to Light leaks, the rest to the hot-pixel map
+        maps, sent = w.settings_tab.maplearn, []
+        maps.learn_photos = lambda *_: sent.append(list(maps.photos))
+        w.clean.leak.go = lambda: sent.append(list(w.clean.leak.files))
+        bar.go()
+        t = time.time()
+        while bar.busy and time.time() - t < 20:
+            app.processEvents()
+            time.sleep(0.02)
+        flats = [(n, i) for n, i in LN.flats() if i.get("camera") == "Test cam" and i.get("lens") == "Prime"]
+        assert len(flats) == 1 and flats[0][1]["photos"] == 8 and flats[0][1]["learned"] and flats[0][1]["fnumber"] == 16.0, flats
+        assert sent[0] == [files[-2]] and len(sent[1]) == 18 and "1 flat field made" in bar.text.text(), (sent, bar.text.text())
+        # the same photos aren't suggested again; 8 new ones are put together with the 8 from before
+        TR.look(files[:16] + [files[-2]])
+        assert not TR.ready()["lens"] and not TR.ready()["cap"]
+        more = []
+        for i in range(0, 16, 2):
+            p = d / f"q{i}.NEF"
+            p.write_bytes(b"y" * (100 + i))
+            more.append(str(p))
+        names += [Path(p).name for p in more]
+        LN.meta_for = lambda p, was=LN.meta_for: dict(was(p), fnumber=16.0)
+        LB.tags().set(more, "720")
+        TR.look(more)
+        made, failed = TR.train_lenses([x for x in TR.ready()["lens"]])
+        assert not failed and made[0]["photos"] == 16 and made[0]["trained"] == 8 and made[0]["name"] != flats[0][0], (made, failed)
+        mid = HS.profile_of(LN.load_flat(made[0]["name"]))[1].mean()
+        assert abs(mid - 0.25 * HS._shape(r, 0.3)[1]) < 0.02, mid
+        TR.renamed(lambda p: p + "x" if p.endswith("p01.NEF") else None)
+        TR.forget()
+        assert TR.words() == ""
+        # a flat field measured on a plain target isn't replaced by a learned one
+        LN.keep_flat("measured", LN.load_flat(made[0]["name"]), LN.meta_for(more[0]), "720", [], (420, 640))
+        p = d / "z.NEF"
+        p.write_bytes(b"z" * 999)
+        names.append("z.NEF")
+        LB.tags().set([str(p)], "720")
+        TR.look([p])
+        assert str(p) not in TR._read()["lens"] and str(p) in TR._read()["hot"]
+    finally:
+        LN.meta_for, HT.look_ordinary, LK.look, HS.learn = real
+        for n, i in LN.flats():
+            if i.get("lens") == "Prime":
+                LN.delete_flat(n)
+        TR.file().unlink(missing_ok=True)
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+    return "8 photos, then 8 more"
+
+
+@check("Clean tab: Light leaks page says how strong and from where, what is left out, and is in the report (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    import ir_leak as LK
+    from unveil import hotspot_log as HL, leakmaps as LM, leaks as LS, open_work as OW
+    from unveil.app import MainWindow
+    d = TMP / "capped"
+    d.mkdir()
+    rng = np.random.default_rng(3)
+    shots = {"a24.CR3": (_leak(20, x=.8, size=.1), 24.0), "b240.CR3": (_leak(8, x=.1, size=.3), 240.0),
+             "c24.CR3": (_leak(0.01), 24.0), "scene.CR3": (rng.random((96, 144, 3)) * 0.4, 24.0),
+             "short.CR3": (_leak(30), 24.0)}                  # smooth, but at 1/20 s: a photo of the sky
+    for n in (*shots, "photo.jpg"):
+        (d / n).write_bytes(b"x")
+    real = LK._sensor, LS.LN.meta_for
+    LK._sensor = lambda p: shots[Path(p).name][0]
+    LS.LN.meta_for = lambda p: dict(camera="Test cam", lens="Zoom", fnumber=5.6, iso=1600, exposure=0.05 if "short" in str(p) else 30.0,
+                                    focal=shots.get(Path(p).name, (0, 24.0))[1])
+    w = MainWindow()
+    try:
+        p = w.clean.leak
+
+        def check(files):
+            p.put_files(files)
+            p.go()
+            t = time.time()
+            while p.busy and time.time() - t < 20:
+                app.processEvents()
+                time.sleep(0.02)
+            assert not p.busy
+        assert w.clean.send_to(p, [d]) == 6 and w.clean.tabs.currentWidget().widget() is p
+        check(p.files)
+        said = p.verdict.text()
+        assert said.startswith("Strong light leak: up to 19%") and "a24.CR3" in said and "through the lens cap" in said, said
+        assert "infrared" in p.note.text() and "1 photo shows no leak" in p.note.text(), p.note.text()
+        rows = [p.file_list.item(i).text() for i in range(p.file_list.count())]
+        assert sum("left out" in r for r in rows) == 3 and any("1/20 s is too short" in r for r in rows) and any("ordinary photo" in r for r in rows), rows
+        assert p.list.topLevelItem(0).childCount() == 3 and p.make_btn.isEnabled() and p.report_btn.isEnabled()
+        # the leak maps: one for each zoom position, and they can be deleted again
+        p.make_btn.click()
+        t = time.time()
+        while p.busy and time.time() - t < 20:
+            app.processEvents()
+            time.sleep(0.02)
+        made = LM.maps("Test cam")
+        assert [(i["focal"], i["photos"]) for i in made] == [(240.0, 1), (24.0, 1)][::1 if made[0]["focal"] > 100 else -1], made
+        assert p.note.text().startswith("2 leak maps made") and "24, 240 mm" in p.maps_lbl.text() and p.drop_btn.isEnabled()
+        ask, QtWidgets.QMessageBox.question = QtWidgets.QMessageBox.question, lambda *a, **k: QtWidgets.QMessageBox.Yes
+        try:
+            p.delete_maps()
+        finally:
+            QtWidgets.QMessageBox.question = ask
+        assert not LM.maps() and p.maps_lbl.text() == "No leak maps yet." and not p.drop_btn.isEnabled()
+        assert "Check for light leaks" in HL.report() and "Strong light leak" in HL.report()
+        got = OW.look({"tabs": {"Clean": w.clean.open_work()}})["tabs"]["Clean"]
+        assert len(got["leak"]) == 6 and "light leaks" in OW._clean(got)[0]
+        check([str(d / "c24.CR3")])
+        assert "No light leak found" in p.verdict.text() and not p.note.text()
+        check([str(d / "photo.jpg")])
+        assert "None of these photos" in p.note.text() and not p.verdict.text()
+    finally:
+        LK._sensor, LS.LN.meta_for = real
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
+    return "1 camera, 2 zoom positions"
+
+
 @check("notifications: long cleaning, blur checks and map training notify; short or switched-off work doesn't (needs Qt)")
 def _():
     try:
@@ -5960,6 +6408,645 @@ def _():
         dv.close()
         DS.forget(f)
         DS.forget(f2)
+
+
+def _wall(f, hot=0.0, blue=0.0, size=0.5, dark=0.5, tilt=0.15, seed=1, w=600, h=400):
+    """A plain target as a lens sees it, saved as f: darker corners, uneven light from one side, and
+    perhaps a hotspot (hot: more light in the middle, blue: more blue on top of that)."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    r = np.hypot(xx - (w - 1) / 2, yy - (h - 1) / 2) / (np.hypot(w, h) / 2)
+    lin = 0.3 * (1 - dark * r ** 2.5) * (1 + tilt * (xx / w - 0.5)) * (1 + 0.01 * np.random.default_rng(seed).standard_normal((h, w)))
+    glow = np.exp(-(r / (0.45 * size)) ** 2)
+    img = np.dstack([lin * (1 + hot * glow)] * 2 + [lin * (1 + (hot + blue) * glow)]).astype(np.float32)
+    img = (C.to_gamma(np.clip(img, 0, 1)) * 65535 + 0.5).astype(np.uint16)
+    if f is not None:
+        cv2.imwrite(str(f), img[..., ::-1])
+    return img
+
+
+def _shot_with(LN, f, fnumber, lens="EF35mm f/1.4L USM", focal=35.0, camera="Canon EOS R6m2"):
+    """What the photo says about itself (PNG files say nothing)."""
+    LN._META[(str(f), Path(f).stat().st_mtime)] = {"make": "Canon", "model": camera, "camera": camera, "lens": lens,
+                                                   "focal": focal, "focal35": focal, "fnumber": fnumber, "iso": 100.0,
+                                                   "lens_range": None, "focus_distance": None}
+
+
+@check("hotspot check: strength, colour and first aperture; dark corners and a lamp aren't taken for one")
+def _():
+    import ir_hotspot as HS
+    from unveil import hotspots as HT, lenses as LN, library as LB
+    d = TMP / "wall"
+    d.mkdir()
+
+    def shots(name, by_f, tag="590", **more):
+        out = []
+        for f, how in by_f.items():
+            for k in range(3):
+                p = d / f"{name}_{f}_{k}.png"
+                _wall(p, seed=k, **{**more, **how})
+                _shot_with(LN, p, f)
+                out.append(p)
+        LB.tags().set(out, tag)
+        return out
+    fine = shots("fine", {1.4: {"dark": 0.7}, 8: {"dark": 0.3}, 16: {"dark": 0.25}})
+    g, = HT.groups([HT.look(p) for p in fine])
+    assert all(r["result"]["strength"] < HS.FAINT for r in g["rows"]) and HT.verdict(g) == "No hotspot found at f/1.4 to f/16.", \
+        (HT.verdict(g), [r["result"]["rgb"] for r in g["rows"]])
+    hot = shots("hot", {2.8: {}, 8: {"hot": 0.08}, 16: {"hot": 0.2, "blue": 0.15}}, "720", dark=0.3)
+    gs = HT.groups([HT.look(p) for p in hot + fine])
+    assert [x["tag"] for x in gs] == ["590", "720"] and "720nm" in gs[1]["title"]
+    res = [r["result"] for r in gs[1]["rows"]]
+    assert res[0]["strength"] < HS.FAINT and abs(res[1]["bright"] - 8) < 2.5 and abs(res[2]["colour"] - 15) < 3, res
+    said = HT.verdict(gs[1])
+    assert said.startswith("Hotspot from f/8 (clear), strongest at f/16: the middle is ") and "more blue than" in said \
+        and said.endswith("None at f/2.8."), said
+    assert abs(res[2]["picture"][80, 120, 2] - 1.35) < 0.08 and abs(res[2]["picture"][80, 8, 2] - 1) < 0.06, \
+        (res[2]["picture"][80, 120], res[2]["picture"][80, 8])
+    only = HT.verdict(dict(gs[1], rows=gs[1]["rows"][1:]))
+    assert only.startswith("Strong hotspot at every aperture measured, f/8 to f/16, strongest at f/16: the middle"), only
+    # as strong wide open as stopped down: the lamp, not the lens
+    lamp = shots("lamp", {2: {}, 8: {}, 16: {}}, hot=0.15)
+    g, = HT.groups([HT.look(p) for p in lamp])
+    assert "more likely the light" in HT.verdict(g), (HT.verdict(g), [r["result"]["rgb"] for r in g["rows"]])
+    # what only shows wide open is the lens's darkening: a hotspot doesn't fade when the lens is stopped down
+    part = lambda v: {"rgb": [v, v, v], "strength": v, "bright": v}
+    assert [m["strength"] for _f, m in HS.across([(1.4, part(10.0)), (2.0, part(0.0)), (16.0, part(4.0))])] == [0, 0, 4]
+    # photos that can't be measured are left out and say why
+    img = _wall(None)
+    for name, im, why in (("white", np.full_like(img, 65535), "overexposed"), ("black", img // 200, "too dark"),
+                          ("busy", scene(600, 400, 5) // 2, "not a plain target")):
+        p = d / f"{name}.png"
+        cv2.imwrite(str(p), im)
+        _shot_with(LN, p, 8)
+        s = HT.look(p)
+        assert s["problem"] == why, (name, s["problem"])
+    (d / "broken.png").write_bytes(b"no picture")
+    s = HT.look(d / "broken.png")
+    g = HT.groups([s, HT.look(d / "busy.png")])
+    assert s["problem"] and all("None of these" in HT.verdict(x) for x in g) and not HT.can_make(g)
+
+
+@check("hotspot check: real lenses' darker corners, as measured for lensfun, aren't taken for a hotspot")
+def _():
+    import ir_hotspot as HS
+    r = (np.arange(HS.RINGS) + 0.5) / HS.RINGS
+    # (focal length, aperture, k1, k2, k3): the usual kinds of darkening, 1 + k1 r^2 + k2 r^4 + k3 r^6
+    for focal, k in ((35, (-0.35, 0.05, 0)), (85, (-0.1, -0.2, -0.3)), (24, (-0.8, 0.35, -0.1)), (50, (0, 0, -0.5)), (200, (0, 0, 0))):
+        v = 1 + k[0] * r ** 2 + k[1] * r ** 4 + k[2] * r ** 6
+        for hot in (0, 0.1):
+            y = np.log(v * (1 + hot * np.exp(-(r / 0.2) ** 2)))
+            got = HS.measure(np.stack([y] * 3, 1), focal)
+            assert abs(got["bright"] - 100 * hot) < 2.6 and got["colour"] < 0.1, (focal, k, hot, got["rgb"])
+
+
+@check("flat field, automatic: by camera, lens, filter, focal length and aperture; mixed in between; old edits stay")
+def _():
+    from unveil import batch as BT, hotspots as HT, lenses as LN, library as LB, ir_thumbs as IT
+    d = TMP / "autoflat"
+    d.mkdir()
+    before = {n for n, _i in LN.flats()}
+    shots = []
+    for f, hot in ((2.8, 0.0), (8, 0.1), (16, 0.3)):
+        for k in range(2):
+            p = d / f"t{f}_{k}.png"
+            _wall(p, hot, seed=k, dark=0.2, tilt=0)
+            _shot_with(LN, p, f)
+            shots.append(p)
+    LB.tags().set(shots, "590")
+    photo = d / "photo.png"
+    _wall(photo, 0.3, dark=0.2, tilt=0, seed=9)
+
+    def fits(f, tag="590", **more):
+        _shot_with(LN, photo, f, **more)
+        LB.tags().set([photo], tag)
+        return LN.flat_for(LN.meta_for(photo), photo)
+    try:
+        if not before:
+            assert fits(8) == (None, "no flat fields have been made yet")
+        gs = HT.groups([HT.look(p) for p in shots])
+        made, failed = HT.make_flats(gs)
+        assert not failed and [i["name"] for i in made] == [f"EF35mm f/1.4L USM 35mm 590nm f{f}" for f in ("2.8", "8", "16")] \
+            and made[0]["filter"] == "590", (made, failed)
+        flat, words = fits(16)
+        assert words == made[2]["name"] and np.array_equal(flat, LN.load_flat(words))
+        assert fits(7.1)[1] == made[1]["name"] and fits(18)[1] == made[2]["name"]
+        mix, words = fits(11)
+        a, b = LN.load_flat(made[1]["name"]), LN.load_flat(made[2]["name"])
+        assert words == "a mix of f/8 and f/16" and (mix >= np.minimum(a, b) - 1e-5).all() and (mix <= np.maximum(a, b) + 1e-5).all()
+        for got, why in ((fits(4.5), "f/4.5"), (fits(32), "f/32"), (fits(8, "720"), "720nm"), (fits(8, ""), "filter tag"),
+                         (fits(8, lens="RF50mm F1.8 STM"), "camera and lens"), (fits(8, camera="NIKON D90"), "camera and lens"),
+                         (fits(8, lens=""), "doesn't say"), (fits(None), "doesn't say"), (fits(8, focal=50.0), "50 mm")):
+            assert got[0] is None and why in got[1], (why, got[1])
+        # one made before the filter was kept: only for photos without a tag
+        old = dict(made[1], name="old one")
+        old.pop("filter")
+        np.savez_compressed(LN.flat_dir() / "old one.npz", map=a, info=json.dumps(old))
+        assert fits(8, "")[1] == "old one" and fits(8)[1] == made[1]["name"]
+        # the hotspot goes, also when saving many; a named one and none do what they did
+        fits(16)
+        img = C.load_photo(photo)[0]
+
+        def middle(rgb):
+            v = C.to_linear(C.to_float(rgb))[..., 1]
+            return v[190:210, 290:310].mean() / v[190:210, 90:110].mean()
+        meta = LN.meta_for(photo)
+        auto = C.merge_params({"flat_auto": True})
+        out = BT.render(img, auto, [], photo, meta=meta)
+        assert middle(img) > 1.25 and abs(middle(out) - 1) < 0.03, (middle(img), middle(out))
+        named = BT.render(img, C.merge_params({"flat": made[2]["name"]}), [], photo, meta=meta)
+        assert np.array_equal(out, named)
+        assert C.default_params()["flat_auto"] is False and LN.prepare_extras(C.default_params(), meta, photo)["flat"] is None
+        grey = LN.prepare_extras(dict(auto, mono_raw=True), meta, photo)["flat"]
+        assert np.allclose(grey[..., 0], grey[..., 2])
+        # thumbnails: another one once another flat field fits
+        got = (photo, {"params": auto, "steps": []})
+        assert abs(middle(IT.draw(*got, 300)) - 1) < 2 and IT._cache_file(got, d)
+        one = IT._cache_file(got, d)
+        LB.tags().set([photo], "720")
+        assert IT._cache_file(got, d) != one
+        # made again: a new name, and Automatic takes the newer one
+        again, _f = HT.make_flats(gs)
+        assert again[2]["name"] == made[2]["name"] + " (2)" and fits(16)[1] == again[2]["name"]
+        # test shots held upright are turned, not squashed
+        import ir_lens as L
+        up = np.ascontiguousarray(np.rot90(img))
+        assert np.abs(L.flat_from([img, up, img]) - L.flat_from([img])).max() < 0.03
+    finally:
+        for n, _i in LN.flats():
+            if n not in before:
+                LN.delete_flat(n)
+
+
+def _ordinary(seed, hot=0.25, blue=0.12, w=360, h=240):
+    """An ordinary scene, different for every seed, through a lens with a hotspot and darker corners. Linear."""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    line = h * rng.uniform(0.25, 0.75) + 15 * np.sin(xx / rng.uniform(20, 60) + seed)
+    sky = 0.35 * np.exp(rng.uniform(-0.6, 0.6) * xx / w + rng.uniform(-0.6, 0.6) * yy / h)
+    ground = cv2.GaussianBlur(rng.random((h, w)).astype(np.float32), (0, 0), 6)
+    ground = 0.12 + 2.0 * (ground - ground.mean())
+    im = np.where(yy < line, sky, np.clip(ground, 0.02, 1))[..., None] * np.float32([1, *rng.uniform(0.7, 1.1, 2)])
+    for _ in range(6):
+        x, y = rng.integers(0, w), rng.integers(0, h)
+        im[y:y + rng.integers(10, 60), x:x + rng.integers(10, 60)] = rng.uniform(0.05, 0.5, 3)
+    return (im * np.exp(_glow(np.hypot(xx - (w - 1) / 2, yy - (h - 1) / 2) / (np.hypot(w, h) / 2), hot, blue))).astype(np.float32)
+
+
+def _glow(r, hot, blue):
+    core = np.exp(-(r / 0.22) ** 2)
+    v = np.log1p(hot * core) - 0.35 * r ** 2.5
+    return np.stack([v, v, v + np.log1p(blue * core)], -1)
+
+
+@check("learning a lens from ordinary photos: finds the hotspot they share, and only that")
+def _():
+    import ir_hotspot as HS
+    import ir_lens as L
+    at = (np.arange(HS.RINGS) + 0.5) / HS.RINGS
+    for hot, blue in ((0.25, 0.12), (0.0, 0.0)):
+        got = HS.learn([HS.slopes(HS.light_in(C.to_gamma(_ordinary(k, hot, blue)))[0], k) for k in range(12)], 35)
+        want = _glow(at, hot, blue)
+        want -= np.median(want[24:30], axis=0)
+        off = np.abs(got["profile"] - want)[2:36]
+        assert off.mean() < 0.02 and off.max() < 0.07, (hot, off.max(0), off.mean())
+        assert (got["colour"] > 6 and got["bright"] > 15) if hot else got["strength"] < HS.CLEAR, got
+        assert got["apart"] < HS.CLEAR, got["apart"]
+    # something dark in the middle of some of the photos doesn't become a dip in the lens's light
+    some = [_ordinary(k) for k in range(12)]
+    for k, im in enumerate(some[:6]):
+        im[100:140, 160 + k:200 + k] *= 0.5
+    dip = HS.learn([HS.slopes(HS.light_in(C.to_gamma(im))[0], k) for k, im in enumerate(some)], 35)["profile"]
+    assert (np.diff(dip.mean(1)) < 1e-6).all() and dip[1].mean() > 0.2, dip.mean(1)
+    assert HS.slopes(np.zeros((160, 240, 3), np.float32)) is None and HS.slopes(np.ones((160, 240, 3), np.float32)) is None
+    # its flat field takes it off again, and tells a photo that has it from one that hasn't
+    got = HS.learn([HS.slopes(HS.light_in(C.to_gamma(_ordinary(k)))[0], k) for k in range(12)], 35)
+    flat = L.flat_of(got["profile"], (240, 360))
+    assert flat.shape == (64, 96, 3) and abs(flat[32, 48].mean() - 1) < 0.1
+    shown, plain = (C.to_gamma(_ordinary(50, *x)) for x in ((0.25, 0.12), (0.0, 0.0)))
+    assert L.fit_flat(shown, flat) > 60 and abs(L.fit_flat(plain, flat)) < 40, (L.fit_flat(shown, flat), L.fit_flat(plain, flat))
+
+
+@check("flat field: light from one side of the target doesn't end up in it, the lens's own shape does")
+def _():
+    import ir_hotspot as HS
+    import ir_lens as L
+    from unveil import hotspots as HT, lenses as LN
+    even, lamp = (L.flat_from([_wall(None, 0.2, blue=0.1, tilt=t)]) for t in (0, 0.8))
+    same, much = L.evened(even)
+    assert same is even and much < 1
+    out, much = L.evened(lamp)
+    assert much > HS.ONE_SIDED and np.abs(np.log(lamp[:, 2] / lamp[:, -3])).mean() > 0.5
+    assert np.abs(np.log(out / out[::-1, ::-1])).max() < 1e-5 and np.abs(np.log(out / even))[4:-4, 4:-4].max() < 0.12
+    f = TMP / "one_side.png"
+    _wall(f, 0.2, tilt=0.8)
+    _shot_with(LN, f, 8)
+    g, = HT.groups([HT.look(f)])
+    assert "came from one side" in HT.remarks(g), HT.remarks(g)
+
+
+@check("learning a lens: brighter in the middle wide open, with one colour, isn't called a hotspot")
+def _():
+    from unveil import hotspots as HT
+    row = lambda f, colour: {"f": f, "few": "", "result": {"strength": 10.0, "bright": 10.0, "colour": colour, "apart": 0}}
+    assert "darker corners" in HT.learn_verdict({"rows": [row(1.4, 2.0)]})
+    assert "Clear hotspot at f/1.4" in HT.learn_verdict({"rows": [row(1.4, 8.0)]})
+    assert "Clear hotspot" in HT.learn_verdict({"rows": [row(1.4, 0.0), row(8.0, 2.0)]})
+
+
+@check("Learn a lens: photos of a zoom lens without a zoom position are flagged, left out, and can get their real lens (needs Qt)")
+def _():
+    from PySide6 import QtWidgets
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import hotspot_window as HW, hotspots as HT, lens_window as LW, lenses as LN, library as LB, my_lenses as ML
+    assert LN.is_zoom({"lens": "RF24-240mm F4-6.3 IS USM"}) and LN.is_zoom({"lens_range": (18.0, 200.0, 3.5, 5.6)})
+    assert not any(LN.is_zoom(m) for m in ({}, None, {"lens": "Soligor 35mm f/2.8"}, {"lens_range": (0, 0, 0, 0)},
+                                           {"lens_range": (35.0, 35.0, 2.0, 2.0)}, {"lens": "Old one"}))
+    d, s, files = TMP / "oddzoom", ML.store(), []
+    d.mkdir()
+    for k in range(20):
+        f = d / f"s{k}.png"
+        cv2.imwrite(str(f), (C.to_gamma(np.clip(_ordinary(k), 0, 1)) * 65535).astype(np.uint16)[..., ::-1])
+        _shot_with(LN, f, *((8.0, "", 50.0) if k < 10 else (None, "", None)))
+        files.append(str(f))
+    LB.tags().set(files, "720")
+    before = {n for n, _i in LN.flats()}
+
+    def wait(ok, secs=40):
+        t = time.time()
+        while not ok() and time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "took too long"
+    real, dlg = LW.LensDialog.exec, None
+    try:
+        zoom, prime = s.put("AF-S Nikkor 18-200mm", (18, 200), (3.5, 5.6)), s.put("Soligor 35mm f/2.8", (35, 35), (2.8, 2.8))
+        s.set(files, zoom["id"])                                 # ten of them wrongly
+        dlg = HW.LearnDialog(None, files)
+        wait(lambda: not dlg.busy)
+        assert not dlg.odd_box.isHidden() and dlg.odd == files[10:], dlg.odd
+        said = dlg.odd_lbl.text()
+        assert "10 photos set to AF-S Nikkor 18-200mm (720nm) have no zoom position or aperture recorded" in said, said
+        assert "no zoom position" in dlg.file_list.item(12).text() and "no zoom" not in dlg.file_list.item(2).text()
+        assert len(HT.can_make(dlg.groups)) == 1, "a flat field nothing could use"
+
+        def answer(q):
+            assert [str(f) for f in q.files] == files[10:]
+            q.box.setCurrentIndex(q.box.findData(prime["id"]))
+            q._lens_chosen()
+            q.accept()
+            return QtWidgets.QDialog.Accepted
+        LW.LensDialog.exec = answer
+        dlg.set_odd_lens()
+        wait(lambda: not dlg.busy and not dlg.odd)
+        assert dlg.odd_box.isHidden() and {g["lens"] for _g in [0] for g in dlg.groups} == {zoom["name"], prime["name"]}
+        assert len(HT.can_make(dlg.groups)) == 2, [g["title"] for g in dlg.groups]
+        s.set(files[10:], zoom["id"])                            # and off the list instead
+        dlg.check(files)
+        wait(lambda: not dlg.busy and dlg.odd)
+        dlg.drop_odd()
+        assert dlg.files == files[:10] and dlg.odd_box.isHidden() and len(dlg.groups) == 1 and dlg.make_btn.isEnabled()
+        s.set(files[10:], zoom["id"], 70)                        # the zoom position is enough
+        g = HT.groups([HT.look_ordinary(f) for f in files[10:]], learn=True)
+        assert not HT.odd_ones(g) and HT.can_make(g)
+    finally:
+        LW.LensDialog.exec = real
+        if dlg is not None:
+            dlg.close()
+        for n in {n for n, _i in LN.flats()} - before:
+            LN.delete_flat(n)
+        for x in list(s.lenses):
+            s.delete(x["id"])
+
+
+@check("Learn from my photos window: learns, makes the flat fields, and Find hotspot uses them (needs Qt)")
+def _():
+    from PySide6 import QtWidgets
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import hotspot_log as HL, lenses as LN, library as LB
+    from unveil.app import MainWindow
+    from unveil.hotspot_window import LearnDialog
+    d = TMP / "learnwindow"
+    d.mkdir()
+    before, files = {n for n, _i in LN.flats()}, []
+    for k in range(13):
+        f = d / f"s{k}.png"
+        cv2.imwrite(str(f), (C.to_gamma(np.clip(_ordinary(k), 0, 1)) * 65535).astype(np.uint16)[..., ::-1])
+        _shot_with(LN, f, (15.0, 16.0, 18.0)[k % 3] if k < 10 else 4.0)       # ten about f/16, three at f/4
+        files.append(f)
+    LB.tags().set(files, "720")
+
+    def wait(ok, secs=30):
+        t = time.time()
+        while not ok() and time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "took too long"
+    w = MainWindow()
+    dv, said = w.develop, []
+    dv.status.connect(said.append)
+    try:
+        dlg = LearnDialog(w, files)
+        wait(lambda: not dlg.busy)
+        top = dlg.list.topLevelItem(0)
+        assert top, dlg.note.text()
+        assert top.childCount() == 2 and top.child(0).text(2) == "5 more needed" and top.child(1).text(0) == "f/16" \
+            and top.child(1).text(2) == "Strong" and top.child(1).text(1) == "10", [top.child(i).text(2) for i in range(2)]
+        assert "Learned f/16. Strong hotspot" in dlg.verdict.text() and "Too few photos at f/4" in dlg.note.text(), \
+            (dlg.verdict.text(), dlg.note.text())
+        dlg.make_flats()
+        wait(lambda: not dlg.busy)
+        name = "EF35mm f/1.4L USM 35mm 720nm f16 learned"
+        assert dlg.made == 1 and dict(LN.flats())[name]["learned"], dlg.note.text()
+        assert "Learned from ordinary photos" in HL.report() and "see the measurements" not in HL.report()
+        dlg.close()
+        dv.load(str(files[0]))
+        wait(lambda: not dv.loading and dv.src is not None)
+        dv.find_hotspot()
+        wait(lambda: dv.params["flat_auto"])
+        wait(lambda: name in dv.flat_lbl.text())
+        assert dv.params["flat_strength"] == 100 and not dv.params["hot_blue"] and "own flat field" in " ".join(said), said
+        real, seen = LearnDialog.exec, []
+        LearnDialog.exec = lambda s: seen.append(type(s).__name__)
+        try:
+            dv.learn_lens()
+        finally:
+            LearnDialog.exec = real
+        assert seen == ["LearnDialog"]
+    finally:
+        w.close()
+        for n, _i in LN.flats():
+            if n not in before:
+                LN.delete_flat(n)
+
+
+@check("hotspots: RAW photos made small directly give the light the whole photo gives")
+def _():
+    import ir_hotspot as HS
+    import ir_hotpixel_fix as H_
+    f = TMP / "small.dng"
+    f.write_bytes(b"raw")
+    real = H_.RawFrame, C.clean_raw_frame
+    try:
+        for flip in (0, 6):
+            H_.RawFrame, C.clean_raw_frame = _fake_raw(flip, 2480, 1680), lambda *a: 0
+            a, size = HS.small_photo(f, "as-shot", True)
+            b = C.load_photo(f, raw_wb="as-shot", headroom=C.RAW_HEADROOM, soft_gamut=True, denoise=False)[0]
+            x, y = (HS.light_in(v)[0] for v in (a, b))
+            y = cv2.resize(y, x.shape[1::-1])
+            p, q = HS.profile(x)[0], HS.profile(y)[0]
+            off = np.abs((p - p[24:30].mean(0)) - (q - q[24:30].mean(0)))[1:36]
+            assert max(a.shape) < max(b.shape) / 2 and (size[0] > size[1]) == bool(flip) and off.max() < 0.03, \
+                (flip, a.shape, size, b.shape, off.max(0))
+    finally:
+        H_.RawFrame, C.clean_raw_frame = real
+
+
+@check("flat fields: apertures correct each other, and those there are become better without their photos")
+def _():
+    import ir_hotspot as HS
+    import ir_lens as L
+    from unveil import hotspots as HT, lenses as LN
+    at = (np.arange(HS.RINGS) + 0.5) / HS.RINGS
+    stops = [1.4, 2, 2.8, 4, 5.6, 8, 11, 16, 22]
+    true = np.stack([_glow(at, 0.02 * i, 0.012 * i) for i in range(len(stops))])
+    true -= np.median(true[:, 24:30], axis=1, keepdims=True)
+    rng = np.random.default_rng(3)
+    seen = true + np.exp(-(at / 0.3) ** 2)[None, :, None] * rng.normal(0, 0.012, (len(stops), 1, 3))
+    got = HS._joined(stops, seen, [10] * len(stops))
+    hue = lambda p: p[..., 2] - p[..., 0]
+    assert np.abs(got.mean(-1) - seen.mean(-1)).max() < 1e-9                       # brightness stays
+    assert np.sqrt(((hue(got) - hue(true)) ** 2).mean()) < 0.8 * np.sqrt(((hue(seen) - hue(true)) ** 2).mean())
+    # a dip in the middle and light from the side go, the lens's shape stays
+    dent = true[5] - 0.06 * np.exp(-(at / 0.08) ** 2)[:, None]
+    fixed = HS.lens_shaped(dent)
+    assert (np.diff(fixed.mean(1)) < 1e-4).all() and np.abs(HS.lens_shaped(true[5]) - true[5]).max() < 0.015
+    before = {n for n, _i in LN.flats()}
+    try:
+        meta = {"camera": "Cam", "lens": "Improve 35", "focal": 35.0}
+        side = np.exp(0.3 * (np.linspace(-1, 1, 96)[None, :, None])).astype(np.float32)
+        for f, p in zip(stops[4:8], true[4:8]):
+            LN.keep_flat(f"imp f{f}", L.flat_of(p, (400, 600)) * side, dict(meta, fnumber=f), "720", ["a.png"] * 3, (400, 600))
+        mine = [s for s in HT.to_improve() if s[0][1]["lens"] == "Improve 35"]
+        assert [n for n, _i in mine[0]] == [f"imp f{f}" for f in stops[4:8]]
+        made, failed = HT.improve_flats()
+        new = {i["improved"]: i for i in made}
+        assert not failed and new["imp f8"]["photos"] == 3 and new["imp f8"]["filter"] == "720", (made, failed)
+        better, want = LN.load_flat("imp f8 improved"), L.flat_of(true[5], (400, 600))
+        assert np.abs(np.log(better / want))[4:-4, 4:-4].max() < 0.03, np.abs(np.log(better / want)).max()
+        assert LN.choose_flat(dict(meta, fnumber=8.0), "720")[0][0][0] == "imp f8 improved" and LN.load_flat("imp f8") is not None
+        assert not [s for s in HT.to_improve() if s[0][1]["lens"] == "Improve 35"]            # not twice
+    finally:
+        for n, _i in LN.flats():
+            if n not in before:
+                LN.delete_flat(n)
+
+
+@check("Clean tab: hotspot pages with a list from several folders, stop, only new photos measured again (needs Qt)")
+def _():
+    from PySide6 import QtWidgets
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import hotspots as HT, lenses as LN, library as LB, open_work as OW
+    from unveil.app import MainWindow
+    a, b = TMP / "wallsA", TMP / "wallsB" / "deeper"
+    before, files = {n for n, _i in LN.flats()}, []
+    for d, f, hot in ((a, 4, 0.0), (b, 16, 0.3)):
+        d.mkdir(parents=True)
+        for k in range(2):
+            files.append(d / f"w{k}.png")                       # the same names in both folders
+            _wall(files[-1], hot, seed=k, dark=0.2, tilt=0)
+            _shot_with(LN, files[-1], f)
+    (a / "film.mp4").write_bytes(b"x")
+    LB.tags().set(files, "590")
+    w = MainWindow()
+    clean, p = w.clean, w.clean.hotspot
+    real, looked, told = HT.look, [], []
+
+    def wait(ok, secs=20):
+        t = time.time()
+        while not ok() and time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "took too long"
+    HT.look = lambda f: (looked.append(Path(f)), real(f))[1]
+    w.develop.flats_changed = lambda: told.append(1)
+    try:
+        assert [clean.tabs.tabText(i) for i in range(clean.tabs.count())] == [
+            "Log", "Queue", "Check for a hotspot", "Learn a lens", "Light leaks"]
+        assert not p.go_btn.isEnabled() and not p.make_btn.isEnabled()
+        p.file_list.dropped.emit([str(a)])
+        assert p.files == [str(f) for f in files[:2]] and not looked and "Added 2 photos" in p.note.text()
+        p.go()
+        wait(lambda: not p.busy)
+        assert sorted(looked) == sorted(files[:2]) and "No hotspot found" in p.verdict.text()
+        p.add_paths([str(TMP / "wallsB"), str(files[0])])        # a folder in it too, and one that is there already
+        assert p.count.text() == "4 photos from 2 folders" and "in deeper" in p.file_list.item(3).text()
+        p.go()
+        wait(lambda: not p.busy)
+        assert sorted(looked) == sorted(files) and "Strong hotspot from f/16" in p.verdict.text(), (looked, p.verdict.text())
+        p.make_flats()
+        wait(lambda: not p.busy)
+        assert p.made == 2 and told == [1]
+        # stopped halfway, then on
+        p._known.clear()
+        looked.clear()
+        p.WORKERS = 1
+        HT.look = lambda f: (looked.append(Path(f)), p.stop(), real(f))[2]
+        p.go()
+        assert p.go_btn.text() == "Stop" and any("Check for a hotspot" in t for t, _x in clean.busy_tasks())
+        wait(lambda: not p.busy)
+        assert len(looked) == 1 and "Stopped after 1 photo." in p.note.text() and p.go_btn.text() == "Check"
+        HT.look = lambda f: (looked.append(Path(f)), real(f))[1]
+        p.go()
+        wait(lambda: not p.busy)
+        assert looked == files
+        # kept for after a crash, and it follows new names
+        clean.learn.add_paths([str(b)])
+        work = OW.look({"tabs": {"Clean": dict(clean.open_work(), learn=[str(files[2]), str(a / "gone.png")])}, "running": []})
+        d = work["tabs"]["Clean"]
+        said, ticked = OW._clean(d)
+        assert "4 photos to check for a hotspot, 1 photo to learn" in said and "1 file can't" in said and ticked, said
+        p.clear_files()
+        assert not p.files and not p.go_btn.isEnabled()
+        clean.restore_work(d)
+        assert p.files == [str(f) for f in files] and clean.learn.files == [str(files[2])]
+        clean.photos_renamed({str(files[0]): str(a / "new.png")})
+        assert p.files[0] == str(a / "new.png")
+        p.file_list.item(1).setSelected(True)
+        p.remove_selected()
+        assert len(p.files) == 3
+    finally:
+        HT.look = real
+        w.close()
+        for n, _i in LN.flats():
+            if n not in before:
+                LN.delete_flat(n)
+
+
+@check("Check for a hotspot window: measures, makes flat fields, and Automatic uses them in Develop (needs Qt)")
+def _():
+    from PySide6 import QtWidgets
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import develop_lens as DL, develop_store as DS, lenses as LN, library as LB
+    from unveil.app import MainWindow
+    from unveil.hotspot_window import HotspotDialog
+    d = TMP / "hotwindow"
+    d.mkdir()
+    before = {n for n, _i in LN.flats()}
+    files = []
+    for f, hot in ((4, 0.0), (16, 0.3)):
+        for k in range(3):
+            files.append(d / f"w{f}_{k}.png")
+            _wall(files[-1], hot, seed=k, dark=0.2, tilt=0)
+            _shot_with(LN, files[-1], f)
+    photo = d / "photo.png"
+    _wall(photo, 0.3, seed=8, dark=0.2, tilt=0)
+    _shot_with(LN, photo, 16)
+    LB.tags().set([photo], "720")
+
+    def wait(ok, secs=20):
+        t = time.time()
+        while not ok() and time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "took too long"
+    w = MainWindow()
+    dv = w.develop
+
+    def middle():
+        v = C.to_linear(C.to_float(dv.src))[..., 1]
+        return v[190:210, 290:310].mean() / v[190:210, 90:110].mean()
+    try:
+        dlg = HotspotDialog(w, files, "590")
+        wait(lambda: not dlg.busy)
+        top = dlg.list.topLevelItem(0)
+        assert top.childCount() == 2 and "590nm" in top.text(0) and top.child(0).text(2) == "None" \
+            and top.child(1).text(2) == "Strong" and dlg.list.currentItem() is top.child(1)
+        assert "Strong hotspot from f/16" in dlg.verdict.text() and dlg.picture._pm is not None
+        dlg.filter_box.setCurrentIndex(dlg.filter_box.findData("720"))
+        dlg._regroup()
+        wait(lambda: not dlg.busy)
+        assert "720nm" in dlg.list.topLevelItem(0).text(0)
+        dv.load(str(photo))
+        wait(lambda: not dv.loading and dv.src is not None)
+        was = middle()
+        dv.flat_box.setCurrentIndex(dv.flat_box.findData(DL.AUTO))
+        dv._flat_changed()
+        wait(lambda: "No flat field used" in dv.flat_lbl.text())
+        assert dv.params["flat_auto"] and abs(middle() - was) < 1e-6
+        dlg.make_flats()
+        wait(lambda: not dlg.busy)
+        assert dlg.made == 2 and "2 flat fields made" in dlg.note.text() and "being cleaned" in dlg.note.text(), dlg.note.text()
+        dv.flats_changed()
+        wait(lambda: "In use:" in dv.flat_lbl.text())
+        assert was > 1.25 and abs(middle() - 1) < 0.03, (was, middle())
+        assert dv.flat_box.currentData() == DL.AUTO and dv.flat_box.count() >= 4
+        # another filter tag, set in the Library: none fits any more
+        LB.tags().set([photo], "590")
+        from unveil.widgets import photo_hub
+        photo_hub().looksChanged.emit([str(photo)])
+        wait(lambda: "No flat field used" in dv.flat_lbl.text())
+        assert abs(middle() - was) < 1e-6
+        # by hand, then none
+        name = next(n for n, i in LN.flats() if n not in before and i["fnumber"] == 16)
+        dv.flat_box.setCurrentIndex(dv.flat_box.findData(name))
+        dv._flat_changed()
+        assert dv.params["flat"] == name and not dv.params["flat_auto"]
+        wait(lambda: abs(middle() - 1) < 0.03)
+        assert not dv.flat_lbl.text()
+        dlg.close()
+        # from Develop's button and the Library's menu
+        real, seen = HotspotDialog.exec, []
+        HotspotDialog.exec = lambda s: (wait(lambda: not s.busy), seen.append(len(s.shots)), setattr(s, "made", 1))
+        try:
+            dv.check_hotspot()
+            w.library._selected = lambda: [{"path": f} for f in files] + [{"path": d / "film.mp4"}]
+            w.library.check_hotspot()
+        finally:
+            HotspotDialog.exec = real
+            del w.library._selected
+        assert seen == [0, 6], seen
+        # the report: what was measured, which flat fields, and what saving a photo with one did
+        from unveil import batch as BT, hotspot_log as HL
+        BT.render(dv.base, C.merge_params({"flat": name}), [], photo, meta=dv.meta)
+        BT.render(dv.base, C.merge_params({}), [], photo, meta=dv.meta)
+        last = HL.entries()[-1]
+        assert last["what"] == "corrected" and last["settings"]["flat"] == name and last["photo"] == "photo.png"
+        assert last["before"]["green"][0] > 120 and abs(last["after"]["green"][0] - 100) < 4, last
+        ask, QtWidgets.QFileDialog.getSaveFileName = QtWidgets.QFileDialog.getSaveFileName, \
+            staticmethod(lambda *_a, **_k: (str(d / "report.txt"), ""))
+        try:
+            dlg.save_report()
+            dv.save_hotspot_report()
+        finally:
+            QtWidgets.QFileDialog.getSaveFileName = ask
+        text = (d / "report.txt").read_text(encoding="utf-8")
+        assert "Saved report.txt" in dlg.note.text() and str(d) not in text and "see the measurements" not in text
+        for words in ("Strong hotspot from f/16", "Flat field made", "corrected", "w16_0.png (f/16, ISO 100)", "After: red"):
+            assert words in text, words
+        data = [json.loads(x) for x in text.split("for a program to read\n")[1].splitlines()]
+        assert {"check", "flat", "corrected"} <= {x["what"] for x in data}
+        # it doesn't grow for ever, and a damaged line doesn't matter
+        most, HL.MOST = HL.MOST, HL.file().stat().st_size // 2
+        try:
+            with open(HL.file(), "a", encoding="utf-8") as fh:
+                fh.write("{broken\n")
+            HL.add("find", photo="x.png", result=None)
+        finally:
+            HL.MOST = most
+        assert HL.file().stat().st_size < len(text) and HL.entries()[-1]["photo"] == "x.png"
+        # closed while it is measuring: nothing breaks
+        dlg = HotspotDialog(w, files, "590")
+        dlg.reject()
+        dlg.deleteLater()
+        import threading
+        wait(lambda: not any(t.name == "hotspot-check" for t in threading.enumerate()))
+        app.processEvents()
+    finally:
+        w.close()
+        DS.forget(photo)
+        for n, _i in LN.flats():
+            if n not in before:
+                LN.delete_flat(n)
 
 
 def _colour_scene(w=640, h=430):
@@ -10443,6 +11530,77 @@ def _models_window():
         app.processEvents()
 
 
+@check("Stopping a download, or closing a window that is still reading, leaves its deletion to the window's thread")
+def _models_stop():
+    import threading
+    import time
+    import weakref
+    from PySide6 import QtCore, QtTest, QtWidgets
+    from unveil import model_download as MW, models as MD, widgets as WG
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    main, freed, ended = threading.current_thread(), [], []
+
+    class Pack:                                           # a download that takes a moment to notice the Stop
+        name = label = "test_stop"
+
+        def missing_bytes(self):
+            return 1_000_000
+
+        def about(self):
+            return "Nobody"
+
+        def download(self, progress, stop):
+            for i in range(1000):
+                progress(i, 1000)
+                if stop.is_set():
+                    time.sleep(0.03)
+                    ended.append(1)
+                    raise MD.Stopped
+                time.sleep(0.002)
+
+    def closed(make, parent):
+        """Open the window, close it again soon, and forget it, as Unveil does."""
+        d = make(parent)
+        for x in (d, d.bridge):
+            weakref.finalize(x, lambda: freed.append(threading.current_thread() is main))
+        QtCore.QTimer.singleShot(20, d.reject)
+        d.exec()
+
+    def download(parent):
+        d = MW.ModelDialog(parent, Pack())
+        d.start()
+        return d
+
+    class Reader(QtWidgets.QDialog):                      # only its bridge is used by the thread
+        def __init__(self, parent):
+            super().__init__(parent)
+            self.bridge = bridge = WG.Bridge()
+
+            def work():
+                time.sleep(0.05)
+                bridge.message.emit("read", None)
+                ended.append(1)
+            WG.in_background(work, self, "test-read")
+
+    top = QtWidgets.QWidget()
+    try:
+        for make in (download, Reader):
+            for parent in (top, None) * 4:
+                closed(make, parent)
+        end = time.time() + 20
+        while time.time() < end and (len(ended) < 16 or WG._KEPT):
+            QtTest.QTest.qWait(20)
+        assert len(ended) == 16 and not WG._KEPT, (len(ended), WG._KEPT)
+        top.deleteLater()
+        top = None
+        app.processEvents()
+        assert freed and all(freed), f"{freed.count(False)} of {len(freed)} were deleted by the thread"
+        assert not WG._let_go.isActive()
+    finally:
+        if top is not None:
+            top.deleteLater()
+
+
 @check("Optional models: Download all gets what is missing, ONNX Runtime once, and People stays off")
 def _models_all():
     import hashlib
@@ -10938,6 +12096,62 @@ def _python_at_start():
         os.environ.pop(PY.RESTARTED, None)
         if kept[6] is not None:
             os.environ[PY.RESTARTED] = kept[6]
+
+
+@check("No reports to Microsoft: ONNX Runtime is told so before it loads, on the PC and in the Android app")
+def _no_reports():
+    import importlib.util
+    import re
+    import subprocess
+    root = Path(__file__).resolve().parents[1]
+    # nothing but models._runtime() may load it: that is where the reports are switched off
+    loads = re.compile(r"^\s*(?:import|from)\s+onnxruntime|(?:import_module|__import__)\(\s*(?:RUNTIME|[\"']onnxruntime)", re.M)
+    files = [root / "Unveil.pyw"] + [f for d in ("unveil", "engine", "setup", "tools", "android") for f in (root / d).rglob("*.py")]
+    found = [f"{f.relative_to(root).as_posix()}: {len(loads.findall(f.read_text(encoding='utf-8')))}" for f in files
+             if loads.search(f.read_text(encoding="utf-8"))]
+    assert found == ["unveil/models.py: 1"], found
+    # a stand-in that writes down what it was told, and when. In a program of its own: a library loads once.
+    d = Path(tempfile.mkdtemp(dir=TMP))
+    (d / "fake" / "onnxruntime").mkdir(parents=True)
+    (d / "fake" / "onnxruntime" / "__init__.py").write_text(
+        "import os\nTOLD = [os.environ.get(k) for k in ('ORT_DISABLE_TELEMETRY', 'ORT_RUNNING_UNIT_TESTS')]\n"
+        "def disable_telemetry_events():\n    TOLD.append('off')\n")
+    env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS", "TF_BUILD")}     # (it is quiet by itself there)
+    env.update(HOME=str(d), XDG_CACHE_HOME=str(d / "cache"), ORT_DISABLE_TELEMETRY="0", ORT_RUNNING_UNIT_TESTS="0",
+               HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9")      # (nowhere: should this test ever fail)
+
+    def told(first, code):
+        r = subprocess.run([sys.executable, "-c", f"import sys; sys.path[:0] = {[*first, str(root)]!r}\n{code}"],
+                           capture_output=True, text=True, timeout=120, env=env)
+        assert r.returncode == 0, r.stderr[-1500:]
+        return r.stdout.strip()
+    said = told([str(d / "fake")], "from unveil import models; print(models._runtime().TOLD)")
+    assert said == "['1', '1', 'off']", said
+    note = "ONNX Runtime isn't here: only looked at with a stand-in"
+    # the real one, where it is: nothing is made ready to be sent (the first would keep a number for this
+    # computer and its reports in the cache folder, the second register with Windows)
+    if importlib.util.find_spec("onnxruntime") is not None:
+        real = str(Path(importlib.util.find_spec("onnxruntime").origin).parents[1])
+        said = told([], f"sys.path.append({real!r})\nfrom unveil import models; models._runtime()\n"
+                        "import os, subprocess, time\n"
+                        "for i in range(10 if os.name == 'nt' else 0):\n"          # (now and then Windows can't list them)
+                        "    r = subprocess.run(['logman', 'query', 'providers', '-pid', str(os.getpid())], capture_output=True, text=True)\n"
+                        "    if '{' in r.stdout: print(r.stdout); break\n"
+                        "    time.sleep(1)")
+        assert "3A26B1FF-7484-7484-7484-15261F42614D" not in said.upper(), said
+        note = "" if os.name != "nt" or "{" in said else "Windows didn't say what is registered with it"
+        assert not list((d / "cache").rglob("*")), list((d / "cache").rglob("*"))
+    # the Android app: switched off before anything loads, and the part that starts with the app taken out
+    app = root / "android" / "app" / "src" / "main"
+    if app.is_dir():
+        k = (app / "java/unveil/app/UnveilApp.kt").read_text(encoding="utf-8")
+        start = k[k.index("fun attachBaseContext"):]
+        assert 0 < start.index('Os.setenv("ORT_DISABLE_TELEMETRY", "1", true)') < start.index("super.attachBaseContext")
+        assert "setTelemetry(false)" in k and "setTelemetry(true)" not in k
+        m = (app / "AndroidManifest.xml").read_text(encoding="utf-8")
+        part = next(x for x in re.findall(r"<provider.*?/>", m, re.S) if "ai.onnxruntime.TelemetryInitializer" in x)
+        assert 'tools:node="remove"' in part
+    return note
 
 
 @check("Optional models: where they can't run they are switched off, and say why; what was downloaded for another Python isn't used")
@@ -11727,6 +12941,360 @@ def _wording_pictures():
             if k:
                 k.p.wait(15)
         p.log.close()
+
+
+@check("my lenses: numbers from the name, kept with the photo and its cleaned copy, renames, and flat fields without an aperture")
+def _():
+    from unveil import lenses as LN, library as LB, my_lenses as ML, rename as RN, training as TR
+    for name, want in (("Soligor 35mm f/2.8", (35, 35, 2.8, 2.8)), ("Tokina 28-80mm 1:3.5-4.5", (28, 80, 3.5, 4.5)),
+                       ("MC Soligor C/D 1:2.8 f=24mm", (24, 24, 2.8, 2.8)), ("Helios 44-2 58mm F2", (58, 58, 2, 2)),
+                       ("Takumar 50/1.4", (50, 50, 1.4, 1.4)), ("My old lens", (None,) * 4), ("Canon FD 50 mm 1:1,4", (50, 50, 1.4, 1.4))):
+        assert ML.parse(name) == want, (name, ML.parse(name))
+    d, s, was = TMP / "mylens", ML.store(), LN._DB
+    d.mkdir()
+    fs = [d / f"M{i}.png" for i in range(4)]
+    for i, f in enumerate(fs):
+        _wall(f, 0.1, 0.1, seed=i)
+        _shot_with(LN, f, None, "", None)
+    made = []
+    try:
+        assert all(ML.unknown(f) for f in fs), "a photo without a lens isn't noticed"
+        for bad in (("", (35, 35)), ("Lens", (0, 0))):
+            try:
+                s.put(*bad)
+                raise AssertionError("a lens without a name or focal length was kept")
+            except ValueError:
+                pass
+        lens, zoom = s.put("Soligor 35mm f/2.8", (35, 35), (2.8, 2.8)), s.put("Old zoom", (80, 28), (3.5, 4.5))
+        assert zoom["focal"] == [28, 80]
+        try:
+            s.put("soligor  35mm f/2.8", (35, 35))
+            raise AssertionError("two lenses with one name")
+        except ValueError:
+            pass
+        s.set(fs[:3], lens["id"])
+        s.set(fs[3:], zoom["id"], 50, 8)
+        m = LN.meta_for(fs[0])
+        assert (m["lens"], m["focal"], m["fnumber"]) == ("Soligor 35mm f/2.8", 35, None) and not ML.unknown(fs[0]), m
+        assert (LN.meta_for(fs[3])["focal"], LN.meta_for(fs[3])["fnumber"]) == (50, 8)
+        assert ML.Store().of(fs[3]) == s.of(fs[3]), "not kept on the disk"
+        # its cleaned copy
+        out = d / "Cleaned"
+        out.mkdir()
+        copy = out / "M0_clean.tif"
+        copy.write_bytes(b"x")
+        (out / H.HISTORY_NAME).write_text(json.dumps({"fp": LB.fingerprint(fs[0]), "output": copy.name}) + "\n", encoding="utf-8")
+        assert LN.meta_for(copy)["lens"] == lens["name"], "the cleaned copy lost the lens"
+        # flat fields made without an aperture, and another lens's aren't touched
+        flat = np.ones((8, 12, 3), np.float32)
+        assert "Library" in LN.choose_flat(dict(m, lens="", lens_by_hand=None), "720")[2] or not LN.flats()
+        made.append(LN.keep_flat("mine no f", flat, m, "720", fs[:3], (400, 600))["name"])
+        assert LN.choose_flat(m, "720")[0][0][0] == "mine no f"
+        assert not LN.choose_flat(dict(m, fnumber=8.0), "720")[0] and not LN.choose_flat(LN.meta_for(fs[3]), "720")[0]
+        made.append(LN.keep_flat("mine f8", flat, dict(m, fnumber=8.0), "720", fs[:3], (400, 600))["name"])
+        assert LN.choose_flat(m, "720")[0][0][0] == "mine no f" and LN.choose_flat(dict(m, fnumber=8.0), "720")[0][0][0] == "mine f8"
+        assert TR._best_flat(m, "720")[0] == "mine no f" and "wasn't recorded" in TR.words(
+            {"lens": [(TR._group(m, "720"), ["a"] * 8)], "hot": [], "cap": []})
+        assert len(ML.learned(lens)[0]) == 2 and not ML.learned(zoom)[0]
+        # another name for the lens keeps what it learned
+        lens = s.put("Soligor 35mm, my copy", (35, 35), (2.8, 2.8), id_=lens["id"])
+        assert LN.choose_flat(LN.meta_for(fs[0]), "720")[0][0][0] == "mine no f", "a new name lost the flat fields"
+        # a renamed photo keeps its lens
+        new = d / "N0.png"
+        os.rename(fs[0], new)
+        s.renamed({str(fs[0]): str(new)})
+        assert s.of(new)["lens"] == lens["id"] and s.of(fs[0]) is None and str(new) in s.taken_with(lens["id"])
+        s.delete(zoom["id"])
+        assert s.of(fs[3]) is None
+    finally:
+        for n in made:
+            LN.delete_flat(n)
+        for x in list(s.lenses):
+            s.delete(x["id"])
+
+
+@check("my lenses: the search finds the lens or says how close others are, and the chosen profile corrects without a database")
+def _():
+    import io
+    import zipfile
+    from unveil import lenses as LN, models as MD, my_lenses as ML
+    lens = lambda maker, model, mm, k: (f"<lens><maker>{maker}</maker><model>{model}</model><mount>M42</mount><cropfactor>1</cropfactor>"  # noqa: E731
+                                        f'<calibration><distortion model="poly3" focal="{mm}" k1="{k}"/></calibration></lens>')
+    xml = ("<lensdatabase><camera><maker>Canon</maker><model>Canon EOS R6m2</model><mount>M42</mount><cropfactor>1</cropfactor></camera>"
+           + lens("Soligor", "MC Soligor C/D Wide-Auto 1:2.8 f=24mm", 24, -0.02) + lens("Chinon", "Auto Chinon 1:2.8 f=35mm", 35, -0.03)
+           + lens("Soligor", "Soligor 135mm f/2.8", 135, 0.01) + "</lensdatabase>")
+    f = TMP / "lensdb.zip"
+    with zipfile.ZipFile(f, "w") as z:
+        z.writestr("lensfunpy/db_files/slr.xml", xml)
+        z.writestr("lensfunpy/other.py", "raise SystemExit")
+    real, db, s = (MD.have, MD.path_of), LN.db, ML.store()
+    assert ML.DATABASE.name not in MD.PACKS, "the lens database is listed with the AI models"
+    photo = TMP / "lensprofile.png"
+    _wall(photo)
+    _shot_with(LN, photo, None, "", None)
+    try:
+        MD.have, MD.path_of, LN.db = (lambda _f: True), (lambda _f: f), (lambda: None)
+        ML._ONLINE.clear()
+        got = ML.search("Soligor 35mm f/2.8", (35, 35), (2.8, 2.8))
+        assert [(fit, p["maker"]) for fit, p in got] == [(0, "Chinon")], got
+        assert [fit for fit, _p in ML.search("Soligor 24mm f/2.8", (24, 24), (2.8, 2.8))][0] >= 1
+        assert ML.search("Soligor 135mm f/2.8", (135, 135), (2.8, 2.8))[0][0] == 2
+        assert not ML.search("Soligor 50mm f/1.8", (50, 50), (1.8, 1.8))
+        mine = s.put("Soligor 35mm f/2.8", (35, 35), (2.8, 2.8))
+        s.set([photo], mine["id"])
+        c, why = LN.correction({"lens_on": True}, LN.meta_for(photo))
+        assert c is None and "no lens database" in why, why
+        s.put(mine["name"], (35, 35), (2.8, 2.8), got[0][1], mine["id"])
+        assert ML.Store().get(mine["id"])["profile"] == s.get(mine["id"])["profile"], "the profile changes when it is saved"
+        c, why = LN.correction({"lens_on": True}, LN.meta_for(photo))
+        assert c is not None and c.dist and "Chinon" in why, why
+        assert LN.lens_choices(LN.meta_for(photo))[1][0]["maker"] == "Chinon"
+        assert "Soligor" in ML.web_address("Soligor 35mm") and "%2F" in ML.web_address("a f/2")
+    finally:
+        (MD.have, MD.path_of), LN.db = real, db
+        ML._ONLINE.clear()
+        for x in list(s.lenses):
+            s.delete(x["id"])
+
+
+@check("my lenses: the Library asks after an import, photos of one lens at a time, and shows it (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise SkipTest("PySide6 not installed")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import lens_window as LW, lenses as LN, library_tab as LT, my_lenses as ML
+    from unveil.app import MainWindow
+    d, s = TMP / "lensask", ML.store()
+    d.mkdir()
+    fs = [d / f"Q{i}.png" for i in range(4)]
+    for i, f in enumerate(fs):
+        _wall(f, seed=i)
+        _shot_with(LN, f, None if i < 3 else 8.0, "" if i < 3 else "EF35mm f/1.4L USM", None if i < 3 else 35.0)
+
+    def until(ok, sec=30):
+        t = time.time()
+        while not ok() and time.time() - t < sec:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "timed out"
+    w, real, asked = MainWindow(), (LW.LensDialog.exec, LT.photo_hub), []
+    try:
+        lib = w.library
+        soligor = s.put("Soligor 35mm f/2.8", (35, 35), (2.8, 2.8))
+        zoom = s.put("Old zoom", (28, 80), (3.5, 4.5))
+
+        def answer(dlg):
+            asked.append([f.name for f in dlg.files])
+            until(lambda: all(dlg.meta))
+            assert len(dlg._rows()) == 3, "not all photos are selected at first"
+            dlg.box.setCurrentIndex(dlg.box.findData(soligor["id"]))
+            dlg._lens_chosen()
+            dlg.list.clearSelection()
+            dlg.list.topLevelItem(2).setSelected(True)
+            assert dlg.box.currentData() == soligor["id"] and not dlg.focal.isEnabled()
+            dlg.box.setCurrentIndex(dlg.box.findData(zoom["id"]))
+            dlg._lens_chosen()
+            assert dlg.focal.isEnabled()
+            dlg.focal.setValue(50)
+            dlg.stop.setCurrentIndex(dlg.stop.findData(8.0))
+            dlg._set("fnumber", 8.0)
+            assert "Old zoom, 50 mm" in dlg.list.topLevelItem(2).text(3)
+            dlg.accept()
+            return QtWidgets.QDialog.Accepted
+        LW.LensDialog.exec = answer
+        lib._import_opts = (str(d), "720", False)
+        lib._import_done(list(fs), 0)
+        until(lambda: asked and s.of(fs[0]) is not None)
+        assert asked == [["Q0.png", "Q1.png", "Q2.png"]], asked
+        assert LN.meta_for(fs[1])["lens"] == "Soligor 35mm f/2.8" and LN.meta_for(fs[2])["focal"] == 50 and LN.meta_for(fs[2])["fnumber"] == 8
+        assert LN.meta_for(fs[3])["lens"] == "EF35mm f/1.4L USM"
+        until(lambda: len(getattr(lib, "entries", [])) >= 4)
+        lib.grid.setCurrentRow(next(i for i, e in enumerate(lib.view) if e["path"].name == "Q1.png"))
+        until(lambda: "Soligor" in lib.info.text())
+        lib.grid.clearSelection()
+        told = []
+        lib.status.connect(told.append)
+        lib.set_lens()                                           # nothing left to ask
+        until(lambda: any("says its lens" in x for x in told) or len(asked) > 1)
+        assert len(asked) == 1
+        # the list, and learning
+        m = LW.MyLensesDialog(lib, w)
+        assert m.list.topLevelItemCount() == 2 and m.list.topLevelItem(1).text(3) == "2"
+        m.list.setCurrentItem(m.list.topLevelItem(1))
+        m.learn()
+        assert len(w.clean.learn.files) == 2 and w.tabs.currentWidget() is w.clean
+        e = LW.EditLensDialog(lib)
+        e.name.setText("Helios 58mm f/2")
+        assert e.numbers() == ([58, 58], [2, 2])
+        e.accept()
+        assert s.named("helios 58mm f/2")
+        # a chosen profile fills in the aperture, unless it was typed
+        prof = lambda name, **k: {"maker": "X", "model": name, "names": [name], "dist": [], "tca": [], "vig": [], **k}  # noqa: E731
+        found = [(0, prof("X 28-80mm f/3.5-4.5")), (0, prof("Plain 28-80mm", vig=[{"aperture": 5.6}, {"aperture": 4.0}])), (0, prof("Nothing"))]
+        e = LW.EditLensDialog(lib)
+        e.name.setText("My zoom")
+        e.focal[0].setValue(28)
+        e.focal[1].setValue(80)
+        e._show(found)
+        for row, want in ((1, [3.5, 4.5]), (2, [4, 4]), (3, [0, 0]), (0, [0, 0]), (1, [3.5, 4.5])):
+            e.found.setCurrentRow(row)
+            assert e.numbers() == ([28, 80], want), (row, e.numbers())
+        e.accept()
+        assert s.named("my zoom")["widest"] == [3.5, 4.5]
+        e = LW.EditLensDialog(lib)
+        e.name.setText("Other zoom")
+        e.focal[0].setValue(28)
+        e.widest[0].setValue(2.8)
+        e._show(found)
+        e.found.setCurrentRow(1)
+        assert e.numbers()[1] == [2.8, 2.8], "a typed aperture was changed"
+        old = s.put("Saved without", (28, 80), (0, 0), found[0][1])
+        assert LW.EditLensDialog(lib, old).numbers() == ([28, 80], [3.5, 4.5]), "a saved lens doesn't get its profile's aperture"
+    finally:
+        LW.LensDialog.exec = real[0]
+        for x in list(s.lenses):
+            s.delete(x["id"])
+        w.close()
+
+
+@check("clean: without a flat field that fits, the nearest one is tried, used only where the hotspot shows, and the log says what is missing")
+def _():
+    import gzip
+    import ir_hotspot as HS
+    import ir_lens as IL
+    from unveil import cleaner_logic as CL, lenses as LN
+    d = TMP / "nearflat"
+    (d / "in").mkdir(parents=True)
+    r = (np.arange(HS.RINGS) + 0.5) / HS.RINGS
+    glow = HS._shape(r, 0.3)
+    spot = np.exp(HS.spread(np.stack([k * glow for k in (0.08, 0.10, 0.20)], 1), 96, 144))
+    plain = np.random.default_rng(3).normal(1, 0.004, (96, 144, 3)) * 0.15
+    shots = {"near": (plain * spot, 11.0, 38.0, "Lens A"), "clean": (plain, 11.0, 38.0, "Lens A"), "wide": (plain * spot, 2.0, 35.0, "Lens A"),
+             "zoom": (plain * spot, 22.0, 200.0, "Lens A"), "other": (plain * spot, 22.0, 35.0, "Lens B")}
+    for n, (light, *_more) in shots.items():
+        _small_raw(d / "in" / f"{n}.dng", light)
+    meta = lambda p: dict(zip(("fnumber", "focal", "lens"), shots[Path(p).stem.replace("_clean", "")][1:]),  # noqa: E731
+                          camera="Near cam", exposure=0.01, iso=100)
+    real, cores = LN.meta_for, H.plan_cores
+    LN.meta_for, H.plan_cores = meta, lambda *_: (1, 2)
+    name = ""
+    try:
+        name = LN.keep_flat("near f22", IL.flat_of(np.repeat(-0.3 * r[:, None] ** 2, 3, 1) + np.stack([k * glow for k in (0.08, 0.10, 0.20)], 1),
+                                                   (420, 640)), dict(meta("zoom"), focal=35.0), "", [], (420, 640))["name"]
+        assert not LN.choose_flat(meta("near"), "")[0] and [n for n, _i in LN.nearest_flats(meta("near"), "")] == [name]
+        assert not any(LN.nearest_flats(meta(n), "") for n in ("wide", "zoom", "other")) and not LN.nearest_flats(meta("near"), "720")
+
+        def clean(**k):
+            run, said = CL.Runner(), []
+            run._run(dict(CL.DEFAULTS, input=str(d / "in"), map="", noise="Off", find_training=False, fix_leaks=False, **k), "fix")
+            while not run.q.empty():
+                kind, what = run.q.get()
+                if kind == "log":
+                    said.append(what)
+            return said
+        said = clean(output=str(d / "out"), diagnostics=True)
+        clean(output=str(d / "plain"), fix_hotspot=False)
+        with gzip.open(next((d / "out").rglob("diagnostics_*.jsonl.gz")), "rt", encoding="utf-8") as fh:
+            head, *recs = map(json.loads, fh)
+        recs = {Path(x["file"]).stem: x for x in recs}
+        assert head["unveil_version"] == core.VERSION and head["fixes_on"] == {"hotspot": True, "light_leak": False}, head
+        assert "of the nearest" in recs["near"]["hotspot_fix"] and recs["near"]["flat_field"] == name and recs["near"]["lens"] == "lens a"
+        assert recs["clean"]["hotspot_fix"] is None and recs["clean"]["flat_field"] == name, "tried, but it didn't show"
+        assert "none was made with this camera and lens" in recs["other"]["hotspot_left"] and "flat_field" not in recs["other"]
+        line = {n: next(x for x in said if x.startswith(f"{n}.dng: repaired")) for n in shots}
+        assert "of the nearest flat field" in line["near"] and not any("hotspot" in line[n] for n in line if n != "near"), line
+        copy = lambda where, n: next((d / where).rglob(f"{n}_clean.tif"))  # noqa: E731
+
+        def blue(where, n):
+            p = HS.profile(HS.light_in(cv2.imread(str(copy(where, n)), -1)[..., ::-1])[0])[0]
+            return float(np.ptp((p - np.median(p[24:30], axis=0))[:4].mean(0)))
+        assert blue("plain", "near") > 0.08 and blue("out", "near") < 0.03, (blue("plain", "near"), blue("out", "near"))
+        assert np.array_equal(cv2.imread(str(copy("plain", "clean")), -1), cv2.imread(str(copy("out", "clean")), -1)), "a photo without it changed"
+        assert H.hotspot_is_off(copy("out", "near")) and not H.hotspot_is_off(copy("out", "clean"))
+        assert any("2 photos have no flat field that fits" in x for x in said), said
+        assert any("2 photos left as they are. Near cam, Lens A, no filter tag" in x and "35 mm f/2 (1)" in x and "200 mm f/22 (1)" in x
+                   for x in said) and any("Lens B" in x and "none was made with this camera and lens" in x for x in said), said
+    finally:
+        LN.meta_for, H.plan_cores = real, cores
+        LN.delete_flat(name)
+
+
+@check("learning a lens: zoom positions near each other count together; a lens set by hand and the same one by its numbers are one")
+def _():
+    from unveil import hotspots as HT, lenses as LN, my_lenses as ML, training as TR
+    assert HT.zooms([18, 20, 21, 24, 28, 35, 200, 0, 18]) == {0: 0, 18: 19.4, 20: 19.4, 21: 19.4, 24: 26, 28: 26, 35: 35, 200: 200}
+    every = HT.zooms(range(18, 201))
+    assert all(abs(np.log(a / b)) < 0.1 for a, b in every.items() if a), "a flat field wouldn't fit the photos it is from"
+    shot = lambda i, mm: {"path": f"z{i}", "tag": "720", "problem": "", "rough": 0, "shape": (400, 600), "slopes": None,  # noqa: E731
+                          "meta": {"camera": "Cam", "lens": "Zoom", "focal": mm, "fnumber": 8.0}}
+    real, HT._learn = HT._learn, lambda good, _m: (None, f"{len(good)} photos")
+    try:
+        gs = HT.groups([shot(i, mm) for i, mm in enumerate((18, 20, 20, 21, 50))], learn=True)
+        assert [(g["focal"], len(g["rows"][0]["paths"])) for g in gs] == [(19.4, 4), (50, 1)] and "18-21 mm" in gs[0]["title"], gs
+        assert gs[0]["rows"][0]["meta"]["focal"] == 19.4
+    finally:
+        HT._learn = real
+    d, before = TMP / "zoomready", TR._read()
+    d.mkdir()
+    try:
+        waiting = {}
+        for i, mm in enumerate((100, 105, 100, 105, 110, 100, 100, 110)):
+            (d / f"{i}.cr3").write_bytes(b"x")
+            waiting[str(d / f"{i}.cr3")] = ["Cam", "zoom", mm, "720", 8.0]
+        TR._write(dict(before, lens=waiting))
+        assert [(g[2], len(ps)) for g, ps in TR.ready()["lens"]] == [(105, 8)], TR.ready()
+    finally:
+        TR._write(before)
+    s = ML.store()
+    nikon = {"camera": "NIKON D90", "lens": None, "lens_range": (18.0, 200.0, 3.5, 5.6)}
+    assert LN.lens_id(nikon) == "18-200-3.5-5.6"
+    x = s.put("AF-S Nikkor 18-200mm", (18, 200))
+    try:
+        assert LN.lens_id(nikon) == LN.lens_id({"lens": "AF-S Nikkor 18-200mm"}) == "af-s nikkor 18-200mm"
+        s.put("Other 18-200mm", (18, 200), (3.5, 6.3))
+        assert LN.lens_id(nikon) == "af-s nikkor 18-200mm", "a lens with other numbers"
+        s.put("Second 18-200mm", (18, 200), (3.5, 5.6))
+        assert LN.lens_id(nikon) == "18-200-3.5-5.6", "two could be it"
+    finally:
+        for x in list(s.lenses):
+            s.delete(x["id"])
+
+
+@check("my lenses: flat fields learned under the camera's own name for a lens still count once the lens is set by hand")
+def _():
+    from unveil import lenses as LN, my_lenses as ML
+    d, s, flat, made = TMP / "samelens", ML.store(), np.ones((8, 12, 3), np.float32), []
+    d.mkdir()
+    fs = [d / f"S{i}.cr3" for i in range(3)]
+    canon = {"camera": "Same cam", "lens": "EF35mm f/1.4L USM", "lens_range": (35.0, 35.0, 0.0, 0.0), "focal": 35.0}
+    for f, m in zip(fs, (dict(canon, fnumber=11.0), dict(canon, fnumber=11.0), dict(canon, lens="EF50mm f/1.8 II", fnumber=11.0))):
+        f.write_bytes(str(f).encode())
+        LN._META[(str(f), f.stat().st_mtime)] = m
+    try:
+        made.append(LN.keep_flat("under the camera's name", flat, dict(canon, fnumber=11.0), "720", fs[:2], (400, 600))["name"])
+        assert LN.choose_flat(LN.meta_for(fs[0]), "720")[0]
+        lens = s.put("EF 35mm f/1.4", (35, 35), (1.4, 22))
+        assert lens["widest"] == [1.4, 1.4], "the whole aperture ring as the widest aperture"
+        s.set([fs[0], fs[2]], lens["id"])
+        m = LN.meta_for(fs[0])
+        assert m["lens"] == "EF 35mm f/1.4" and LN.choose_flat(m, "720")[0], "setting the lens by hand lost its flat fields"
+        assert [i["name"] for i in ML.learned(lens)[0]] == made
+        made.append(LN.keep_flat("under my name", flat, dict(m, fnumber=22.0), "720", fs[:1], (400, 600))["name"])
+        assert LN.choose_flat(dict(LN.meta_for(fs[1]), fnumber=22.0), "720")[0], "a photo that wasn't set doesn't get them"
+        assert LN.meta_for(fs[2])["lens"] == "EF 35mm f/1.4" and ML.Store().get(lens["id"])["recorded"] == ["ef35mm f/1.4l usm"], \
+            "another lens's name was taken for this one"
+        assert LN.lens_id({"lens": "EF50mm f/1.8 II"}) == "ef50mm f/1.8 ii"
+        two = s.put("EF 35mm, second copy", (35, 35), (1.4, 1.4))                 # which of two can't be told
+        s.set([fs[1]], two["id"])
+        LN.meta_for(fs[1])
+        assert LN.lens_id(canon) == "ef35mm f/1.4l usm"
+    finally:
+        for n in made:
+            LN.delete_flat(n)
+        for x in list(s.lenses):
+            s.delete(x["id"])
 
 
 def main():

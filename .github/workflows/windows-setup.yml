@@ -4,7 +4,7 @@ name: Windows setup
 on:
   push:
     branches: ['claude/**']
-    paths: ['setup/**', 'Install_Unveil.bat', 'engine/**', 'tools/**', 'requirements.txt', 'tests/setup_window.ps1', '.github/workflows/windows-setup.yml']
+    paths: ['setup/**', 'Install_Unveil.bat', 'engine/**', 'tools/**', 'unveil/models.py', 'requirements.txt', 'tests/setup_window.ps1', '.github/workflows/windows-setup.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -55,6 +55,20 @@ jobs:
           echo ["Open work after a crash: what is kept, two crashes in a row, the last change to an edit, damaged files", "Open work after a crash: a killed Unveil's tabs are offered and restored, closing leaves nothing (needs Qt)"]> "%RUNNER_TEMP%\only.json"
           set /p PY=<setup\python_path.txt
           "%PY%" tests\run_tests.py --only "%RUNNER_TEMP%\only.json"
+      - name: No reports to Microsoft from the library that runs the AI models
+        shell: cmd
+        working-directory: Unveil folder
+        run: |
+          set /p PY=<setup\python_path.txt
+          "%PY%" -m pip install --quiet --disable-pip-version-check onnxruntime || exit /b 1
+          echo Without Unveil it registers with Windows, or this test would find nothing to look for:
+          "%PY%" -c "import onnxruntime, os, subprocess, sys, time; ask = lambda: time.sleep(1) or subprocess.run(['logman', 'query', 'providers', '-pid', str(os.getpid())], capture_output=True, text=True).stdout; said = next((t for t in (ask() for i in range(20)) if '{' in t), 'no list'); print(said); sys.exit('3A26B1FF-7484-7484-7484-15261F42614D' not in said.upper())" || exit /b 1
+          echo ["No reports to Microsoft: ONNX Runtime is told so before it loads, on the PC and in the Android app"]> "%RUNNER_TEMP%\only.json"
+          "%PY%" tests\run_tests.py --only "%RUNNER_TEMP%\only.json" > "%RUNNER_TEMP%\said.txt"
+          set BAD=%ERRORLEVEL%
+          type "%RUNNER_TEMP%\said.txt"
+          findstr /c:"Windows didn't say" "%RUNNER_TEMP%\said.txt" && exit /b 1
+          exit /b %BAD%
       - name: The wording editor
         shell: cmd
         working-directory: Unveil folder

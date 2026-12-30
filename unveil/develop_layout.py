@@ -399,6 +399,7 @@ class LayoutPart:
                                  "range on older Nikons); choose another if it's wrong")
         self.lens_box.activated.connect(self._lens_changed)
         s.row(self.lens_box, label="Lens")
+        s.row(even(1, button("My lenses...", self.my_lenses, "Lenses the camera doesn't recognise: add them, and search for a profile")))
         self.lens_dist_chk = QtWidgets.QCheckBox("Distortion")
         self.lens_vig_chk = QtWidgets.QCheckBox("Vignetting")
         self.lens_tca_chk = QtWidgets.QCheckBox("Colour fringing")
@@ -491,12 +492,13 @@ class LayoutPart:
                              "place in all of them."),
                    button("Delete map", self.delete_dust_map, "Forget the dust map for this camera and size")))
 
-        s = self._section("Infrared hotspot", "retouch", keys=("flat", "flat_strength", "hot_size", "hot_bright",
+        s = self._section("Infrared hotspot", "retouch", keys=("flat", "flat_auto", "flat_strength", "hot_size", "hot_bright",
                                                                        "hot_blue", "hot_green"))
         self.sec_flat = s
         self.hot_btn = button("Find hotspot", self.find_hotspot,
                               "Measure the coloured glow in the middle from this photo's smooth areas (sky, snow, a "
-                              "wall) and set Size, Colour and Green. Brightness is yours to set")
+                              "wall) and set Size, Colour and Green. Brightness is yours to set. If there is a flat field "
+                              "for this lens, filter and aperture, that is used instead")
         s.row(even(2, self.hot_btn, button("Clear", self.clear_hotspot, "Set the four sliders below back to nothing")))
         _tip(self._slider(s, "Size", "hot_size", 20, 150, "{:.0f}%", 100.0),
              "How far the hotspot reaches from the middle: 100% = to the corners")
@@ -509,14 +511,27 @@ class LayoutPart:
         self.flat_box = QtWidgets.QComboBox()
         self.flat_box.setToolTip("A flat field from your own shots of an evenly lit target (same lens, filter, "
                                  "focal length and aperture) removes IR hotspots and vignetting together; it "
-                                 "replaces the profile's vignetting")
+                                 "replaces the profile's vignetting. Automatic picks the one that fits each "
+                                 "photo, and mixes two when its aperture is between theirs")
         self.flat_box.activated.connect(self._flat_changed)
         s.row(self.flat_box, label="Flat field")
+        self.flat_lbl = hint("")
+        self.flat_lbl.setVisible(False)
+        s.row(self.flat_lbl)
         _tip(self._slider(s, "Strength", "flat_strength", 0, 100, "{:.0f}%", 100.0), "How much of the flat field to apply")
         s.row(even(2, button("Make flat field...", self.make_flat,
                              "Pick photos of an evenly lit plain target (white wall, overcast sky through a white "
                              "cloth) shot with the same lens, filter, focal length and aperture"),
                    button("Delete", self.delete_flat, "Forget the chosen flat field")))
+        s.row(button("Learn from my photos...", self.learn_lens,
+                     "Make flat fields without test shots: Unveil compares many ordinary photos taken with one lens and "
+                     "filter, and learns the hotspot and dark corners they have in common"))
+        s.row(even(2, button("Check for a hotspot...", self.check_hotspot,
+                     "Measure how strong your lens's hotspot is with this filter, and from which aperture, on photos of a "
+                     "plain target. It can make the flat fields for all apertures at once"),
+                   button("Save report...", self.save_hotspot_report,
+                          "A text file with what the hotspot checks measured and which corrections your photos got, to "
+                          "keep or to send. It has photo names and camera settings, but no pictures")))
 
     # ---- Masks
     def _build_masks(self):

@@ -13,37 +13,16 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
+from . import training as TR
 from .core import H, L
 from .open_work import stopped
-from .widgets import Section, accent, button, choose_wb, even, hint, scroll_panel, wrap
+from .hotspot_window import HotspotPanel, LearnPanel
+from .leak_window import LeakPanel
+from .train_bar import TrainBar
+from .widgets import FileList, Section, accent, button, choose_wb, even, hint, scroll_panel, wrap
 
 Qt = QtCore.Qt
 STOPPING = "Stopping after the files in progress..."
-
-
-class FileList(QtWidgets.QListWidget):
-    """Picked files; accepts files and folders dropped from the file manager."""
-    dropped = QtCore.Signal(list)
-
-    def __init__(self):
-        super().__init__()
-        self.setAcceptDrops(True)
-        self.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-        self.setMinimumHeight(90)
-
-    def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls():
-            e.acceptProposedAction()
-
-    def dragMoveEvent(self, e):
-        if e.mimeData().hasUrls():
-            e.acceptProposedAction()
-
-    def dropEvent(self, e):
-        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
-        if paths:
-            self.dropped.emit(paths)
-            e.acceptProposedAction()
 
 
 class CleanTab(QtWidgets.QWidget):
@@ -124,6 +103,17 @@ class CleanTab(QtWidgets.QWidget):
         col.addWidget(s)
 
         s = Section("Options", key="clean:options")
+        self.spot_chk = QtWidgets.QCheckBox("Take off the lens's hotspot")
+        self.spot_chk.setToolTip("RAW files: with the flat field made for the photo's camera, lens, zoom position, filter tag and "
+                                 "aperture, if it shows a hotspot there. Without one that fits, the nearest is tried, and used only where "
+                                 "the hotspot shows. Other photos stay as they are, and a "
+                                 "DNG keeps its hotspot (Develop takes it off with Flat field > Automatic). The lens's dark "
+                                 "corners stay too.")
+        self.leak_chk = QtWidgets.QCheckBox("Take out light leaks")
+        self.leak_chk.setToolTip("RAW files: with the maps from Light leaks, in photos that show the leak. Those are nearly always long exposures")
+        self.train_chk = QtWidgets.QCheckBox("Look for photos that can train the maps")
+        self.train_chk.setToolTip("After cleaning: which of the photos can make the hot-pixel map, the lens's flat fields or the "
+                                  "light leak maps better. Nothing is changed until you click Train the maps.")
         self.skip_chk = QtWidgets.QCheckBox("Skip files that already have a cleaned copy")
         self.blur_chk = QtWidgets.QCheckBox("Check cleaned photos for blur (results in Review)")
         self.detect_chk = QtWidgets.QCheckBox("Also find one-off hot pixels in each photo (slower)")
@@ -134,7 +124,7 @@ class CleanTab(QtWidgets.QWidget):
         self.detect_chk.toggled.connect(lambda on: self.detect_iso_chk.setEnabled(not on))
         self.newonly_chk = QtWidgets.QCheckBox("Watch: only files that arrive after starting")
         self.diag_chk = QtWidgets.QCheckBox("Write a diagnostics log")
-        for c in (self.skip_chk, self.blur_chk, self.detect_chk, self.detect_iso_chk, self.newonly_chk,
+        for c in (self.spot_chk, self.leak_chk, self.train_chk, self.skip_chk, self.blur_chk, self.detect_chk, self.detect_iso_chk, self.newonly_chk,
                   self.diag_chk):
             s.row(c)
         col.addWidget(s)
@@ -150,7 +140,7 @@ class CleanTab(QtWidgets.QWidget):
             w.editingFinished.connect(later)
         for w in (self.format_box, self.rawwb_box, self.layout_box, self.noise_box):
             w.currentTextChanged.connect(later)
-        for w in (self.recursive_chk, self.soft_chk, self.skip_chk, self.blur_chk, self.detect_chk, self.detect_iso_chk,
+        for w in (self.spot_chk, self.leak_chk, self.train_chk, self.recursive_chk, self.soft_chk, self.skip_chk, self.blur_chk, self.detect_chk, self.detect_iso_chk,
                   self.newonly_chk, self.diag_chk):
             w.toggled.connect(later)
         self.bright.valueChanged.connect(later)
@@ -172,6 +162,8 @@ class CleanTab(QtWidgets.QWidget):
         self.run_lbl = QtWidgets.QLabel("Ready.")
         self.run_lbl.setWordWrap(True)
         rl.addWidget(self.run_lbl)
+        self.train = TrainBar(self)
+        rl.addWidget(self.train)
 
         tabs = QtWidgets.QTabWidget()
         self.log = QtWidgets.QPlainTextEdit()
@@ -192,6 +184,20 @@ class CleanTab(QtWidgets.QWidget):
         self.est_q_btn = button("Estimate queue", self.estimate_queue)
         ql.addWidget(wrap(self.add_q_btn, self.rm_q_btn, None, self.est_q_btn, self.run_q_btn))
         tabs.addTab(q, "Queue")
+        self.hotspot, self.learn, self.leak = HotspotPanel(self), LearnPanel(self), LeakPanel(self)
+        self.panels = {"hotspot": self.hotspot, "learn": self.learn, "leak": self.leak}
+        self._pages = {}
+        for panel, name, tip in (
+                (self.hotspot, "Check for a hotspot", "Measure a lens's infrared hotspot on photos of a plain target"),
+                (self.learn, "Learn a lens", "Learn a lens's hotspot and dark corners from ordinary photos"),
+                (self.leak, "Light leaks", "Find infrared light that leaks into the camera, on photos with the lens cap on")):
+            area = QtWidgets.QScrollArea()
+            area.setWidgetResizable(True)
+            area.setFrameShape(QtWidgets.QFrame.NoFrame)
+            area.setWidget(panel)
+            tabs.setTabToolTip(tabs.addTab(area, name), tip)
+            panel.flatsMade.connect(lambda: self.main.develop.flats_changed())
+            self._pages[panel] = area
         self.tabs = tabs
         rl.addWidget(tabs, 1)
         split.addWidget(right)
@@ -214,6 +220,8 @@ class CleanTab(QtWidgets.QWidget):
                 box.setCurrentText(s[key])
         self.bright.setValue(float(s.get("bright_stops") or 0))
         self.soft_chk.setChecked(bool(s.get("soft_gamut")))
+        for w, key in ((self.spot_chk, "fix_hotspot"), (self.leak_chk, "fix_leaks"), (self.train_chk, "find_training")):
+            w.setChecked(bool(s.get(key, True)))
         self.skip_chk.setChecked(bool(s.get("skip_existing")))
         self.blur_chk.setChecked(bool(s.get("blur_check")))
         self.detect_chk.setChecked(bool(s.get("detect_each")))
@@ -231,6 +239,7 @@ class CleanTab(QtWidgets.QWidget):
                  noise=self.noise_box.currentText(), skip_existing=self.skip_chk.isChecked(),
                  soft_gamut=self.soft_chk.isChecked(), blur_check=self.blur_chk.isChecked(), detect_each=self.detect_chk.isChecked(),
                  detect_each_iso=1600 if self.detect_iso_chk.isChecked() else 0,
+                 fix_hotspot=self.spot_chk.isChecked(), fix_leaks=self.leak_chk.isChecked(), find_training=self.train_chk.isChecked(),
                  new_only=self.newonly_chk.isChecked(), diagnostics=self.diag_chk.isChecked(),
                  workers=0, cpu_cores=0)       # automatic: cores and memory decide
         return s
@@ -260,6 +269,15 @@ class CleanTab(QtWidgets.QWidget):
         self._show_files()
         self.status.emit(f"Added {n} file{'s' if n != 1 else ''}." if n else "No new photos or videos there.")
 
+    def send_to(self, panel, paths):
+        """Photos sent from the Library to a page's list, which is then the open page. Returns how many
+        were new, or None while the page is measuring."""
+        if panel.busy:
+            return None
+        n = panel.add_paths(paths)
+        self.tabs.setCurrentWidget(self._pages[panel])
+        return n
+
     def photos_renamed(self, moved):
         """The Library gave photos other names, {old path: new path}: follow in the lists."""
         now = {os.path.normcase(os.path.abspath(a)): b for a, b in moved.items()}
@@ -269,6 +287,9 @@ class CleanTab(QtWidgets.QWidget):
             self._show_files()
         if self.runner.photos_renamed(new):
             self.refresh_queue()
+        for panel in self.panels.values():
+            panel.photos_renamed(new)
+        TR.renamed(new)
 
     def _add_files_dialog(self):
         exts = " ".join(f"*{e}" for e in sorted(core.CLEANABLE_EXTS))
@@ -436,6 +457,8 @@ class CleanTab(QtWidgets.QWidget):
                     if getattr(self, "_run", None) is not None:
                         self._run["flagged"] = int(payload or 0)
                     self.cleaned.emit(int(payload or 0))
+                elif kind == "training":
+                    self.train.offer(str(payload))
                 elif kind == "overlap":
                     self.run_lbl.setText(self.run_lbl.text().rstrip(".") +
                                          " - note: some files are in more than one set (see the log).")
@@ -485,9 +508,12 @@ class CleanTab(QtWidgets.QWidget):
 
     def busy_tasks(self):
         """What's in progress, for the close warning: [(text, finishes_by_itself)]."""
+        lens = [(f"{p.TITLE} (Clean tab)", True) for p in self.panels.values() if p.busy]
+        if self.train.busy:
+            lens.append(("Training the maps (Clean tab)", True))
         if not self.runner.busy:
-            return []
-        return [{"fix": ("Cleaning photos (Clean tab)", True),
+            return lens
+        return lens + [{"fix": ("Cleaning photos (Clean tab)", True),
                  "estimate": ("Estimating how long cleaning takes (Clean tab)", True),
                  "watch": ("Watching the folder for new photos (Clean tab) - this doesn't stop by itself", False),
                  "queue": ("Running the clean queue (Clean tab)", True),
@@ -498,6 +524,7 @@ class CleanTab(QtWidgets.QWidget):
     def open_work(self):
         """The files picked, and how far cleaning is. (The queue and the settings are saved anyway.)"""
         d = {"files": [str(f) for f in self.files]} if self.files else {}
+        d.update({k: [str(f) for f in p.files] for k, p in self.panels.items() if p.files})
         run = getattr(self, "_run", None)
         if self.runner.busy and run and run["mode"] in ("fix", "queue", "watch"):
             d["running"] = {k: run[k] for k in ("mode", "done", "total") if k in run}
@@ -508,6 +535,9 @@ class CleanTab(QtWidgets.QWidget):
         if d.get("files"):
             self.files, _n = L.merge_selection(self.files, d["files"])
             self._show_files()
+        for k, panel in self.panels.items():
+            if d.get(k):
+                panel.put_files(d[k])
         run = d.get("running")
         if not run:
             return
@@ -521,6 +551,9 @@ class CleanTab(QtWidgets.QWidget):
             self.tabs.setCurrentIndex(1)
 
     def shutdown(self):
+        for panel in self.panels.values():
+            panel.stop()
+        self.train.stop()
         if self.save_timer.isActive():
             self._save()
         if self.runner.busy:

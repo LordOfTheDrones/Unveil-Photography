@@ -3,6 +3,7 @@ full screen. Photos show as in the thumbnails (your edit, or the filter's quick 
 Nothing here changes a photo; ratings go through the Library."""
 from __future__ import annotations
 
+import functools
 import os
 import queue
 import threading
@@ -13,7 +14,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from . import core
 from . import ir_thumbs as IT
 from . import shortcuts as SC
-from .widgets import (COLORS, ElideLabel, PhotoCanvas, WrapBar, accent, button, key_text, np_to_qimage, photo_hub,
+from .widgets import (COLORS, ElideLabel, PhotoCanvas, WrapBar, accent, button, in_background, key_text, np_to_qimage, photo_hub,
                       set_style, set_tip, tool_button)
 
 Qt = QtCore.Qt
@@ -231,10 +232,7 @@ class Viewer(QtWidgets.QWidget):
         self._arrange()
         self._activate(self.cards[0])
         photo_hub().looksChanged.connect(self._changed)
-        self.workers = [threading.Thread(target=self._work, args=(i,), daemon=True, name=f"viewer-{i}")
-                        for i in range(2)]
-        for t in self.workers:
-            t.start()
+        self.workers = [in_background(functools.partial(self._work, i), self, f"viewer-{i}") for i in range(2)]
         self.resize(1200, 800)
 
     # ---- the photos
