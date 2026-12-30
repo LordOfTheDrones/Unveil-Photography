@@ -38,6 +38,7 @@ Needs: a folder of mixed infrared RAWs, some edited.
 - [x] Your own lenses, for those a camera doesn't recognise: asked for after an import, with a search for a profile, and each learned by itself. (M, beyond, 1.40)
 - [x] Cleaning takes off a hotspot without a flat field for the exact zoom position and aperture, by measuring how much of the nearest one is in the photo. (M, beyond, 1.41)
 - [ ] Take the hotspot out of DNGs too when cleaning. (M, beyond)
+- [ ] Check the hotspot cleaning on ordinary outdoor photos (f/8 to f/22), the RAW next to its cleaned copy, and adjust it if needed. So far it was measured on evenly lit walls and skies, and the walls were also used to learn the flat fields. (S, asked for by Nemo for a future pass on cleaning)
 
 Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 and f/22 with one lens, zoom setting and filter; for light leaks, an ordinary long exposure that shows one.
 
