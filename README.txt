@@ -30,6 +30,8 @@ New in 1.41
     than the flat field has, and leaves the photo alone when the hotspot doesn't show clearly.
   - Learn a lens and Train the maps count zoom positions close to each other together (such as 24 to 28 mm), so
     zoom lenses need far fewer photos.
+  - Learn a lens flags photos set to a zoom lens that have no zoom position recorded, because they may be from
+    another lens. You can set their lens there, or take them off the list. (1.41.1)
   - The log says for which camera, lens, filter, zoom positions and apertures a flat field is missing.
   - Cameras that only write a lens's numbers, such as the Nikon D90: a lens you added with the same numbers
     now counts as the same lens, whether you set it for a photo or not.

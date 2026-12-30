@@ -6653,6 +6653,71 @@ def _():
     assert "Clear hotspot" in HT.learn_verdict({"rows": [row(1.4, 0.0), row(8.0, 2.0)]})
 
 
+@check("Learn a lens: photos of a zoom lens without a zoom position are flagged, left out, and can get their real lens (needs Qt)")
+def _():
+    from PySide6 import QtWidgets
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import hotspot_window as HW, hotspots as HT, lens_window as LW, lenses as LN, library as LB, my_lenses as ML
+    assert LN.is_zoom({"lens": "RF24-240mm F4-6.3 IS USM"}) and LN.is_zoom({"lens_range": (18.0, 200.0, 3.5, 5.6)})
+    assert not any(LN.is_zoom(m) for m in ({}, None, {"lens": "Soligor 35mm f/2.8"}, {"lens_range": (0, 0, 0, 0)},
+                                           {"lens_range": (35.0, 35.0, 2.0, 2.0)}, {"lens": "Old one"}))
+    d, s, files = TMP / "oddzoom", ML.store(), []
+    d.mkdir()
+    for k in range(20):
+        f = d / f"s{k}.png"
+        cv2.imwrite(str(f), (C.to_gamma(np.clip(_ordinary(k), 0, 1)) * 65535).astype(np.uint16)[..., ::-1])
+        _shot_with(LN, f, *((8.0, "", 50.0) if k < 10 else (None, "", None)))
+        files.append(str(f))
+    LB.tags().set(files, "720")
+    before = {n for n, _i in LN.flats()}
+
+    def wait(ok, secs=40):
+        t = time.time()
+        while not ok() and time.time() - t < secs:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "took too long"
+    real, dlg = LW.LensDialog.exec, None
+    try:
+        zoom, prime = s.put("AF-S Nikkor 18-200mm", (18, 200), (3.5, 5.6)), s.put("Soligor 35mm f/2.8", (35, 35), (2.8, 2.8))
+        s.set(files, zoom["id"])                                 # ten of them wrongly
+        dlg = HW.LearnDialog(None, files)
+        wait(lambda: not dlg.busy)
+        assert not dlg.odd_box.isHidden() and dlg.odd == files[10:], dlg.odd
+        said = dlg.odd_lbl.text()
+        assert "10 photos set to AF-S Nikkor 18-200mm (720nm) have no zoom position or aperture recorded" in said, said
+        assert "no zoom position" in dlg.file_list.item(12).text() and "no zoom" not in dlg.file_list.item(2).text()
+        assert len(HT.can_make(dlg.groups)) == 1, "a flat field nothing could use"
+
+        def answer(q):
+            assert [str(f) for f in q.files] == files[10:]
+            q.box.setCurrentIndex(q.box.findData(prime["id"]))
+            q._lens_chosen()
+            q.accept()
+            return QtWidgets.QDialog.Accepted
+        LW.LensDialog.exec = answer
+        dlg.set_odd_lens()
+        wait(lambda: not dlg.busy and not dlg.odd)
+        assert dlg.odd_box.isHidden() and {g["lens"] for _g in [0] for g in dlg.groups} == {zoom["name"], prime["name"]}
+        assert len(HT.can_make(dlg.groups)) == 2, [g["title"] for g in dlg.groups]
+        s.set(files[10:], zoom["id"])                            # and off the list instead
+        dlg.check(files)
+        wait(lambda: not dlg.busy and dlg.odd)
+        dlg.drop_odd()
+        assert dlg.files == files[:10] and dlg.odd_box.isHidden() and len(dlg.groups) == 1 and dlg.make_btn.isEnabled()
+        s.set(files[10:], zoom["id"], 70)                        # the zoom position is enough
+        g = HT.groups([HT.look_ordinary(f) for f in files[10:]], learn=True)
+        assert not HT.odd_ones(g) and HT.can_make(g)
+    finally:
+        LW.LensDialog.exec = real
+        if dlg is not None:
+            dlg.close()
+        for n in {n for n, _i in LN.flats()} - before:
+            LN.delete_flat(n)
+        for x in list(s.lenses):
+            s.delete(x["id"])
+
+
 @check("Learn from my photos window: learns, makes the flat fields, and Find hotspot uses them (needs Qt)")
 def _():
     from PySide6 import QtWidgets

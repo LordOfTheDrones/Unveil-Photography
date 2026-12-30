@@ -249,6 +249,14 @@ def lens_id(meta):
     return "-".join(f"{float(x):g}" for x in r) if r and any(r) else ""      # (all 0: a lens without contacts)
 
 
+def is_zoom(meta):
+    """Is this photo's lens a zoom lens, by its numbers or its name?"""
+    from . import my_lenses as ML
+    r = (meta or {}).get("lens_range") or ()
+    a, b = r[:2] if len(r) >= 2 and r[0] else ML.parse((meta or {}).get("lens"))[:2]
+    return bool(a and b and abs(b - a) > 0.5)
+
+
 def filter_name(tag):
     """A filter tag in a few letters, for names and short lines."""
     return f"{tag}nm" if (tag or "").isdigit() else {

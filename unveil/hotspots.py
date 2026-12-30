@@ -113,7 +113,11 @@ def groups(shots, untagged="", learn=False):
             x for x in (lens or "Lens not recorded", _span(at, focal) if focal else "",
                         LN.filter_name(tag) or "filter not tagged") if x)}
         rows = [(f, ss, [s for s in ss if not s["problem"]]) for f, ss in sorted(at.items())]
-        learned = list(each(lambda r: _learn(r[2], m), rows)) if learn else []
+        if learn and not focal and LN.is_zoom(m):          # nothing could use what they teach
+            g["odd"] = [s["path"] for ss in at.values() for s in ss]
+            learned = [(None, "Zoom position missing")] * len(rows)
+        else:
+            learned = list(each(lambda r: _learn(r[2], m), rows)) if learn else []
         for k, (f, ss, good) in enumerate(rows):
             if learn:
                 res, few = learned[k]
@@ -191,8 +195,28 @@ def remarks(g):
     return " ".join(out)
 
 
+def odd_ones(gs):
+    """The photos of zoom lenses that don't say their zoom position."""
+    return [p for g in gs for p in g.get("odd") or ()]
+
+
+def odd_words(gs):
+    """That in words, or ""."""
+    out = []
+    for g in gs:
+        if g.get("odd"):
+            n = len(g["odd"])
+            miss = "zoom position or aperture" if not any(r["f"] for r in g["rows"]) else "zoom position"
+            out.append(f"{n} photo{'s' if n != 1 else ''} set to {g['lens'] or 'a zoom lens'} "
+                       f"({LN.filter_name(g['tag']) or 'filter not tagged'}) {'have' if n != 1 else 'has'} no {miss} recorded")
+    return "; ".join(out) + (". This is a zoom lens, so they may have been taken with another one. They are left out until "
+                             "you set their lens or zoom position." if out else "")
+
+
 def learn_verdict(g):
     """What was learned about a lens, in a sentence or two."""
+    if g.get("odd"):
+        return odd_words([g])
     rows = measured(g)
     if not rows:
         return f"Too few photos to learn from: at least {HS.LEAST} at about the same aperture are needed."

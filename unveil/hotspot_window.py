@@ -2,6 +2,7 @@
 how strong the lens's infrared hotspot is and from which aperture, and makes the flat fields."""
 from __future__ import annotations
 
+import html
 import threading
 import time
 from pathlib import Path
@@ -16,7 +17,7 @@ from . import hotspot_log as HL
 from . import hotspots as HT
 from . import library as LB
 from .core import L
-from .widgets import Bridge, FileList, ScaledImage, accent, button, guard_all, hint, in_background, np_to_qimage, wrap
+from .widgets import Bridge, FileList, ScaledImage, accent, button, guard_all, hint, in_background, np_to_qimage, photo_hub, wrap
 
 Qt = QtCore.Qt
 HOW = ("Photograph a matt wall or an overcast sky that fills the photo, out of focus. Take three RAW photos at each "
@@ -121,6 +122,19 @@ class LensTools:
         lay.addWidget(wrap(self.pick_btn, self.folder_btn, self.remove_btn, self.clear_btn, None, self.count))
         self.filter_lbl = hint("Photos without a filter tag:", wrap=False)
         lay.addWidget(wrap(self.filter_lbl, self.filter_box, None, self.go_btn))
+        self.odd = []                                            # photos of a zoom lens without a zoom position
+        self.odd_lbl = QtWidgets.QLabel("")
+        self.odd_lbl.setWordWrap(True)
+        self.odd_box = QtWidgets.QWidget()
+        ol = QtWidgets.QVBoxLayout(self.odd_box)
+        ol.setContentsMargins(0, 4, 0, 4)
+        ol.addWidget(self.odd_lbl)
+        self.odd_btns = (button("Set their lens...", self.set_odd_lens, "Choose the lens these photos were really taken with, or "
+                                "their zoom position. They are measured again after that"),
+                         button("Take them off the list", self.drop_odd, "The photos themselves stay where they are"))
+        ol.addWidget(wrap(*self.odd_btns, None))
+        self.odd_box.hide()
+        lay.addWidget(self.odd_box)
         self.list.setMinimumHeight(120)
         lay.addWidget(self.list, 4)
         self.verdict = QtWidgets.QLabel("")
@@ -159,12 +173,15 @@ class LensTools:
 
     def put_files(self, files):
         self.files = [str(f) for f in files]
+        here = set(self.files)
+        self.odd = [f for f in self.odd if f in here]
         self._show_files()
         self._ready()
 
     def _show_files(self):
         folders = {str(Path(f).parent) for f in self.files}
         why = {s["path"]: s["problem"] for s in self.shots if s["problem"]}
+        why.update(dict.fromkeys(self.odd, "no zoom position"))
         self.file_list.clear()
         for f in self.files:
             p = Path(f)
@@ -198,6 +215,7 @@ class LensTools:
     def photos_renamed(self, new):
         """new(path): the photo's new path, or None when it kept its name."""
         if any(new(f) for f in self.files):
+            self.odd = [new(f) or f for f in self.odd]
             self.put_files([new(f) or f for f in self.files])
 
     def go(self):
@@ -223,6 +241,9 @@ class LensTools:
         self.report_btn.setEnabled(not self.busy)
         self.better_btn.setEnabled(not self.busy)
         self.make_btn.setEnabled(not self.busy and self._can_make())
+        self.odd_box.setVisible(bool(self.odd))
+        for b in self.odd_btns:
+            b.setEnabled(not self.busy)
         self.bar.setVisible(self.busy)
 
     def _can_make(self):
@@ -294,6 +315,26 @@ class LensTools:
         HL.checked(shots, gs, self.LEARN)
         send("measured", (shots, gs))
 
+    def set_odd_lens(self, *_):
+        from . import my_lenses as ML
+        from .lens_window import LensDialog
+        d = LensDialog(self, self.odd, self.window())
+        photos = d.photos if d.exec() == QtWidgets.QDialog.Accepted else []
+        d.deleteLater()
+        if photos:
+            self.note.setText("Saving the lens...")
+
+            def work(send):
+                ML.store().put_photos(photos)
+                send("lenses", [str(p) for p, _lens in photos])
+            self._run(work)
+
+    def drop_odd(self, *_):
+        gone, self.groups = set(self.odd), [g for g in self.groups if not g.get("odd")]
+        self.shots = [s for s in self.shots if s["path"] not in gone]
+        self.put_files([f for f in self.files if f not in gone])
+        self._fill()
+
     def _regroup(self, *_):
         shots, tag = self.shots, self.filter_box.currentData()
         if any(not s["tag"] for s in shots):
@@ -323,10 +364,16 @@ class LensTools:
         self.busy = False
         if kind == "measured":
             self.shots, self.groups = payload
+            self.odd = HT.odd_ones(self.groups)
+            self.odd_lbl.setText(f"<b>Check these photos.</b> {html.escape(HT.odd_words(self.groups))}")
             self._show_files()
             self._fill()
         elif kind == "stopped":
             self.note.setText(f"Stopped after {payload} photo{'s' if payload != 1 else ''}. Click {self.GO} to go on.")
+        elif kind == "lenses":
+            photo_hub().looksChanged.emit(payload)
+            self.check(self.files)
+            return
         elif kind == "made":
             made, failed = payload
             self.made += len(made)
