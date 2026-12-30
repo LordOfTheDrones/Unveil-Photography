@@ -2,6 +2,7 @@
 edit, or the filter's quick look). Nothing here changes a photo."""
 from __future__ import annotations
 
+import functools
 import os
 import threading
 from pathlib import Path
@@ -15,7 +16,7 @@ from . import review_util as RU
 from . import shortcuts as SC
 from . import slides as SL
 from .core import H
-from .widgets import ElideLabel, WrapBar, button, key_text, np_to_qimage, photo_hub, set_tip
+from .widgets import ElideLabel, WrapBar, button, in_background, key_text, np_to_qimage, photo_hub, set_tip
 
 Qt = QtCore.Qt
 FADE, FADE_KEY = 800, 200         # ms: by itself, and after a key or button
@@ -67,7 +68,7 @@ class Slideshow(QtWidgets.QWidget):
         r.moveCenter(scr.geometry().center())
         self.setGeometry(r)
         for stage in (0, 1):
-            threading.Thread(target=self._work, args=(stage,), daemon=True, name=f"slideshow-{stage}").start()
+            in_background(functools.partial(self._work, stage), self, f"slideshow-{stage}")
         awake.keep(True)
         self._arrive()
 

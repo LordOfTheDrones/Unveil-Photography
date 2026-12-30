@@ -1500,6 +1500,33 @@ class Bridge(QtCore.QObject):
     message = QtCore.Signal(str, object)
 
 
+_KEPT = []                       # (thread, what it uses): see in_background
+_let_go = None                   # the timer that looks which threads are over
+
+
+def in_background(work, owner, name):
+    """Start work() in a thread that uses a window which may be closed meanwhile (owner: the window). A thread
+    lets go of what it used when it ends. If it is the last to do so, Qt's objects are deleted outside the
+    window's thread, and Unveil crashes. So the window is kept here until the thread is over, and let go of in
+    the window's own thread. Call it from there."""
+    global _let_go
+    if _let_go is None or not shiboken6.isValid(_let_go):
+        _let_go = QtCore.QTimer(QtCore.QCoreApplication.instance())
+        _let_go.setInterval(250)
+        _let_go.timeout.connect(_look_over)
+    t = threading.Thread(target=work, daemon=True, name=name)
+    _KEPT.append((t, owner))
+    t.start()
+    _let_go.start()
+    return t
+
+
+def _look_over():
+    _KEPT[:] = [k for k in _KEPT if k[0].is_alive()]
+    if not _KEPT:
+        _let_go.stop()
+
+
 class ThumbCache:
     """Thumbnails in memory, at most `cap` of them (oldest-used go first; they
     reload from the disk cache when scrolled back into view)."""

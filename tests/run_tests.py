@@ -11463,6 +11463,77 @@ def _models_window():
         app.processEvents()
 
 
+@check("Stopping a download, or closing a window that is still reading, leaves its deletion to the window's thread")
+def _models_stop():
+    import threading
+    import time
+    import weakref
+    from PySide6 import QtCore, QtTest, QtWidgets
+    from unveil import model_download as MW, models as MD, widgets as WG
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    main, freed, ended = threading.current_thread(), [], []
+
+    class Pack:                                           # a download that takes a moment to notice the Stop
+        name = label = "test_stop"
+
+        def missing_bytes(self):
+            return 1_000_000
+
+        def about(self):
+            return "Nobody"
+
+        def download(self, progress, stop):
+            for i in range(1000):
+                progress(i, 1000)
+                if stop.is_set():
+                    time.sleep(0.03)
+                    ended.append(1)
+                    raise MD.Stopped
+                time.sleep(0.002)
+
+    def closed(make, parent):
+        """Open the window, close it again soon, and forget it, as Unveil does."""
+        d = make(parent)
+        for x in (d, d.bridge):
+            weakref.finalize(x, lambda: freed.append(threading.current_thread() is main))
+        QtCore.QTimer.singleShot(20, d.reject)
+        d.exec()
+
+    def download(parent):
+        d = MW.ModelDialog(parent, Pack())
+        d.start()
+        return d
+
+    class Reader(QtWidgets.QDialog):                      # only its bridge is used by the thread
+        def __init__(self, parent):
+            super().__init__(parent)
+            self.bridge = bridge = WG.Bridge()
+
+            def work():
+                time.sleep(0.05)
+                bridge.message.emit("read", None)
+                ended.append(1)
+            WG.in_background(work, self, "test-read")
+
+    top = QtWidgets.QWidget()
+    try:
+        for make in (download, Reader):
+            for parent in (top, None) * 4:
+                closed(make, parent)
+        end = time.time() + 20
+        while time.time() < end and (len(ended) < 16 or WG._KEPT):
+            QtTest.QTest.qWait(20)
+        assert len(ended) == 16 and not WG._KEPT, (len(ended), WG._KEPT)
+        top.deleteLater()
+        top = None
+        app.processEvents()
+        assert freed and all(freed), f"{freed.count(False)} of {len(freed)} were deleted by the thread"
+        assert not WG._let_go.isActive()
+    finally:
+        if top is not None:
+            top.deleteLater()
+
+
 @check("Optional models: Download all gets what is missing, ONNX Runtime once, and People stays off")
 def _models_all():
     import hashlib

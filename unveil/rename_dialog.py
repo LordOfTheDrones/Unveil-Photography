@@ -8,7 +8,7 @@ from PySide6 import QtCore, QtWidgets
 
 from . import core
 from . import rename as RN
-from .widgets import Bridge, accent, button, guard_all, hbox, hint, wrap
+from .widgets import Bridge, accent, button, guard_all, hbox, hint, in_background, wrap
 from ir_files import plain_reason
 
 Qt = QtCore.Qt
@@ -174,7 +174,7 @@ class RenameDialog(QtWidgets.QDialog):
                 bridge.message.emit("read", (about, books, err))
             except RuntimeError:                        # closed meanwhile
                 pass
-        threading.Thread(target=work, daemon=True, name="rename-read").start()
+        in_background(work, self, "rename-read")
 
     def _on_message(self, kind, payload):
         if kind == "progress":

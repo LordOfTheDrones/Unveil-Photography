@@ -16,7 +16,7 @@ from . import hotspot_log as HL
 from . import hotspots as HT
 from . import library as LB
 from .core import L
-from .widgets import Bridge, FileList, ScaledImage, accent, button, guard_all, hint, np_to_qimage, wrap
+from .widgets import Bridge, FileList, ScaledImage, accent, button, guard_all, hint, in_background, np_to_qimage, wrap
 
 Qt = QtCore.Qt
 HOW = ("Photograph a matt wall or an overcast sky that fills the photo, out of focus. Take three RAW photos at each "
@@ -244,7 +244,7 @@ class LensTools:
             except Exception as e:
                 core.alog(f"Hotspot check failed: {e}", "error", exc=True)
                 send("failed", str(e))
-        threading.Thread(target=work, daemon=True, name="hotspot-check").start()
+        in_background(work, self, "hotspot-check")
 
     def check(self, files):
         """Measure these photos: they become the list."""

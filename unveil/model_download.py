@@ -7,7 +7,7 @@ import threading
 from PySide6 import QtCore, QtWidgets
 
 from . import core, models
-from .widgets import Bridge, accent, button, hint
+from .widgets import Bridge, accent, button, hint, in_background
 
 Qt = QtCore.Qt
 
@@ -75,10 +75,12 @@ class ModelDialog(QtWidgets.QDialog):
                 core.alog(f"Download of {self.pack.name} failed: {e}", "warning", exc=True)
                 say("failed", str(e))
 
-        self.thread = threading.Thread(target=work, daemon=True, name="model-download")
-        self.thread.start()
+        self.thread = in_background(work, self, "model-download")
 
     def _on_message(self, kind, payload):
+        if self.stop.is_set():                             # closed: there is nothing left to show it in
+            self.thread = None if kind != "progress" else self.thread
+            return
         if kind == "progress":
             done, total = payload
             self.bar.setValue(int(done * 1000 / max(total, 1)))
