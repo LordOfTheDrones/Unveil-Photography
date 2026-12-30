@@ -14,6 +14,7 @@ from .widgets import Bridge, ScaledImage, accent, button, guard_all, hbox, hint,
 
 Qt = QtCore.Qt
 FITS = {2: "looks like this lens", 1: "same maker and numbers", 0: "same numbers, another maker"}
+FITS_LENGTH = {2: "looks like this lens", 1: "same maker and focal length", 0: "same focal length, another maker"}
 
 
 def _number(top, name, unit="", empty="Not known", decimals=1):
@@ -33,6 +34,7 @@ class EditLensDialog(QtWidgets.QDialog):
     def __init__(self, parent, lens=None):
         super().__init__(parent)
         self.lens, self.profile, self._searching = lens, lens["profile"] if lens else None, 0
+        self._sure = True                                 # the aperture was known when the profiles were searched
         self.setWindowTitle("Change lens" if lens else "Add a lens")
         lay = QtWidgets.QVBoxLayout(self)
         lay.setSpacing(8)
@@ -77,28 +79,32 @@ class EditLensDialog(QtWidgets.QDialog):
             f, g = lens["widest"]
             for w, v in zip((*self.focal, *self.widest), (a, b if b != a else 0, f, g if g != f else 0)):
                 w.setValue(v)
-        self._typed = lens is not None                    # numbers typed by hand aren't filled in again
+        self._typed = {w for w in (*self.focal, *self.widest) if w.value()}      # numbers typed by hand stay
+        if lens and self.focal[0].value():
+            self._typed.update(self.focal)
         for w in (*self.focal, *self.widest):
-            w.valueChanged.connect(self._by_hand)
-        self.name.textChanged.connect(self._from_name)
+            w.valueChanged.connect(lambda v, w=w: self._typed.add(w) if v else self._typed.discard(w))
+        self.name.textChanged.connect(lambda _="": self._fill_numbers())
         self.bridge = Bridge()
         self.bridge.message.connect(self._on_message)
         self._show([])
+        self.found.currentRowChanged.connect(lambda _=0: self._fill_numbers())
+        if self.profile:
+            self._fill_numbers()                          # (a lens that was saved without its aperture)
         guard_all(self)
         self.resize(600, 560)
         self.name.setFocus()
 
-    def _by_hand(self, *_):
-        self._typed = True
-
-    def _from_name(self, text):
-        if self._typed:
-            return
-        a, b, f, g = ML.parse(text)
+    def _fill_numbers(self):
+        """The numbers that weren't typed: from the name, and an aperture it doesn't have from the chosen profile."""
+        a, b, f, g = ML.parse(self.name.text())
+        if not f:
+            f, g = ML.widest_of(self.chosen())
         for w, v in zip((*self.focal, *self.widest), (a, b if b != a else 0, f, g if g != f else 0)):
-            w.blockSignals(True)
-            w.setValue(v or 0)
-            w.blockSignals(False)
+            if w not in self._typed and not (w is self.widest[1] and self.widest[0] in self._typed):
+                w.blockSignals(True)
+                w.setValue(v or 0)
+                w.blockSignals(False)
 
     def numbers(self):
         a, b = (w.value() for w in self.focal)
@@ -116,7 +122,7 @@ class EditLensDialog(QtWidgets.QDialog):
             has = ", ".join(w for k, w in (("dist", "distortion"), ("vig", "dark corners"), ("tca", "colour fringing")) if p.get(k))
             it = QtWidgets.QListWidgetItem(f"{p['maker']} {p['model']}" if not p["model"].lower().startswith(p["maker"].lower())
                                            else p["model"])
-            it.setText(f"{it.text()}  ({'in use' if fit is None else FITS[fit]}; {has})")
+            it.setText(f"{it.text()}  ({'in use' if fit is None else FITS[fit] if self._sure else FITS_LENGTH[fit]}; {has})")
             it.setData(Qt.UserRole, p)
             self.found.addItem(it)
         self.found.setCurrentRow(1 if mine else 0)
@@ -130,7 +136,7 @@ class EditLensDialog(QtWidgets.QDialog):
         from .model_download import ensure
         if not ensure(self, ML.DATABASE, "Unveil can search the Lensfun project's database of lenses."):
             return
-        self.profile = self.chosen()
+        self.profile, self._sure = self.chosen(), bool(widest[0])
         self._searching += 1
         n, name = self._searching, self.name.text()
         self.search_btn.setEnabled(False)
@@ -159,7 +165,7 @@ class EditLensDialog(QtWidgets.QDialog):
             "The database has no profile for this lens, or for another one with these numbers. You can use the lens without "
             "one, and Unveil can learn its hotspot and dark corners from your photos." if best < 0 else
             "This lens seems to be in the database. Choose its profile above." if best == 2 else
-            f"This lens isn't in the database. {'These have' if k > 1 else 'This one has'} the same focal length and aperture, but "
+            f"This lens isn't in the database. {'These have' if k > 1 else 'This one has'} the same focal length{' and aperture' if self._sure else ''}, but "
             "distortion can be quite different. It is safest to choose none and let Unveil learn the hotspot and dark corners "
             "from your photos.")
 

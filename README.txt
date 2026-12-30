@@ -33,6 +33,7 @@ New in 1.40
     as "Soligor 35mm f/2.8" fills in the numbers by itself.
   - Search online for a profile looks in the database of the Lensfun project. It is downloaded once (1.5 MB) and
     searched on your computer, so the name of your lens isn't sent anywhere. Many old lenses aren't in it.
+    The profile you choose fills in the widest aperture, unless you typed one. (1.40.1)
   - Every lens has its own flat fields and light leak maps. Learn from its photos puts all photos of a
     lens in Clean > Learn a lens, and Clean and Develop then choose what belongs to that lens.
   - Manual lenses don't tell the camera the aperture. Choose it with the lens if you remember it. Otherwise

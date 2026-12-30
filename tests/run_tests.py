@@ -13063,6 +13063,28 @@ def _():
         assert e.numbers() == ([58, 58], [2, 2])
         e.accept()
         assert s.named("helios 58mm f/2")
+        # a chosen profile fills in the aperture, unless it was typed
+        prof = lambda name, **k: {"maker": "X", "model": name, "names": [name], "dist": [], "tca": [], "vig": [], **k}  # noqa: E731
+        found = [(0, prof("X 28-80mm f/3.5-4.5")), (0, prof("Plain 28-80mm", vig=[{"aperture": 5.6}, {"aperture": 4.0}])), (0, prof("Nothing"))]
+        e = LW.EditLensDialog(lib)
+        e.name.setText("My zoom")
+        e.focal[0].setValue(28)
+        e.focal[1].setValue(80)
+        e._show(found)
+        for row, want in ((1, [3.5, 4.5]), (2, [4, 4]), (3, [0, 0]), (0, [0, 0]), (1, [3.5, 4.5])):
+            e.found.setCurrentRow(row)
+            assert e.numbers() == ([28, 80], want), (row, e.numbers())
+        e.accept()
+        assert s.named("my zoom")["widest"] == [3.5, 4.5]
+        e = LW.EditLensDialog(lib)
+        e.name.setText("Other zoom")
+        e.focal[0].setValue(28)
+        e.widest[0].setValue(2.8)
+        e._show(found)
+        e.found.setCurrentRow(1)
+        assert e.numbers()[1] == [2.8, 2.8], "a typed aperture was changed"
+        old = s.put("Saved without", (28, 80), (0, 0), found[0][1])
+        assert LW.EditLensDialog(lib, old).numbers() == ([28, 80], [3.5, 4.5]), "a saved lens doesn't get its profile's aperture"
     finally:
         LW.LensDialog.exec = real[0]
         for x in list(s.lenses):

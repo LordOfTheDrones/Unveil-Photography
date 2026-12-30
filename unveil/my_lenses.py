@@ -319,6 +319,16 @@ def search(name, focal, widest):
     return sorted(seen.values(), key=lambda x: (-x[0], x[1]["maker"].lower(), x[1]["model"].lower()))
 
 
+def widest_of(profile):
+    """[the widest aperture of a profile's lens, that at the longest focal length], from its names or else the widest
+    it was measured at. [0, 0]: not known."""
+    got = next((x for x in map(parse, (profile or {}).get("names") or ()) if x[2]), None)
+    if got:
+        return [got[2], got[3]]
+    at = [float(v["aperture"]) for v in (profile or {}).get("vig") or () if isinstance(v.get("aperture"), (int, float)) and v["aperture"] > 0]
+    return [min(at)] * 2 if at else [0, 0]
+
+
 def web_address(name):
     """A search for a lens, for the web browser."""
     from urllib.parse import quote_plus
