@@ -165,6 +165,9 @@ class SettingsTab(QtWidgets.QWidget):
                              "lensfun XML files in this folder to add or update lenses.")
         s.row(button("Open folder", lambda: (prof.mkdir(parents=True, exist_ok=True), open_folder(prof))), None,
               label="Camera profiles")
+        s.row(button("My lenses...", lambda: self.main.library.my_lenses(),
+                     "Your own lenses, which cameras don't recognise: their numbers, a correction profile and what was learned"), None,
+              label="Your own lenses")
         s.row(self.prof_lbl)
         lay.addWidget(s)
 

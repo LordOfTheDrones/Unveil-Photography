@@ -399,6 +399,7 @@ class LayoutPart:
                                  "range on older Nikons); choose another if it's wrong")
         self.lens_box.activated.connect(self._lens_changed)
         s.row(self.lens_box, label="Lens")
+        s.row(even(1, button("My lenses...", self.my_lenses, "Lenses the camera doesn't recognise: add them, and search for a profile")))
         self.lens_dist_chk = QtWidgets.QCheckBox("Distortion")
         self.lens_vig_chk = QtWidgets.QCheckBox("Vignetting")
         self.lens_tca_chk = QtWidgets.QCheckBox("Colour fringing")

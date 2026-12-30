@@ -105,7 +105,12 @@ def status():
 # ================================================================ photo metadata
 def meta_for(path):
     """Camera, ISO, lens... of a photo (cached). A cleaned copy without EXIF (TIFF from
-    the Clean tab) borrows it from its cleaned DNG twin."""
+    the Clean tab) borrows it from its cleaned DNG twin. With the lens that was set by hand, if there is one."""
+    from . import my_lenses as ML
+    return ML.apply(_recorded(path), path)
+
+
+def _recorded(path):
     import ir_meta as M
     path = Path(path)
     try:
@@ -129,10 +134,13 @@ def meta_for(path):
 # ================================================================ lens
 def lens_choices(meta):
     """(camera entry or None, [lens entries that fit, best guess first])."""
-    d = db()
+    from . import my_lenses as ML
+    d, mine = db(), ML.profile_of(meta)
     if not d:
-        return None, []
+        return None, [mine] if mine else []
     cam = d.find_camera(meta.get("make"), meta.get("model"))
+    if mine or meta.get("lens_by_hand"):                 # (its name says nothing to the database)
+        return cam, [mine] if mine else []
     return cam, d.find_lenses(meta, cam)
 
 
@@ -142,14 +150,21 @@ def correction(params, meta, flat_on=False):
     p = params or {}
     if not p.get("lens_on"):
         return None, ""
-    d = db()
-    if not d:
+    from . import my_lenses as ML
+    d, mine = db(), ML.profile_of(meta)
+    if not d and not mine:
         return None, "no lens database (install darktable, or put lensfun XML files in the data folder's lensfun folder)"
     cam, cands = lens_choices(meta)
     name = p.get("lens_name") or ""
-    lens = d.lens(name) if name else (cands[0] if cands else None)
+    if mine and name == mine["model"]:
+        lens = mine
+    else:
+        lens = d.lens(name) if name and d else (cands[0] if cands else None)
     if lens is None:
+        if not name and meta.get("lens_by_hand"):
+            return None, f"no profile for {meta['lens']} (Library > Lens > My lenses)"
         return None, f"lens not found ({meta.get('lens') or 'not recorded'}) - pick it from the list"
+    cam = cam or (ML.camera(meta) if mine else None)
     crop = cam["crop"] if cam else None
     if not crop and meta.get("focal") and meta.get("focal35"):
         crop = float(meta["focal35"]) / float(meta["focal"])
@@ -222,8 +237,11 @@ def lens_id(meta):
     """What tells a photo's lens from others: its name, or its range as Nikon writes it. "": not recorded."""
     m = meta or {}
     if m.get("lens"):
-        return " ".join(str(m["lens"]).split()).lower()
-    return "-".join(f"{float(x):g}" for x in m["lens_range"]) if m.get("lens_range") else ""
+        from . import my_lenses as ML
+        name = " ".join(str(m["lens"]).split()).lower()
+        return ML.now_called().get(name, name)
+    r = m.get("lens_range")
+    return "-".join(f"{float(x):g}" for x in r) if r and any(r) else ""      # (all 0: a lens without contacts)
 
 
 def filter_name(tag):
@@ -246,10 +264,15 @@ def choose_flat(meta, tag):
     if not every:
         return [], 0, "no flat fields have been made yet"
     lens, f, focal = lens_id(m), m.get("fnumber"), m.get("focal")
-    if not (lens and f and focal and m.get("camera")):
-        return [], 0, "the photo doesn't say which lens or aperture it was taken with"
+    if not (lens and focal and m.get("camera")):
+        return [], 0, "the photo doesn't say which lens it was taken with" + ("" if lens else ": set it in the Library")
+    if not (f or m.get("lens_by_hand")):
+        return [], 0, "the photo doesn't say which aperture it was taken with"
     fit = [(n, i) for n, i in every if i.get("camera") == m["camera"] and lens_id(i) == lens
-           and i.get("fnumber") and i.get("focal")]
+           and bool(i.get("fnumber")) == bool(f) and i.get("focal")]
+    if not fit and any(i.get("camera") == m["camera"] and lens_id(i) == lens for _n, i in every):
+        return [], 0, ("the aperture wasn't recorded, and those for this lens are for a certain one: set it in the Library" if not f
+                       else "those for this lens were made from photos without a known aperture")
     if not fit:
         return [], 0, "none was made with this camera and lens"
     fit = [(n, i) for n, i in fit if (i.get("filter") or "") == tag]
@@ -262,6 +285,9 @@ def choose_flat(meta, tag):
     near = min(off(i) for _n, i in fit)
     if near > 0.1:
         return [], 0, f"none for this lens and filter was made near {focal:g} mm"
+    if not f:                                               # the newest: there is no aperture to go by
+        n, i = max((x for x in fit if off(x[1]) <= near + 0.02), key=lambda x: (x[1].get("stamp") or 0, str(x[1].get("made"))))
+        return [(n, i)], 0, n
     at = {}
     for n, i in sorted((x for x in fit if off(x[1]) <= near + 0.02), key=lambda x: (x[1].get("stamp") or 0, str(x[1].get("made")))):
         at[round(float(i["fnumber"]), 1)] = (n, i)                # the newest of the same aperture
@@ -414,6 +440,9 @@ def focal35(meta):
     if meta.get("focal"):
         d = db()
         cam = d.find_camera(meta.get("make"), meta.get("model")) if d else None
+        if not cam and meta.get("lens_by_hand"):
+            from . import my_lenses as ML
+            cam = ML.camera(meta)
         if cam and cam.get("crop"):
             return float(meta["focal"]) * float(cam["crop"])
     return None

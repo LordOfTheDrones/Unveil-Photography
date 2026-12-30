@@ -103,7 +103,8 @@ class Unveil:
                ("masks", "Develop: Masks"), ("history", "Develop: History"), ("export", "Develop: Export"),
                ("combine", "Combine"), ("settings", "Settings"), ("rename", "Library: Rename photos"),
                ("hotspot", "Check for a hotspot"),
-               ("learn", "Learn from my photos"),
+               ("learn", "Learn from my photos"), ("lens", "Library: Set lens"),
+               ("my_lenses", "My lenses"), ("edit_lens", "Add a lens"),
                ("people", "Library: People"), ("batch", "Library: Develop selected"), ("clean_selected", "Library: Clean selected"),
                ("import", "Library: Import from memory card"), ("paste", "Paste edit"), ("map", "Library: Map"),
                ("print", "Print"), ("compare", "Compare"), ("slideshow", "Slideshow"), ("shortcuts", "Settings: Keyboard shortcuts"),
@@ -239,6 +240,15 @@ class Unveil:
         if name == "learn":
             from unveil.hotspot_window import LearnDialog
             return LearnDialog(m)
+        if name == "lens":
+            from unveil.lens_window import LensDialog
+            return LensDialog(lib, self.photos, m)
+        if name == "my_lenses":
+            from unveil.lens_window import MyLensesDialog
+            return MyLensesDialog(lib, m)
+        if name == "edit_lens":
+            from unveil.lens_window import EditLensDialog
+            return EditLensDialog(lib)
         if name == "people":
             return self._asked(lib.show_people)
         if name == "batch":

@@ -33,6 +33,16 @@ class LensPart:
     def _persp(self):
         return C.persp_of(self.params, LN.focal35(self.meta))
 
+    def my_lenses(self, *_):
+        """Unveil's list of the user's own lenses."""
+        from .lens_window import MyLensesDialog
+        d = MyLensesDialog(self, self.main)
+        d.exec()
+        d.deleteLater()
+        self._fill_lens_box()
+        if self.meta.get("lens_by_hand") and self.params.get("lens_on"):
+            self._reprep()
+
     def _fill_lens_box(self):
         self.lens_box.blockSignals(True)
         self.lens_box.clear()
@@ -42,7 +52,8 @@ class LensPart:
         except Exception:
             cam, cands, d = None, [], None
         best = cands[0]["model"] if cands else None
-        self.lens_box.addItem(f"Automatic: {best}" if best else "Automatic (lens not recognised)", "")
+        self.lens_box.addItem(f"Automatic: {best}" if best else "Automatic (no profile for this lens)"
+                              if (self.meta or {}).get("lens_by_hand") else "Automatic (lens not recognised)", "")
         names = [ln["model"] for ln in cands]
         if d:
             others = [ln["model"] for ln in d.lenses_for(cam) if ln["model"] not in names]
@@ -78,7 +89,7 @@ class LensPart:
         self.params.update(lens_on=self.lens_chk.isChecked(), lens_name=self.lens_box.currentData() or "",
                            lens_dist=self.lens_dist_chk.isChecked(), lens_tca=self.lens_tca_chk.isChecked(),
                            lens_vig=self.lens_vig_chk.isChecked())
-        if self.lens_chk.isChecked() and not LN.db():
+        if self.lens_chk.isChecked() and not LN.db() and not LN.lens_choices(self.meta)[1]:
             self.status.emit("No lens database found - install darktable (it brings lensfun's), or put lensfun "
                              "XML files in the data folder's 'lensfun' folder.")
         self._reprep()
@@ -99,6 +110,14 @@ class LensPart:
         """Another flat field may fit the open photo now: its filter tag has changed, or there are more to
         choose from. paths: only if it is one of these."""
         path = self.src_info.get("path")
+        if path and paths and str(path) in {str(p) for p in paths}:
+            meta = LN.meta_for(path)                               # (another lens may have been set for it)
+            if any(meta.get(k) != self.meta.get(k) for k in ("lens", "focal", "fnumber", "lens_by_hand")) and self.meta:
+                self.meta = meta
+                self._fill_lens_box()
+                if self.params.get("lens_on"):
+                    self._reprep()
+                    return
         if not self.params.get("flat_auto") or self.base is None or self.loading or not path:
             return
         if paths is not None and str(path) not in {str(p) for p in paths}:

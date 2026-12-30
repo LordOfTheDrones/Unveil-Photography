@@ -12876,6 +12876,200 @@ def _wording_pictures():
         p.log.close()
 
 
+@check("my lenses: numbers from the name, kept with the photo and its cleaned copy, renames, and flat fields without an aperture")
+def _():
+    from unveil import lenses as LN, library as LB, my_lenses as ML, rename as RN, training as TR
+    for name, want in (("Soligor 35mm f/2.8", (35, 35, 2.8, 2.8)), ("Tokina 28-80mm 1:3.5-4.5", (28, 80, 3.5, 4.5)),
+                       ("MC Soligor C/D 1:2.8 f=24mm", (24, 24, 2.8, 2.8)), ("Helios 44-2 58mm F2", (58, 58, 2, 2)),
+                       ("Takumar 50/1.4", (50, 50, 1.4, 1.4)), ("My old lens", (None,) * 4), ("Canon FD 50 mm 1:1,4", (50, 50, 1.4, 1.4))):
+        assert ML.parse(name) == want, (name, ML.parse(name))
+    d, s, was = TMP / "mylens", ML.store(), LN._DB
+    d.mkdir()
+    fs = [d / f"M{i}.png" for i in range(4)]
+    for i, f in enumerate(fs):
+        _wall(f, 0.1, 0.1, seed=i)
+        _shot_with(LN, f, None, "", None)
+    made = []
+    try:
+        assert all(ML.unknown(f) for f in fs), "a photo without a lens isn't noticed"
+        for bad in (("", (35, 35)), ("Lens", (0, 0))):
+            try:
+                s.put(*bad)
+                raise AssertionError("a lens without a name or focal length was kept")
+            except ValueError:
+                pass
+        lens, zoom = s.put("Soligor 35mm f/2.8", (35, 35), (2.8, 2.8)), s.put("Old zoom", (80, 28), (3.5, 4.5))
+        assert zoom["focal"] == [28, 80]
+        try:
+            s.put("soligor  35mm f/2.8", (35, 35))
+            raise AssertionError("two lenses with one name")
+        except ValueError:
+            pass
+        s.set(fs[:3], lens["id"])
+        s.set(fs[3:], zoom["id"], 50, 8)
+        m = LN.meta_for(fs[0])
+        assert (m["lens"], m["focal"], m["fnumber"]) == ("Soligor 35mm f/2.8", 35, None) and not ML.unknown(fs[0]), m
+        assert (LN.meta_for(fs[3])["focal"], LN.meta_for(fs[3])["fnumber"]) == (50, 8)
+        assert ML.Store().of(fs[3]) == s.of(fs[3]), "not kept on the disk"
+        # its cleaned copy
+        out = d / "Cleaned"
+        out.mkdir()
+        copy = out / "M0_clean.tif"
+        copy.write_bytes(b"x")
+        (out / H.HISTORY_NAME).write_text(json.dumps({"fp": LB.fingerprint(fs[0]), "output": copy.name}) + "\n", encoding="utf-8")
+        assert LN.meta_for(copy)["lens"] == lens["name"], "the cleaned copy lost the lens"
+        # flat fields made without an aperture, and another lens's aren't touched
+        flat = np.ones((8, 12, 3), np.float32)
+        assert "Library" in LN.choose_flat(dict(m, lens="", lens_by_hand=None), "720")[2] or not LN.flats()
+        made.append(LN.keep_flat("mine no f", flat, m, "720", fs[:3], (400, 600))["name"])
+        assert LN.choose_flat(m, "720")[0][0][0] == "mine no f"
+        assert not LN.choose_flat(dict(m, fnumber=8.0), "720")[0] and not LN.choose_flat(LN.meta_for(fs[3]), "720")[0]
+        made.append(LN.keep_flat("mine f8", flat, dict(m, fnumber=8.0), "720", fs[:3], (400, 600))["name"])
+        assert LN.choose_flat(m, "720")[0][0][0] == "mine no f" and LN.choose_flat(dict(m, fnumber=8.0), "720")[0][0][0] == "mine f8"
+        assert TR._best_flat(m, "720")[0] == "mine no f" and "wasn't recorded" in TR.words(
+            {"lens": [(TR._group(m, "720"), ["a"] * 8)], "hot": [], "cap": []})
+        assert len(ML.learned(lens)[0]) == 2 and not ML.learned(zoom)[0]
+        # another name for the lens keeps what it learned
+        lens = s.put("Soligor 35mm, my copy", (35, 35), (2.8, 2.8), id_=lens["id"])
+        assert LN.choose_flat(LN.meta_for(fs[0]), "720")[0][0][0] == "mine no f", "a new name lost the flat fields"
+        # a renamed photo keeps its lens
+        new = d / "N0.png"
+        os.rename(fs[0], new)
+        s.renamed({str(fs[0]): str(new)})
+        assert s.of(new)["lens"] == lens["id"] and s.of(fs[0]) is None and str(new) in s.taken_with(lens["id"])
+        s.delete(zoom["id"])
+        assert s.of(fs[3]) is None
+    finally:
+        for n in made:
+            LN.delete_flat(n)
+        for x in list(s.lenses):
+            s.delete(x["id"])
+
+
+@check("my lenses: the search finds the lens or says how close others are, and the chosen profile corrects without a database")
+def _():
+    import io
+    import zipfile
+    from unveil import lenses as LN, models as MD, my_lenses as ML
+    lens = lambda maker, model, mm, k: (f"<lens><maker>{maker}</maker><model>{model}</model><mount>M42</mount><cropfactor>1</cropfactor>"  # noqa: E731
+                                        f'<calibration><distortion model="poly3" focal="{mm}" k1="{k}"/></calibration></lens>')
+    xml = ("<lensdatabase><camera><maker>Canon</maker><model>Canon EOS R6m2</model><mount>M42</mount><cropfactor>1</cropfactor></camera>"
+           + lens("Soligor", "MC Soligor C/D Wide-Auto 1:2.8 f=24mm", 24, -0.02) + lens("Chinon", "Auto Chinon 1:2.8 f=35mm", 35, -0.03)
+           + lens("Soligor", "Soligor 135mm f/2.8", 135, 0.01) + "</lensdatabase>")
+    f = TMP / "lensdb.zip"
+    with zipfile.ZipFile(f, "w") as z:
+        z.writestr("lensfunpy/db_files/slr.xml", xml)
+        z.writestr("lensfunpy/other.py", "raise SystemExit")
+    real, db, s = (MD.have, MD.path_of), LN.db, ML.store()
+    assert ML.DATABASE.name not in MD.PACKS, "the lens database is listed with the AI models"
+    photo = TMP / "lensprofile.png"
+    _wall(photo)
+    _shot_with(LN, photo, None, "", None)
+    try:
+        MD.have, MD.path_of, LN.db = (lambda _f: True), (lambda _f: f), (lambda: None)
+        ML._ONLINE.clear()
+        got = ML.search("Soligor 35mm f/2.8", (35, 35), (2.8, 2.8))
+        assert [(fit, p["maker"]) for fit, p in got] == [(0, "Chinon")], got
+        assert [fit for fit, _p in ML.search("Soligor 24mm f/2.8", (24, 24), (2.8, 2.8))][0] >= 1
+        assert ML.search("Soligor 135mm f/2.8", (135, 135), (2.8, 2.8))[0][0] == 2
+        assert not ML.search("Soligor 50mm f/1.8", (50, 50), (1.8, 1.8))
+        mine = s.put("Soligor 35mm f/2.8", (35, 35), (2.8, 2.8))
+        s.set([photo], mine["id"])
+        c, why = LN.correction({"lens_on": True}, LN.meta_for(photo))
+        assert c is None and "no lens database" in why, why
+        s.put(mine["name"], (35, 35), (2.8, 2.8), got[0][1], mine["id"])
+        assert ML.Store().get(mine["id"])["profile"] == s.get(mine["id"])["profile"], "the profile changes when it is saved"
+        c, why = LN.correction({"lens_on": True}, LN.meta_for(photo))
+        assert c is not None and c.dist and "Chinon" in why, why
+        assert LN.lens_choices(LN.meta_for(photo))[1][0]["maker"] == "Chinon"
+        assert "Soligor" in ML.web_address("Soligor 35mm") and "%2F" in ML.web_address("a f/2")
+    finally:
+        (MD.have, MD.path_of), LN.db = real, db
+        ML._ONLINE.clear()
+        for x in list(s.lenses):
+            s.delete(x["id"])
+
+
+@check("my lenses: the Library asks after an import, photos of one lens at a time, and shows it (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise SkipTest("PySide6 not installed")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import lens_window as LW, lenses as LN, library_tab as LT, my_lenses as ML
+    from unveil.app import MainWindow
+    d, s = TMP / "lensask", ML.store()
+    d.mkdir()
+    fs = [d / f"Q{i}.png" for i in range(4)]
+    for i, f in enumerate(fs):
+        _wall(f, seed=i)
+        _shot_with(LN, f, None if i < 3 else 8.0, "" if i < 3 else "EF35mm f/1.4L USM", None if i < 3 else 35.0)
+
+    def until(ok, sec=30):
+        t = time.time()
+        while not ok() and time.time() - t < sec:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ok(), "timed out"
+    w, real, asked = MainWindow(), (LW.LensDialog.exec, LT.photo_hub), []
+    try:
+        lib = w.library
+        soligor = s.put("Soligor 35mm f/2.8", (35, 35), (2.8, 2.8))
+        zoom = s.put("Old zoom", (28, 80), (3.5, 4.5))
+
+        def answer(dlg):
+            asked.append([f.name for f in dlg.files])
+            until(lambda: all(dlg.meta))
+            assert len(dlg._rows()) == 3, "not all photos are selected at first"
+            dlg.box.setCurrentIndex(dlg.box.findData(soligor["id"]))
+            dlg._lens_chosen()
+            dlg.list.clearSelection()
+            dlg.list.topLevelItem(2).setSelected(True)
+            assert dlg.box.currentData() == soligor["id"] and not dlg.focal.isEnabled()
+            dlg.box.setCurrentIndex(dlg.box.findData(zoom["id"]))
+            dlg._lens_chosen()
+            assert dlg.focal.isEnabled()
+            dlg.focal.setValue(50)
+            dlg.stop.setCurrentIndex(dlg.stop.findData(8.0))
+            dlg._set("fnumber", 8.0)
+            assert "Old zoom, 50 mm" in dlg.list.topLevelItem(2).text(3)
+            dlg.accept()
+            return QtWidgets.QDialog.Accepted
+        LW.LensDialog.exec = answer
+        lib._import_opts = (str(d), "720", False)
+        lib._import_done(list(fs), 0)
+        until(lambda: asked and s.of(fs[0]) is not None)
+        assert asked == [["Q0.png", "Q1.png", "Q2.png"]], asked
+        assert LN.meta_for(fs[1])["lens"] == "Soligor 35mm f/2.8" and LN.meta_for(fs[2])["focal"] == 50 and LN.meta_for(fs[2])["fnumber"] == 8
+        assert LN.meta_for(fs[3])["lens"] == "EF35mm f/1.4L USM"
+        until(lambda: len(getattr(lib, "entries", [])) >= 4)
+        lib.grid.setCurrentRow(next(i for i, e in enumerate(lib.view) if e["path"].name == "Q1.png"))
+        until(lambda: "Soligor" in lib.info.text())
+        lib.grid.clearSelection()
+        told = []
+        lib.status.connect(told.append)
+        lib.set_lens()                                           # nothing left to ask
+        until(lambda: any("says its lens" in x for x in told) or len(asked) > 1)
+        assert len(asked) == 1
+        # the list, and learning
+        m = LW.MyLensesDialog(lib, w)
+        assert m.list.topLevelItemCount() == 2 and m.list.topLevelItem(1).text(3) == "2"
+        m.list.setCurrentItem(m.list.topLevelItem(1))
+        m.learn()
+        assert len(w.clean.learn.files) == 2 and w.tabs.currentWidget() is w.clean
+        e = LW.EditLensDialog(lib)
+        e.name.setText("Helios 58mm f/2")
+        assert e.numbers() == ([58, 58], [2, 2])
+        e.accept()
+        assert s.named("helios 58mm f/2")
+    finally:
+        LW.LensDialog.exec = real[0]
+        for x in list(s.lenses):
+            s.delete(x["id"])
+        w.close()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

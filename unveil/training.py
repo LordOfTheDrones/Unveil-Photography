@@ -86,7 +86,7 @@ def look(paths, stop=None):
             if not why and m["level"] >= LK.CLEAR and m["detail"] <= LK.ORDINARY / 2 and LK.infrared(m):
                 out["cap"] = True
                 return out
-        if not (tag and meta.get("camera") and LN.lens_id(meta) and meta.get("fnumber") and meta.get("focal")):
+        if not (tag and meta.get("camera") and LN.lens_id(meta) and (meta.get("fnumber") or meta.get("lens_by_hand")) and meta.get("focal")):
             return out
         if (Path(p).name, meta.get("taken")) in by_flats or (Path(p).name, None) in by_flats:
             return out
@@ -136,7 +136,7 @@ def words(r=None):
     r = r or ready()
     out, lenses = [], {}
     for (_camera, lens, focal, tag, f), ps in r["lens"]:
-        lenses.setdefault(f"{lens}, {focal} mm, {LN.filter_name(tag)}", []).append(f"f/{f:g} ({len(ps)})")
+        lenses.setdefault(f"{lens}, {focal} mm, {LN.filter_name(tag)}", []).append((f"f/{f:g}" if f else "an aperture that wasn't recorded") + f" ({len(ps)})")
     for name, stops in lenses.items():
         out.append(f"{name}: photos at {', '.join(stops)}")
     if r["hot"]:
@@ -203,7 +203,7 @@ def train_lenses(lens, progress=None, stop=None):
             if len(good) < HS.LEAST:
                 done("lens", [s["path"] for s in shots if s["problem"]])
                 continue
-            meta = dict(good[0]["meta"], fnumber=f)
+            meta = dict(good[0]["meta"], fnumber=f or None)
             prof = HS.learn([s["slopes"] for s in good], LN.focal35(meta))["profile"]
             old, count = _best_flat(meta, tag), len(good)
             was = LN.load_flat(old[0]) if old and old[1].get("learned") else None

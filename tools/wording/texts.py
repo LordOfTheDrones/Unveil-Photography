@@ -22,7 +22,7 @@ LINE = 118                                         # the longest line written in
 GROUPS = [
     ("Main window and start-up", "unveil/app unveil/boot unveil/python_screen unveil/pythons unveil/restore_window "
      "unveil/open_work unveil/notify unveil/skin_menu unveil/skins unveil/core Unveil.pyw"),
-    ("Library", "unveil/library_tab unveil/library unveil/foldertree unveil/ir_thumbs unveil/batch unveil/batch_dialog "
+    ("Library", "unveil/library_tab unveil/my_lenses unveil/lens_window unveil/library unveil/foldertree unveil/ir_thumbs unveil/batch unveil/batch_dialog "
      "unveil/edit_copy"),
     ("Library: albums and keywords", "unveil/album_list unveil/albums unveil/keyword_panel unveil/keywords"),
     ("Library: rename", "unveil/rename unveil/rename_dialog"),

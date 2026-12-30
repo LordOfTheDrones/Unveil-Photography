@@ -27,6 +27,7 @@ from . import develop_store as DS
 from . import export_opts as EO
 from . import ir_thumbs as IT
 from . import keywords as KW
+from . import my_lenses as ML
 from . import library as LB
 from . import rename as RN
 from . import people as PP
@@ -38,6 +39,7 @@ from .core import F, H
 from ir_files import plain_reason
 from .keyword_panel import KeywordPanel
 from .hotspot_window import HotspotDialog, LearnDialog
+from .lens_window import LensDialog, MyLensesDialog
 from .rename_dialog import RenameDialog, Working
 from .map_view import MapPage
 from .people_window import PeopleDialog, PeopleWork
@@ -265,7 +267,7 @@ class LibraryTab(QtWidgets.QWidget):
         s.row(self.batch_lbl)
         rl.addWidget(s)
 
-        s = Section("Filter used", key="library:filter")
+        s = Section("Filter and lens", key="library:filter")
         self.tag_box = QtWidgets.QComboBox()
         for k, v in LB.FILTERS.items():
             self.tag_box.addItem(v[0], k)
@@ -274,6 +276,11 @@ class LibraryTab(QtWidgets.QWidget):
                              "Select a run of photos (Shift+click) and tag the filter. Develop then opens them with "
                              "the matching RAW white balance and lists that filter's looks first; Clean selected "
                              "uses it too.")))
+        s.row(even(2, button("Set lens...", self.set_lens,
+                             "Say which lens the selected photos were taken with, for lenses the camera doesn't recognise. "
+                             "With nothing selected: every photo here that doesn't say its lens"),
+                   button("My lenses...", self.my_lenses, "Your own lenses: their numbers, a correction profile, and learning their "
+                                                          "hotspot and dark corners")))
         self.filter_card = hint("")                    # what the chosen filter gives
         s.row(self.filter_card)
         self.tag_box.currentIndexChanged.connect(
@@ -821,6 +828,7 @@ class LibraryTab(QtWidgets.QWidget):
                  (f"  ({len(sel)} selected)" if len(sel) > 1 else "")]
         if rec.get("taken"):
             lines.append(str(rec["taken"]))
+        rec = ML.apply(rec, e["path"])                       # (the lens that was set for it)
         ex = RU.exif_text(rec)
         if ex:
             lines.append(ex)
@@ -1006,12 +1014,18 @@ class LibraryTab(QtWidgets.QWidget):
             self.sim_lbl.setText(f"Looking at photo {i} of {n}...")
         elif kind == "sim_done":
             self._similar_done(*payload)
+        elif kind == "lenses_unknown":
+            self._lenses_found(*payload)
+        elif kind == "lenses_set":
+            photo_hub().looksChanged.emit(payload)
+            self._show_selected()
         elif kind == "import_failed":
             self.importing = 0
             err, done = payload if isinstance(payload, tuple) else (payload, [])
             if done and self._import_opts[1]:             # importing again skips these: tag them now
                 LB.tags().set(done, self._import_opts[1])
             self._after_import(sorted({Path(p).parent for p in done}))
+            self._find_unknown(self._mains(done), lambda: None)
             self.status.emit(f"Import stopped: {err}" + (f" ({len(done)} photos were copied first)" if done else ""))
             self.notice.emit("Card import stopped", f"{err}" + (f" ({len(done)} photos were copied first)" if done else ""),
                              time.time() - getattr(self, "_import_t0", time.time()), True)
@@ -1022,6 +1036,68 @@ class LibraryTab(QtWidgets.QWidget):
             it = self.items.get(str(e["path"]))
             if it is not None:
                 self._look(it, e)
+        self._show_selected()
+
+    # ================================================================ lenses
+    def set_lens(self):
+        """Ask for the lens of the selected photos, or of all here that don't say it."""
+        sel = self._in_view_order(self._selected())
+        if sel:
+            self._ask_lens([e["path"] for e in sel])
+            return
+        files = [e["path"] for e in getattr(self, "entries", [])]
+        self.status.emit("Looking for photos that don't say their lens...")
+        self._find_unknown(files, None)
+
+    def _find_unknown(self, files, then):
+        """Which of these don't say their lens? Read in the background, then asked for."""
+        def work():
+            found = []
+            for f in files:
+                try:
+                    if ML.unknown(f):
+                        found.append(f)
+                except Exception as e:                       # one odd file must not hide the others
+                    core.alog(f"Library: couldn't read the lens of {f}: {e}", "warning")
+            self.bridge.message.emit("lenses_unknown", (found, then))
+        threading.Thread(target=work, daemon=True, name="library-lenses").start()
+
+    def _lenses_found(self, files, then):
+        """then: what follows an import, or None when the user asked."""
+        if files:
+            self._ask_lens(files, after_import=then is not None)
+        elif then is None:
+            self.status.emit("Every photo here says its lens.")
+        if then is not None:
+            then()
+
+    def _ask_lens(self, files, after_import=False):
+        d = LensDialog(self, files, self.main, after_import)
+        if d.exec() == QtWidgets.QDialog.Accepted and d.photos:
+            photos, every = d.photos, []
+            for e in getattr(self, "entries", []):           # the JPEG of a pair and the cleaned copies change with it
+                if str(e["path"]) in {str(p) for p, _d in photos}:
+                    every += [*self._all_files([e]), *e["outputs"]]
+            every = list(map(str, every or [p for p, _d in photos]))
+
+            def work():
+                try:
+                    ML.store().put_photos(photos)
+                    self.bridge.message.emit("lenses_set", every)
+                    self.bridge.message.emit("status", f"Lens saved for {len(photos)} photo{'s' if len(photos) != 1 else ''}.")
+                except Exception as e:
+                    core.alog(f"Library: couldn't save the lenses: {e}", "error", exc=True)
+                    self.bridge.message.emit("status", f"Couldn't save the lenses: {plain_reason(e)}")
+            if after_import:
+                work()                                       # cleaning may start next, and needs it
+            else:
+                threading.Thread(target=work, daemon=True, name="library-lenses").start()
+        d.deleteLater()
+
+    def my_lenses(self):
+        d = MyLensesDialog(self, self.main)
+        d.exec()
+        d.deleteLater()
         self._show_selected()
 
     def tag_selected(self):
@@ -1055,6 +1131,7 @@ class LibraryTab(QtWidgets.QWidget):
             note = menu.addAction("(the selection has mixed filters)")
             note.setEnabled(False)
         menu.addSeparator()
+        menu.addAction("Set lens...", self.set_lens)
         menu.addAction("Add keywords...", self.focus_keywords)
         menu.addMenu(self._fill_album_menu(QtWidgets.QMenu("Add to album", menu)))
         if self.album:
@@ -2250,7 +2327,22 @@ class LibraryTab(QtWidgets.QWidget):
             photo_hub().looksChanged.emit(done)
         msg = f"Imported {len(done)} photo{'s' if len(done) != 1 else ''} ({ndup} already there skipped)."
         self.notice.emit("Card import finished", msg, time.time() - getattr(self, "_import_t0", time.time()), False)
-        if queue_it and done:
+        folders = sorted({p.parent for p in done})
+        self._after_import(folders)
+        self.status.emit(msg)
+        self._find_unknown(self._mains(done), lambda: self._queue_import(done, tag, msg) if queue_it else None)
+
+    @staticmethod
+    def _mains(files):
+        """Without the JPEGs of RAW+JPEG pairs."""
+        by = {}
+        for f in map(Path, files):
+            by.setdefault(f.parent, []).append(f)
+        return [main for fs in by.values() for main, _twin in LB.pair_up(fs)]
+
+    def _queue_import(self, done, tag, msg):
+        """The imported photos go to the Clean queue once their lens is known."""
+        if done:
             clean = self.main.clean
             s = clean.settings()
             if s.get("output"):
@@ -2265,8 +2357,6 @@ class LibraryTab(QtWidgets.QWidget):
                 msg += " Added to the Clean queue."
             else:
                 msg += " (Set the Clean output folder to queue them.)"
-        folders = sorted({p.parent for p in done})
-        self._after_import(folders)
         self.status.emit(msg)
 
     def _after_import(self, folders):

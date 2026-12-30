@@ -23,6 +23,21 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.40
+  Your own lenses, for those a camera doesn't recognise
+  - After an import, the Library asks which lens was used for photos that don't say it. Select the photos of
+    each lens and choose it. "Not now" leaves them as they are.
+  - Set lens (Library, also in the right-click menu) does the same for photos you have already. With nothing
+    selected it finds those in the folder that don't say their lens.
+  - My lenses (Library, Develop > Crop > Lens correction, and Settings > Data) keeps your lenses and their numbers. A name such
+    as "Soligor 35mm f/2.8" fills in the numbers by itself.
+  - Search online for a profile looks in the database of the Lensfun project. It is downloaded once (1.5 MB) and
+    searched on your computer, so the name of your lens isn't sent anywhere. Many old lenses aren't in it.
+  - Every lens has its own flat fields and light leak maps. Learn from its photos puts all photos of a
+    lens in Clean > Learn a lens, and Clean and Develop then choose what belongs to that lens.
+  - Manual lenses don't tell the camera the aperture. Choose it with the lens if you remember it. Otherwise
+    Unveil learns the lens without it, and uses that for photos without one.
+
 New in 1.39
   Cleaning fixes hot pixels, the lens's hotspot and light leaks in one go
   - Clean looks at each RAW photo's camera, lens, zoom position, filter tag, aperture and exposure and

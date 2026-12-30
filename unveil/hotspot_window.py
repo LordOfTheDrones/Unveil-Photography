@@ -283,7 +283,8 @@ class LensTools:
         except OSError:
             at = None
         own = LB.tags().get(path)
-        return str(path), at, own, tag if self.LEARN and not own else ""
+        from . import my_lenses as ML
+        return str(path), at, own, str(ML.store().of(path)), tag if self.LEARN and not own else ""
 
     def _look(self, path, _tag):
         return HT.look(path)
