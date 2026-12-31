@@ -471,10 +471,11 @@ def _thumbnails(moved):
     folder = core.data_dir() / "thumbs"
     files = {}
     for old, new in moved.items():
-        files[RU.thumb_path(new, folder, old)] = RU.thumb_path(new, folder)
         got = IT.recipe(new)
-        if got is not None and got[0] == new:
-            files[IT._cache_file(got, folder, old)] = IT._cache_file(got, folder)
+        for n in RU.SCALES:
+            files[RU.thumb_path(new, folder, old, n)] = RU.thumb_path(new, folder, scale=n)
+            if got is not None and got[0] == new:
+                files[IT._cache_file(got, folder, old, n)] = IT._cache_file(got, folder, scale=n)
     files.pop(None, None)
     pictures = {b: RU.take_thumb(a) for a, b in files.items()}
     for b, data in pictures.items():

@@ -13338,14 +13338,17 @@ def _():
     d.mkdir()
     s, meta = ML.store(), {"camera": "Cam", "lens": None, "lens_range": None, "taken": None}
     fs = [d / f"A{i}.nef" for i in range(4)]
-    for f, m in zip(fs, ({"lens_range": (18.0, 200.0, 3.5, 5.6), "taken": "2026:12:04 10:50:02"}, {"lens": "Unknown lens"},
+    for f, m in zip(fs, ({"lens_range": (18.0, 200.0, 3.5, 5.6), "taken": "2026:12:04 10:50:02", "fnumber": 5.63, "iso": 400,
+                                                            "focal": 35.0}, {"lens": "Unknown lens", "iso": "odd"},
                          {"lens_range": (0.0,) * 4, "taken": "0000:00:00 00:00:00"}, {"lens": "  EF  50mm f/1.8 II "})):
         f.write_bytes(str(f).encode())
         os.utime(f, (1.7e9, 1.7e9))
         LN._META[(str(f), f.stat().st_mtime)] = dict(meta, **m)
     try:
         a = [LV.about(f) for f in fs]
-        assert a[0] == {"lens": "18-200-3.5-5.6", "lens_name": "18-200 mm, f/3.5-5.6", "taken": "2026:12:04 10:50:02"}, a[0]
+        assert a[0] == {"lens": "18-200-3.5-5.6", "lens_name": "18-200 mm, f/3.5-5.6", "taken": "2026:12:04 10:50:02",
+                        "camera": "Cam", "aperture": 5.6, "focal": 35, "iso": 400}, a[0]
+        assert a[1]["iso"] == 0
         assert not a[1]["lens"] and not a[2]["lens"] and a[2]["taken"] == time.strftime("%Y:%m:%d %H:%M:%S", time.localtime(1.7e9))
         assert a[3]["lens_name"] == "EF 50mm f/1.8 II" and LV.about(fs[1], fs[3])["lens"] == a[3]["lens"], "its JPEG says it"
         assert LV.day(a[0]["taken"]) == "2026-12-04 10:50"
@@ -13359,6 +13362,213 @@ def _():
     assert KW.matches(e, KW.terms("100MM 720")) and not KW.matches(e, KW.terms("50mm"))
     e.update(lens="x", lens_name="Soligor")
     assert KW.matches(e, KW.terms("soligor")), "searched in what it was before"
+
+
+@check("library view: headings, a second order, dates, and buttons for camera, stars, label and exposure")
+def _():
+    from unveil import library_view as LV
+    row = lambda n, tag, taken, rating, labels, f, iso, cam="Cam": {  # noqa: E731
+        "path": Path(f"/x/{n}.jpg"), "twin": None, "tag": tag, "lens": "l", "lens_name": "L", "taken": taken, "rating": rating,
+        "labels": labels, "aperture": f, "iso": iso, "focal": 35, "camera": cam}
+    es = [row("a", "720", "2026:01:03 10:00:00", 2, ["red", "blue"], 8, 100), row("b", "", "2026:01:03 09:00:00", 5, [], 11, 400),
+          row("c", "590", "2025:12:31 10:00:00", 2, ["blue"], 2.8, 6400, ""), row("d", "720", "", -1, [], 0, 0)]
+    names = lambda got: "".join(e["path"].stem for e in got)  # noqa: E731
+    order = lambda *a: names(LV.arrange(es, *a))  # noqa: E731
+    assert order(LV.TAKEN) == "cbad" and order(LV.TAKEN, False, LV.NAME) == "cabd", "by name within a day"
+    assert order(LV.TAKEN, False, LV.RATING, "year") == "cbad" and order(LV.RATING, False, LV.TAKEN) == "bcad"
+    assert order(LV.APERTURE) == "cabd" and order(LV.ISO, True) == "cbad" and order(LV.LABEL) == "acbd" and order(LV.CAMERA) == "abdc"
+    heads = lambda by, *a: LV.headings(LV.arrange(es, by, False, "", *a), by, *a)  # noqa: E731
+    assert heads(LV.NAME) == [] and heads(LV.OWN) == [] and LV.headings([], LV.TAKEN) == []
+    assert heads(LV.TAKEN) == [(0, "Wednesday 31 December 2025"), (1, "Saturday 3 January 2026"), (3, "No date")]
+    assert heads(LV.TAKEN, "month")[1] == (1, "January 2026") and heads(LV.TAKEN, "year")[0] == (0, "2025")
+    assert heads(LV.RATING) == [(0, "★★★★★"), (1, "★★"), (3, "Rejected")] and heads(LV.ISO)[-1] == (3, "Not recorded")
+    assert heads(LV.APERTURE)[0] == (0, "f/2.8") and heads(LV.FOCAL) == [(0, "21 to 35 mm")] and heads(LV.LABEL)[0] == (0, "Red")
+    assert LV.headings([{"path": Path("q"), "tag": ""}], LV.LENS) == [(0, "Not read yet")] and LV.day_name("2026:02:31") == "31 February 2026"
+    c, shown = LV.Choice(), lambda: names(e for e in es if c.allows(e))
+    assert LV.toggles(es, c, "label", {}) == [("red", 1), ("blue", 2), ("", 2)]
+    assert LV.toggles(es, c, "rating", {}) == [("5", 1), ("2", 2), ("-1", 1)]
+    assert LV.toggles(es, c, "aperture", {}) == [("2.8", 1), ("8", 1), ("11", 1), ("", 1)], "11 after 8"
+    assert LV.words("iso", LV.toggles(es, c, "iso", {})[-2][0])[0] == "ISO 3201 to 12800"
+    c.on["label"] = {"blue"}
+    assert shown() == "ac"
+    c.hide["label"] = True
+    assert shown() == "bd"
+    c.date = "2026:01"
+    assert shown() == "b" and len(c) == 2 and c.reads()
+    assert LV.dates(es, c) == {"2026": 1, "2026:01": 1, "2026:01:03": 1}, "the dates follow the buttons, not the date"
+    c.off = True
+    assert shown() == "abcd"
+    new = LV.Choice()
+    new.restore(json.loads(json.dumps(c.saved())))
+    assert new.off and new.date == "2026:01" and new.on == c.on
+    new.restore({"date": "2026:1", "off": True, "iso": {"on": ["99"]}, "rating": {"on": ["x", "3"]}})
+    assert not new.date and new.on["rating"] == {"3"} and not new.on["iso"] and new.off
+    c.clear()
+    assert shown() == "abcd" and c.saved() is None and not c.off
+    assert list(LV.dates(es, c))[:3] == ["2026", "2026:01", "2026:01:03"]
+
+
+@check("library grid: headings, sizes, the mouse and keys, stars on photos, going on after a rating, and 20,000 photos")
+def _():
+    try:
+        from PySide6 import QtCore, QtGui, QtTest, QtWidgets
+    except ImportError as e:
+        raise _Skip(f"not installed here: {e}")
+    QTest, Qt = QtTest.QTest, QtCore.Qt
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import core, lenses as LN, library as LB, library_grid as LG, review_util as RU
+    from unveil.app import MainWindow
+    d = TMP / "biggrid"
+    d.mkdir()
+    fs = [d / f"{i:02}.jpg" for i in range(12)]
+    for i, f in enumerate(fs):
+        cv2.imwrite(str(f), scene(900, 600, 300 + i))
+        LN._META[(str(f), f.stat().st_mtime)] = {"camera": "Cam", "taken": f"2026:01:0{1 + i // 5} 10:00:{i:02}", "iso": 100 * (i + 1)}
+    w = MainWindow()
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    try:
+        lib, g = w.library, w.library.grid
+        w.resize(1500, 1000)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        lib.show_box.setCurrentIndex(0)
+        lib.resize_photos(200)
+        lib.open_folder(d)
+        wait(lambda: len(getattr(lib, "entries", [])) == 12 and all("lens" in e for e in lib.entries), "read")
+        lib.sort_by("taken")
+        app.processEvents()
+        assert [r for r, _t in g.heads] == [0, 5, 10]
+        spot = lambda i: g.visualItemRect(g.item(i))  # noqa: E731
+        picked = lambda: [i for i in range(g.count()) if g.item(i).isSelected()]  # noqa: E731
+        vp, cols = g.viewport(), g._cols
+        assert 3 <= cols < 5 and spot(5).top() > spot(4).bottom() + LG.HEAD - 2 and spot(5).left() == spot(0).left(), cols
+        assert all(g.indexAt(spot(i).center()).row() == i for i in range(12))
+        assert not any(spot(i).intersects(spot(j)) for i in range(12) for j in range(i))
+        assert vp.width() - spot(cols - 1).right() < 40, "the photos fill the width"
+        # clicking, also from one heading to the next and back
+        click = lambda i, mod=Qt.NoModifier: QTest.mouseClick(vp, Qt.LeftButton, mod, spot(i).center())  # noqa: E731
+        click(cols - 1)
+        click(5, Qt.ShiftModifier)
+        assert picked() == list(range(cols - 1, 6)), picked()
+        click(0, Qt.ShiftModifier)
+        assert picked() == list(range(cols)), picked()
+        click(6, Qt.ControlModifier)
+        assert picked() == [*range(cols), 6]
+        QTest.mouseClick(vp, Qt.LeftButton, Qt.NoModifier, QtCore.QPoint(60, spot(5).top() - 15))
+        assert picked() == [5, 6, 7, 8, 9], "a heading selects its photos"
+        QTest.mouseClick(vp, Qt.LeftButton, Qt.ControlModifier, QtCore.QPoint(60, spot(0).top() - 15))
+        assert picked() == list(range(10))
+        # the arrow keys
+        g.setFocus()
+        click(4)
+        QTest.keyClick(g, Qt.Key_Right)
+        assert picked() == [5]
+        QTest.keyClick(g, Qt.Key_Up)
+        assert picked() == [4 // cols * cols], picked()
+        QTest.keyClick(g, Qt.Key_Down)
+        QTest.keyClick(g, Qt.Key_Left, Qt.ShiftModifier)
+        assert picked() == [4, 5]
+        QTest.keyClick(g, Qt.Key_End)
+        assert picked() == [11] and vp.rect().contains(spot(11).center())
+        QTest.keyClick(g, Qt.Key_PageUp)
+        QTest.keyClick(g, Qt.Key_Home)
+        assert picked() == [0] and g.verticalScrollBar().value() == 0
+        QTest.keyClick(g, Qt.Key_A, Qt.ControlModifier)
+        assert len(picked()) == 12
+        # a rubber band from an empty place
+        a, b = QtCore.QPoint(vp.width() - 2, spot(0).top() + 5), spot(1).center()
+        QTest.mousePress(vp, Qt.LeftButton, Qt.NoModifier, a)
+        for at in (a - QtCore.QPoint(30, 0), b, b + QtCore.QPoint(1, 1)):
+            QtWidgets.QApplication.sendEvent(vp, QtGui.QMouseEvent(QtCore.QEvent.MouseMove, QtCore.QPointF(at), vp.mapToGlobal(
+                QtCore.QPointF(at)), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+        QTest.mouseRelease(vp, Qt.LeftButton, Qt.NoModifier, b)
+        assert picked() == list(range(1, cols)), picked()
+        # stars on a photo: for itself, or for all that are selected
+        star = lambda i, n: QTest.mouseClick(vp, Qt.LeftButton, Qt.NoModifier, QtCore.QPoint(  # noqa: E731
+            spot(i).left() + 8 + LG.STAR * n - 7, spot(i).bottom() - 12))
+        ratings = lambda: [e["rating"] for e in lib.view]  # noqa: E731
+        star(7, 4)
+        assert ratings()[7] == 4 and sum(ratings()) == 4 and picked() == list(range(1, cols)), ratings()
+        assert LB.read_sidecar(lib.view[7]["path"])[0] == 4
+        star(7, 4)
+        assert not any(ratings())
+        star(1, 2)
+        assert ratings()[:cols] == [0] + [2] * (cols - 1)
+        # going on to the next photo
+        lib.set_look("next", True)
+        click(5)
+        QTest.keyClick(g, Qt.Key_3)
+        assert ratings()[5] == 3 and picked() == [6]
+        lib.bottom.reject.click()
+        assert ratings()[6] == -1 and picked() == [7] and not lib.bottom.reject.isChecked()
+        lib.set_look("next", False)
+        lib.bottom.labels["red"].click()
+        assert lib.view[7]["labels"] == ["red"] and lib.bottom.labels["red"].isChecked() and picked() == [7]
+        # larger and smaller: sharper pictures, and the photo stays in sight
+        for want in (1, 3):
+            side = {1: 120, 3: 400}[want]
+            lib.resize_photos(side)
+            wait(lambda: lib._picture(7) is not None and lib._picture(7).width() == RU.TW * want, f"{side}")
+            assert vp.rect().contains(spot(7).center()) and spot(7).width() >= side and lib.bottom.slider.value() == side
+        cols = g._cols
+        QTest.keyClick(g, Qt.Key_Minus)
+        assert g._cols == cols + 1
+        QTest.keyClick(g, Qt.Key_Plus)
+        assert g._cols == cols
+        wait(lambda: core.load_state().get("library_size") == g.side, "the size is remembered")
+        g.grab()
+        # a date, the headings, and the sides
+        lib.dates._click(lib.dates.items["2026:01:02"], 0)
+        assert len(lib.view) == 5 and lib.dates.all_btn.isVisibleTo(lib) and "2026:01:01" in lib.dates.items
+        kept = json.loads(json.dumps(lib.open_work()))
+        lib.lens_bar.switch()
+        assert len(lib.view) == 12 and "off for now" in lib.count_lbl.text()
+        lib.lens_bar.switch()
+        lib.dates._click(lib.dates.items["2026:01:02"], 0)
+        assert len(lib.view) == 12 and lib.open_work() is None and kept["choice"]["date"] == "2026:01:02"
+        lib.lens_bar.show_row("iso", True)
+        lib.show_lens_bar(True)
+        assert [b.text() for b in lib.lens_bar.buttons["iso"].values()] == ["Up to ISO 200  2", "ISO 201 to 800  6", "ISO 801 to 3200  4"]
+        lib.lens_bar.buttons["iso"]["0"].click()
+        assert len(lib.view) == 2
+        lib.lens_bar.show_row("iso", False)
+        assert len(lib.view) == 12, "a choice that nobody can see"
+        lib.set_look("heads", False)
+        assert not g.heads and spot(0).top() < 20
+        assert [a.text() for a in lib.bottom.menu().actions()][0] == "Headings between groups" and lib.lens_bar.menu().actions()
+        wide = g.width()
+        lib.show_side("left")
+        lib.show_side("right")
+        wait(lambda: g.width() > wide + 400, "the sides")
+        lib.show_side("left")
+        lib.show_side("right")
+        # a great many
+        lib.set_look("heads", True)
+        lib.resize_photos(110)
+        base = lib.entries[0]
+        lib.entries = [dict(base, path=Path(f"/none/{i}.jpg"), taken=f"2026:{i % 12 + 1:02}:{i % 28 + 1:02} 10:00:00") for i in range(20000)]
+        lib.want_timer.stop()
+        lib.refresh()
+        assert len(g.heads) > 80
+        t0 = time.time()
+        for i in range(20):
+            g.verticalScrollBar().setValue(g.verticalScrollBar().maximum() * i // 20)
+            g.viewport().grab()
+        g.doItemsLayout()
+        lib.want_timer.stop()
+        assert time.time() - t0 < 6, f"{time.time() - t0:.1f} s"
+    finally:
+        core.save_state({"library_sort": "", "library_look": {}, "library_size": LG.USUAL, "library_filter_rows": [], "library_lens_bar": False,
+                         "library_left_open": True, "library_right_open": True})
+        w.server.close()
+        w.close()
+        w.deleteLater()
 
 
 @check("library window: lens and filter buttons, sorting, and both with the search, albums and after a crash")
@@ -13435,13 +13645,13 @@ def _():
         assert shown() == "abcdef" and lib.open_work() is None
         lib.sort_box.setCurrentIndex(lib.sort_box.findData("taken"))
         lib.sort_box.activated.emit(lib.sort_box.currentIndex())
-        assert shown() == "fedcba" and "2026-01-04 10:00" in lib.grid.item(0).text()
+        assert shown() == "fedcba" and lib.grid.heads[0] == (0, "Sunday 4 January 2026") and len(lib.grid.heads) == 6
         lib.sort_btn.click()
         assert shown() == "abcdef" and core.load_state()["library_sort"] == "taken" and core.load_state()["library_sort_backwards"]
         lib._select_rows([1])
         lib.sort_by("lens")
         assert shown() == "ebdafc" and [e["path"].stem for e in lib._selected()] == ["b"]
-        assert "Tele 200mm" in lib.grid.item(0).text() and "No lens recorded" in lib.grid.item(5).text()
+        assert lib.grid.heads == [(0, "Tele 200mm"), (2, "Wide 20mm"), (5, "No lens recorded")]
         lib.sort_by("filter")
         assert shown() == "edbafc", shown()
         # opening it again: in order at once, and what is chosen stays chosen

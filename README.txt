@@ -23,6 +23,23 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.44
+  A Library that works like Darktable's and Lightcraft's
+  - Photos as large as you like: the slider at the bottom right, + and -, or Ctrl+mouse wheel. They fill the width, and
+    larger ones are loaded sharp.
+  - Each photo shows its name, filter tag, stars, colour label and what has been done with it. Point at a photo and click its
+    stars to rate it, or all the selected photos if it is one of them. Click the same star again for none.
+  - A bar under the photos: stars, Reject and colour labels for the selected photos, the order, and View.
+  - Sorted by date, filter, lens and so on, the photos are under headings. Click a heading to select its photos.
+    View sets headings by day, month or year, or turns them off.
+  - New orders: colour label, camera, aperture, focal length and ISO. View > Then sort by adds a second order,
+    for example by date and within a day by stars.
+  - View > Next photo after a rating: a star, Reject or label key goes on to the next photo.
+  - Dates, under the albums: click a year, month or day to see only its photos, and again for all.
+  - Lens and filter > More buttons: the same for camera, stars, colour label, aperture, focal length and ISO.
+    Show all for now (Ctrl+Shift+L) shows everything without losing what you chose.
+  - F7 hides the folders and F8 the panel on the right. Enter opens the photo in Develop.
+
 New in 1.43
   A better and faster filmstrip in Develop
   - It shows the photos as the Library does: in the same order, with the same lenses, filters and search, and also an
