@@ -35,7 +35,7 @@ DEFAULTS = {
     "noise": "Normal", "detect_each": False, "detect_each_iso": 1600, "workers": 0, "cpu_cores": 0, "new_only": True,
     "skip_existing": True, "diagnostics": False, "diag_note": "", "drag_drop": True,
     "raw_wb": "As shot (camera)", "layout": "Folder per camera folder", "blur_check": False,
-    "soft_gamut": True, "fix_hotspot": True, "fix_leaks": True, "find_training": True,
+    "soft_gamut": True, "fix_hotspot": True, "fix_leaks": True, "find_training": True, "keep_awake": True,
 }
 # How cleaned files are arranged in the output folder (names shown -> script values)
 LAYOUT_CHOICES = {"Folder per camera folder": "folders", "Folder name in file name": "prefix",
@@ -215,12 +215,12 @@ def load_maps(s, log):
     return {}
 
 
-def find_files(s):
+def find_files(s, go_on=iter):
     exts = H.RGB_EXTS | H.RAW_EXTS | H.VIDEO_EXTS
     folder = Path(s["input"])
     it = folder.rglob("*") if s["recursive"] else folder.iterdir()
     files = []
-    for p in it:
+    for p in go_on(it):
         try:
             if p.is_file() and p.suffix.lower() in exts and not H.is_inside(p, s["output"]):
                 files.append(p)
@@ -1062,12 +1062,31 @@ class Runner:
             log(f"Looking for photos to train the maps failed: {plain_reason(e)}")
             alog(f"Training photos: {e}", "error", exc=True)
 
+    def _tell(self, kind, payload):
+        """What happens to each photo, for the list in the Clean tab: ("photo", {...})."""
+        if kind == "step":
+            path, what, part = payload
+            self.q.put(("photo", {"path": str(path), "state": "working", "what": what, "part": float(part)}))
+        elif kind == "file":
+            _done, _total, f, ok, text, secs, dst = payload[:7]
+            self.q.put(("photo", {"path": str(f), "state": "done" if ok else "failed", "text": text, "seconds": secs,
+                                  "made": [str(d) for d in dst or ()]}))
+
     def _run(self, s, mode, final=True):
         """Returns True if the run finished without an error."""
         import contextlib
         log = lambda m: self.q.put(("log", m))
         t0 = time.time()
         ok = False
+
+        def go_on(xs=()):
+            """The same items, for as long as Stop isn't pressed."""
+            for x in xs:
+                if self.stop.is_set():
+                    raise H.Stopped
+                yield x
+            if self.stop.is_set():
+                raise H.Stopped
         try:
             args = build_args(s, "watch" if mode == "watch" else "fix")
             maps = load_maps(s, log) if mode != "estimate" else {}
@@ -1078,20 +1097,20 @@ class Runner:
                 self.fixes(args, s, None)
                 self.q.put(("watching", True))
                 with contextlib.redirect_stdout(QueueWriter(self.q)):
-                    H.watch(args, maps, stop=self.stop)
+                    H.watch(args, maps, stop=self.stop, on_event=self._tell)
                 return
             if s.get("_files"):
-                files = [Path(f) for f in s["_files"] if Path(f).is_file() and not H.is_inside(f, s["output"])]
+                files = [Path(f) for f in go_on(s["_files"]) if Path(f).is_file() and not H.is_inside(f, s["output"])]
                 log(f"Selected files: {len(files)}")
             else:
-                files = find_files(s)
+                files = find_files(s, go_on)
             if not files:
                 log("No photos or videos found in the input folder.")
                 self.q.put(("summary", "No photos or videos found."))
                 return True
             history = H.History(out_dir)
             if s.get("skip_existing"):
-                files, already = H.split_done(files, args, out_dir, history)
+                files, already = H.split_done(files, args, out_dir, history, go_on)
                 if already:
                     log(f"Skipping {len(already)} file{'s' if len(already) != 1 else ''} already cleaned.")
                 if not files:
@@ -1100,7 +1119,7 @@ class Runner:
                     return True
             n = H.plan_cores(files, args.workers, args.cpu_cores)[0]
             model, sizes = H.SpeedModel(), H.SizeModel()
-            items = H.plan_order(H.scan_files(files, args), model)     # longest jobs first
+            items = H.plan_order(H.scan_files(go_on(files), args), model)     # longest jobs first
             log(f"{'Would clean' if mode == 'estimate' else 'Cleaning'} {len(items)} file{'s' if len(items) != 1 else ''}:")
             for line in H.summary_lines(items, model, n, sizes, out_dir):
                 log(line)
@@ -1112,6 +1131,7 @@ class Runner:
                 return
             for line in self.fixes(args, s, [it["path"] for it in items]):
                 log(line)
+            list(go_on())                                 # (nothing is started after Stop)
             clock = H.ProgressClock(items, model, n, sizes)
             cleaned, failed = [], []
             dlog = H.DiagLog(out_dir, args, maps, s.get("diag_note", "")) if s.get("diagnostics") else None
@@ -1132,9 +1152,14 @@ class Runner:
                     for line in text.replace("\r", "\n").splitlines():
                         if line.strip() and not FRAME_COUNTER.match(line):   # skip "120/768 frames"
                             log(line.strip())
+                    self._tell(kind, payload)
                     self.q.put(("progress", (done, total, clock.remaining())))
+                elif kind == "step":
+                    self._tell(kind, payload)
                 elif kind == "end":
                     done, total, cancelled = payload
+                    if dlog:
+                        dlog.end(done, total, cancelled)
                     msg = (f"Stopped after {done} of {total} files." if cancelled
                            else f"Finished {len(cleaned)} file{'s' if len(cleaned) != 1 else ''} in {H.human_time(time.time() - t0)}.")
                     if failed:
@@ -1156,6 +1181,10 @@ class Runner:
             if s.get("find_training") and cleaned and not self.stop.is_set():
                 self.find_training(cleaned, log)
             ok = True
+        except H.Stopped:                                 # before the first photo
+            msg = "Stopped before anything was cleaned." if mode == "fix" else "Stopped."
+            log(msg)
+            self.q.put(("summary", msg))
         except SystemExit as e:
             log(f"Stopped: {e}")
             self.q.put(("summary", f"Cleaning failed: {e}" if mode == "fix" else f"Stopped: {e}"))
