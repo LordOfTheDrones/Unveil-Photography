@@ -13161,6 +13161,44 @@ def _():
         w.close()
 
 
+@check("clean: the hotspot is stray light: gone from dark things in the middle too, the same on an even wall, black and white stay")
+def _():
+    from types import SimpleNamespace
+    import ir_fixes as FX
+    h, w = 400, 600
+    y, x = np.mgrid[:h, :w]
+    r = np.hypot((x - w / 2 + 0.5) / (w / 2), (y - h / 2 + 0.5) / (w / 2))
+    glow = np.exp(-(r / 0.25) ** 2)[..., None] * (0.05, 0.10, 0.20)
+    spot = cv2.resize((1 + glow).astype(np.float32), (96, 64), interpolation=cv2.INTER_AREA)
+    args = SimpleNamespace(fix_maps={"k": spot})
+
+    def fixed(light, kind=np.uint16):
+        top = np.iinfo(kind).max
+        img = (C.to_gamma(np.clip(light, 0, 1).astype(np.float32)) * top + 0.5).astype(kind)
+        assert FX.take_hotspot(img, {"hotspot": "k"}, args) == FX.SPOT_OFF
+        return C.to_linear(img.astype(np.float32) / top)
+    wall = np.full((h, w, 3), 0.3)
+    middle = r < 0.1
+    for kind in (np.uint16, np.uint8):
+        assert np.abs(fixed(wall * (1 + glow), kind)[middle] / 0.3 - 1).max() < 0.03, "an even wall isn't even"
+    trunks = np.where(((x // 10) % 3 == 0)[..., None], 0.05, 0.4) * np.ones(3)      # dark trunks before a bright sky
+    seen = trunks + glow * trunks.mean()
+    dark = middle & (trunks[..., 0] < 0.1)
+    out = fixed(seen)
+    blue = lambda a, m: float(np.log(a[m][:, 2] / a[m][:, 0]).mean())  # noqa: E731
+    assert blue(seen, dark) > 0.4 and abs(blue(out, dark)) < 0.06, (blue(seen, dark), blue(out, dark))
+    assert abs(blue(out, middle & ~dark)) < 0.06
+    far = r > 0.9
+    assert np.abs(out[far] - seen[far]).max() < 0.002, "far from the hotspot something changed"
+    assert fixed(np.zeros((h, w, 3))).max() == 0
+    black = wall * (1 + glow)
+    black[190:210, 290:310] = 0.002
+    got = fixed(black)[190:210, 290:310]
+    assert got.min() > 0.0005, "a black thing lost its detail"
+    white = fixed(np.ones((h, w, 3)))
+    assert white.min() > 0.999, "white isn't white"
+
+
 @check("clean: without a flat field that fits, the nearest one is tried, used only where the hotspot shows, and the log says what is missing")
 def _():
     import gzip

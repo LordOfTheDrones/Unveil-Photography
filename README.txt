@@ -23,6 +23,13 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.46
+  Clean takes the hotspot out of dark parts too
+  - A hotspot is stray light on top of the picture, so it shows most on dark things in the middle, such as a
+    tree trunk or a dark cloud. Clean now takes that light away instead of darkening everything by the
+    same percentage, which left dark parts a little blue. Your flat fields stay as they are.
+  - Photos you cleaned before keep their look. Clean them again if you want the difference.
+
 New in 1.45.1
   - Import from card opens its window again. In 1.44 and 1.45 the button did nothing.
 
