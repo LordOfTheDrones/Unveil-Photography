@@ -38,6 +38,7 @@ from . import shortcuts as SC
 from . import slideshow as SS
 from .core import F, H
 from ir_files import plain_reason
+from .filmstrip import norm
 from .keyword_panel import KeywordPanel
 from .lens_filter_bar import LensFilterBar
 from .hotspot_window import HotspotDialog, LearnDialog
@@ -62,6 +63,7 @@ class LibraryTab(QtWidgets.QWidget):
     openInDevelop = QtCore.Signal(str)
     prefetchPhoto = QtCore.Signal(str)              # a RAW photo is selected: Develop can decode it ahead
     sendToGimp = QtCore.Signal(list)
+    viewChanged = QtCore.Signal()                   # other photos are shown, or in another order, or one changed
 
     def __init__(self, main):
         super().__init__()
@@ -837,6 +839,31 @@ class LibraryTab(QtWidgets.QWidget):
         self.want_timer.start()
         self._show_selected()
         self._refresh_map()
+        self.viewChanged.emit()
+
+    # ---- for Develop's filmstrip
+    @staticmethod
+    def _keys(e):
+        """How a photo and its JPEG are compared with others, kept until it has another name."""
+        got = e.get("_keys")
+        if got is None or got[0] is not e["path"] or got[1] is not e["twin"]:
+            got = e["_keys"] = (e["path"], e["twin"], norm(e["path"]), norm(e["twin"]) if e["twin"] else None)
+        return got[2:]
+
+    def film_rows(self, path):
+        """(the photos as they are shown here, what they are) if this photo is in the open folder or album, else None."""
+        k, entries = norm(path), getattr(self, "entries", [])
+        if not any(k in self._keys(e) for e in entries):
+            return None
+        rows = [{"path": str(e["path"]), "key": self._keys(e)[0], "twin": self._keys(e)[1], "tag": e["tag"],
+                 "rating": e["rating"], "edited": bool(e.get("dev"))} for e in self.view]
+        name = self._place_name(self._place()) if self._place() else ""
+        by = "" if self._sort == LV.OWN else f", by {dict(LV.sorts(True))[self._sort].lower()}"
+        return rows, name + by + (f", {len(rows)} of {len(entries)} photos shown in the Library" if len(rows) != len(entries) else "")
+
+    def film_picture(self, path):
+        """The thumbnail of a photo, if there is an up-to-date one."""
+        return None if path in self.thumbs.stale else self.thumbs.get(path)
 
     def _skin_changed(self):
         """The colours that depend on what is under them."""
@@ -1168,6 +1195,7 @@ class LibraryTab(QtWidgets.QWidget):
             if it is not None:
                 self._look(it, e)
         self._show_selected()
+        self.viewChanged.emit()
 
     # ================================================================ lenses
     def set_lens(self):

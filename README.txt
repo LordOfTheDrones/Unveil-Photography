@@ -23,6 +23,16 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.43
+  A better and faster filmstrip in Develop
+  - It shows the photos as the Library does: in the same order, with the same lenses, filters and search, and also an
+    album. The line above it says what it shows. A photo from elsewhere still shows the photos of its folder.
+  - The next RAW photo is decoded while you look at this one, so going on to it takes a fraction of a second
+    instead of a few seconds.
+  - Stars and the filter tag are on the thumbnails, and rejected photos are faint.
+  - Drag the line above it to make the photos larger or smaller. F6, or the arrow at the right, hides it.
+  - Folders with thousands of photos no longer slow it down.
+
 New in 1.42
   Find photos by lens and filter in the Library
   - Lens and filter (Ctrl+Shift+F) opens a strip with a button for every filter tag and every lens of the open

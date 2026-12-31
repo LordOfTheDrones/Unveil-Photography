@@ -131,6 +131,10 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         self._try_name = ""
         self._looks_key, self._looks_token = None, 0
         self._film_wanted = None         # photo asked for while another was loading
+        self.ahead_timer = QtCore.QTimer(self)
+        self.ahead_timer.setSingleShot(True)
+        self.ahead_timer.setInterval(400)
+        self.ahead_timer.timeout.connect(self._read_ahead)
         self._before_cache = (None, None)
         self.bridge = Bridge()
         self.bridge.message.connect(self._on_message)
@@ -658,10 +662,18 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         wanted, self._film_wanted = self._film_wanted, None
         if wanted is not None:
             QtCore.QTimer.singleShot(0, lambda: self.load(wanted[0], fresh=wanted[1]))
-        elif new_photo and self.tool == "crop" and not self.crop_mode and not self.is_video():
-            self.toggle_crop(True)
+        elif new_photo:
+            self.ahead_timer.start()
+            if self.tool == "crop" and not self.crop_mode and not self.is_video():
+                self.toggle_crop(True)
         if self.isVisible() and not isinstance(QtWidgets.QApplication.focusWidget(), QtWidgets.QLineEdit):
             self.canvas.setFocus()
+
+    def _read_ahead(self):
+        """The photo is shown and nothing else is going on: decode the one that probably comes next."""
+        path = self.film.neighbour()
+        if path and self.isVisible() and not self.loading and not self.closing:
+            self.prefetch(path)
 
     def _open_from_film(self, path):
         self.film.show_photo(path)                # marked at once, also while another is being read
@@ -1319,7 +1331,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                "export": lambda: self.show_tool("export"), "print": self.print_photo, "undo": self.undo, "redo": self.redo,
                "copy": self.copy_settings, "paste": self.paste_settings, "pick": self.toggle_pick,
                "split": self.split_chk.toggle, "clipping": self.clip_chk.toggle, "full_screen": self.view_large,
-               "previous": lambda: self.film.step(-1), "next": lambda: self.film.step(1),
+               "previous": lambda: self.film.step(-1), "next": lambda: self.film.step(1), "filmstrip": self.film.toggle,
                "split_left": lambda: self.canvas.set_divider(self.canvas.divider - 0.02),
                "split_right": lambda: self.canvas.set_divider(self.canvas.divider + 0.02),
                }.get(do.partition(".")[2])

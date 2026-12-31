@@ -1005,7 +1005,7 @@ def _():
         lib.open_folder(d)
         wait(lambda: len(getattr(lib, "entries", [])) == 4 and lib.entries[0]["path"] == d / "P0.jpg", "read")
         dv.load(d / "P1.jpg")
-        wait(lambda: not dv.loading and dv.src is not None and dv.film.list.count() == 4, "opened")
+        wait(lambda: not dv.loading and dv.src is not None and len(dv.film.entries()) == 4, "opened")
         dv._slider_moved("hue", 33, False)                         # not saved yet when the rename starts
         dv.hold_settings(dv._snapshot(), d / "P2.jpg")
         w.clean.add_paths([str(d / "P1.jpg")])
@@ -13488,6 +13488,120 @@ def _():
         for x in list(ML.store().lenses):
             ML.store().delete(x["id"])
         core.save_state({"library_sort": "", "library_sort_backwards": False, "library_lens_bar": False})
+        w.server.close()
+        w.close()
+        w.deleteLater()
+
+
+@check("filmstrip: follows the Library's order, filters and albums, else the folder; decodes the next photo; size, hiding")
+def _():
+    try:
+        from PySide6 import QtCore, QtTest, QtWidgets
+    except ImportError as e:
+        raise _Skip(f"not installed here: {e}")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import albums as AL, core, filmstrip as FS, library as LB
+    from unveil.app import MainWindow
+    d, other = TMP / "film", TMP / "film2"
+    fs = [d / f"{n}.jpg" for n in "abcde"]
+    for i, f in enumerate([*fs, other / "x.jpg", other / "y.jpg"]):
+        f.parent.mkdir(exist_ok=True)
+        cv2.imwrite(str(f), scene(300, 200, 800 + i))
+    LB.tags().set(fs[:3], "720")
+    LB.write_sidecar(fs[2], rating=4)
+    LB.write_sidecar(other / "y.jpg", rating=-1)
+    w = MainWindow()
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    try:
+        lib, dv, film = w.library, w.develop, w.develop.film
+        w.resize(1100, 760)
+        w.show()
+        shown = lambda: "".join(Path(e["path"]).stem for e in film.entries())  # noqa: E731
+        opened = lambda f: wait(lambda: not dv.loading and dv.src is not None and dv.src_info["path"] == str(f), f"open {f}")  # noqa: E731
+        lib.show_box.setCurrentIndex(0)
+        lib.sort_by("")
+        lib.open_folder(d)
+        wait(lambda: len(getattr(lib, "entries", [])) == 5 and "lens" in lib.entries[-1], "read")
+        lib.sort_by("rating")
+        ahead = []
+        dv.prefetch = lambda p: ahead.append(Path(p).stem)
+        w.open_in_develop(str(fs[0]))
+        opened(fs[0])
+        assert shown() == "cabde" and film._index() == 1, shown()
+        assert film.title.text() == "film, by rating" and film.count.text() == "2 of 5"
+        assert [e["rating"] for e in film.entries()][0] == 4 and film.entries()[0]["tag"] == "720"
+        wait(lambda: ahead == ["b"], "the next one")
+        dv.setFocus()
+        QtTest.QTest.keyClick(dv, QtCore.Qt.Key_Left)
+        opened(fs[2])
+        wait(lambda: ahead[1:] == ["a"], "the way back, but nothing is before the first")
+        assert not film.prev_btn.isEnabled() and film.next_btn.isEnabled()
+        wait(lambda: all(e["path"] in film.thumbs for e in film.entries()), "pictures")
+        assert not film.list.grab().toImage().isNull()
+        # the Library shows less, then the open photo isn't among them
+        lib.lens_bar.choice.on["filter"] = {"720"}
+        lib.refresh()
+        wait(lambda: shown() == "cab", "filtered")
+        assert "3 of 5 photos shown in the Library" in film.title.text() and film._index() == 0
+        lib.lens_bar.choice.hide["filter"] = True
+        lib.refresh()
+        wait(lambda: shown() == "de", "without it")
+        assert film._index() == -1 and film.count.text() == "2 photos" and film.next_btn.isEnabled()
+        film.step(1)
+        opened(fs[3])
+        lib.lens_bar.choice.clear()
+        lib.lens_bar.choice.hide["filter"] = False
+        lib.sort_by("")
+        # an edit and a tag show at once
+        wait(lambda: shown() == "abcde", "all")
+        dv._slider_moved("hue", 20, False)
+        dv.flush_settings()
+        wait(lambda: film.entries()[3]["edited"], "edited")
+        lib._select_rows([4])
+        lib.set_tag("590")
+        wait(lambda: film.entries()[4]["tag"] == "590", "tagged")
+        # an album, in its own order
+        lib.open_album(AL.store().create("film", [str(fs[4]), str(fs[3])]))
+        wait(lambda: shown() == "ed", "album")
+        assert film.title.text() == "film"
+        # a photo from elsewhere: its folder, with the stars that are read after it
+        dv.load(other / "x.jpg")
+        opened(other / "x.jpg")
+        wait(lambda: shown() == "xy" and film.entries()[1]["rating"] == -1, "folder")
+        lib.refresh()
+        app.processEvents()
+        QtTest.QTest.qWait(250)
+        assert shown() == "xy", "the Library's album took its place"
+        # size and hiding
+        film._drag(500)
+        film._keep_height()
+        assert film.list.height() == FS.HIGHEST and core.load_state()["filmstrip_height"] == FS.HIGHEST
+        film._drag(-500)
+        film._keep_height()
+        assert film.list.height() == FS.LOWEST
+        dv.setFocus()
+        QtTest.QTest.keyClick(dv, QtCore.Qt.Key_F6)
+        wait(lambda: film.height() < 40, "smaller")
+        assert film.row.isHidden() and core.load_state()["filmstrip_open"] is False
+        film.toggle()
+        assert not film.row.isHidden()
+        # thousands of photos
+        many = [dict(film.entries()[0], path=f"/m/{i}.jpg", key=f"/m/{i}.jpg") for i in range(20000)]
+        t0 = time.time()
+        film._fill(many, "many")
+        film.current = film.list.current = "/m/19999.jpg"
+        film._show_current()
+        film._want_visible()
+        assert time.time() - t0 < 1.5, f"{time.time() - t0:.1f} s for 20000 photos"
+        assert "/m/19999.jpg" in film.loader.pending and "/m/5.jpg" not in film.loader.pending
+    finally:
+        core.save_state({"library_sort": "", "filmstrip_height": FS.USUAL, "filmstrip_open": True})
         w.server.close()
         w.close()
         w.deleteLater()

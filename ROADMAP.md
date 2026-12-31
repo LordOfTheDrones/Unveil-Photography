@@ -74,7 +74,8 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 
 Not part of the parity goal. Kept here so they aren't lost; no order or date.
 
-- [ ] Albums: step through the open album in Develop's filmstrip, which shows the photo's folder now, and put an album's photos in your own order
+- [x] Develop's filmstrip follows the Library: its order, filters, search and albums; stars, filter tags, adjustable size, and the next photo decoded ahead (M, asked for by Nemo, 1.43)
+- [ ] Albums: put an album's photos in your own order by dragging
 - [x] MIDI controller support
 - [x] Slideshow
 - [x] Maps: photos where they were taken, and placing photos by hand (M)

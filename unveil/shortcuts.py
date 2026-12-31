@@ -81,6 +81,7 @@ ACTIONS = [
     Action("develop.clipping", "develop", "Clipping", ("J",)),
     Action("develop.previous", "develop", "Previous photo", ("Left",)),
     Action("develop.next", "develop", "Next photo", ("Right",)),
+    Action("develop.filmstrip", "develop", "Show or hide the filmstrip", ("F6",)),
     Action("develop.full_screen", "develop", "Full screen", ("F11",)),
 
     Action("paint.smaller", "paint", "Smaller brush or spot", ("[",)),

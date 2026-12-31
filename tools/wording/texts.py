@@ -31,7 +31,7 @@ GROUPS = [
     ("Compare and slideshow", "unveil/compare unveil/slideshow unveil/slides"),
     ("Clean", "unveil/clean_tab unveil/cleaner_logic unveil/fixes unveil/training unveil/train_bar unveil/leakmaps engine/ir_fixes unveil/dustmap engine/ir_hotpixel_fix"),
     ("Review", "unveil/review_tab unveil/review_util engine/ir_focus"),
-    ("Develop", "unveil/develop_tab unveil/develop_common unveil/develop_layout unveil/develop_panels "
+    ("Develop", "unveil/develop_tab unveil/develop_common unveil/develop_layout unveil/develop_panels unveil/filmstrip "
      "unveil/develop_edits unveil/develop_store unveil/develop_tools unveil/develop_video unveil/edit_history "
      "unveil/hdr_view unveil/widgets unveil/grade_widgets unveil/video"),
     ("Develop: Look", "unveil/develop_look unveil/recipe engine/ir_color engine/ir_film engine/ir_ndvi engine/ir_grade"),
