@@ -1,0 +1,23 @@
+# Once: takes the key that signs the Android app out of this branch's cache, before GitHub deletes it,
+# and shows it encrypted with the password in UNVEIL_KEY_PASSWORD. Nothing else is shown.
+name: Keep the signing key
+on:
+  push:
+    branches: [claude/project-thread-uv1yyh]
+    paths: ['.github/workflows/keep-key.yml']
+permissions:
+  contents: read
+jobs:
+  keep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache/restore@v5
+        with: {path: ~/unveil-test.keystore, key: unveil-test-key-2, fail-on-cache-miss: true}
+      - name: Lock it
+        env:
+          UNVEIL_KEY_PASSWORD: ${{ secrets.UNVEIL_KEY_PASSWORD }}
+        run: |
+          bash .github/key.sh lock ~/unveil-test.keystore "$RUNNER_TEMP/locked"
+          echo "LOCKED KEY"; cat "$RUNNER_TEMP/locked"; echo "END"; sha256sum < "$RUNNER_TEMP/locked"
