@@ -23,6 +23,13 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.46
+  Clean takes the hotspot out of dark parts too
+  - A hotspot is stray light on top of the picture, so it shows most on dark things in the middle, such as a
+    tree trunk or a dark cloud. Clean now takes that light away instead of darkening everything by the
+    same percentage, which left dark parts a little blue. Your flat fields stay as they are.
+  - Photos you cleaned before keep their look. Clean them again if you want the difference.
+
 New in 1.41
   Hotspots without a flat field that fits exactly
   - Clean tries the nearest flat field for the same camera, lens and filter: up to 2 stops and about a third
