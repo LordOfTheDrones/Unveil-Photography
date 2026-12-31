@@ -153,7 +153,8 @@ One pass over what feels slow in the whole program, measured on Windows before a
 - [ ] The rest of Develop: the tone equalizer, single colours, protecting skin, lens correction (L)
 - [ ] The Library: folders, ratings and keywords (L)
 - [ ] Saving as TIFF or HDR, and more than one photo at once (M)
-- [ ] A signed app with a place to get updates from (S)
+- [x] One permanent key that signs the app, so each version installs over the last one (S)
+- [ ] A place to get updates of the app from (S)
 
 ## Look at later: AI features
 

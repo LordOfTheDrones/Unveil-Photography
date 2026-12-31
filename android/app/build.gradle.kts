@@ -90,9 +90,9 @@ android {
             }
         }
     }
-    buildTypes.getByName("release") { signingConfig = signingConfigs.getByName("debug") }     // until there is a shop to sign for
+    buildTypes.getByName("release") { signingConfig = signingConfigs.getByName("debug") }     // UNVEIL_KEY below, or your own
     testBuildType = "release"                                                                // test what people get
-    System.getenv("UNVEIL_TEST_KEY")?.let { signingConfigs.getByName("debug").storeFile = file(it) }
+    System.getenv("UNVEIL_KEY")?.let { signingConfigs.getByName("debug").storeFile = file(it) }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     sourceSets.getByName("main") {
         assets.srcDir(made.resolve("assets"))

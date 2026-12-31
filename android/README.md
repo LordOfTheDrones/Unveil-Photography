@@ -13,6 +13,7 @@ Smart masks use the PC's AI models: the sky's is in the app, the others are down
   - `src/main/python/rawpy.py` and `src/main/cpp`: LibRaw for Android, in place of rawpy.
 - `tests`: a made-up RAW file, the engine for the screens' tests, and the test on an emulator that compares
   the phone's photos with a computer's.
+- `signing`: the locked key that signs the app, so that a new version installs over the old one.
 
 GitHub builds it (`.github/workflows/android.yml`) and keeps `Unveil.apk` with the run. To build it yourself
 you need the Android SDK and NDK, Java 17 or newer, Gradle 8.14 and Python 3.13:

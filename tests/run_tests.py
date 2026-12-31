@@ -16,9 +16,11 @@ Unveil itself runs it hidden (unveil/self_test.py), with:
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -14023,6 +14025,31 @@ def _():
         w.server.close()
         w.close()
         w.deleteLater()
+
+
+@check("Android signing key: the locked key opens with its password only, and another key is refused")
+def _():
+    script, d = HERE.parent / "android" / "signing" / "key.sh", TMP / "signing"
+    if os.name == "nt" or not script.is_file() or not all(map(shutil.which, ("bash", "openssl", "keytool"))):
+        raise _Skip("needs the android folder, bash, openssl and keytool")
+    d.mkdir()
+    subprocess.run(["keytool", "-genkeypair", "-keystore", "key", "-storepass", "android", "-keypass", "android", "-alias",
+                    "androiddebugkey", "-dname", "CN=test", "-keyalg", "RSA", "-keysize", "2048"], cwd=d, check=True, capture_output=True)
+    shown = subprocess.run(["keytool", "-exportcert", "-keystore", "key", "-storepass", "android", "-alias", "androiddebugkey"],
+                           cwd=d, check=True, capture_output=True).stdout
+    long = "a1B2" * 10
+
+    def run(*a, password=long, ours=hashlib.sha256(shown).hexdigest()):
+        r = subprocess.run(["bash", str(script), *a], cwd=d, capture_output=True, text=True,
+                           env=dict(os.environ, UNVEIL_KEY_PASSWORD=password, UNVEIL_KEY_SHA256=ours))
+        assert long not in r.stdout + r.stderr
+        return r.returncode == 0
+    assert not run("lock", "key", "locked", password="short") and not run("lock", "key", "locked", ours="0" * 64)
+    assert run("lock", "key", "locked") and run("unlock", "locked", "again", password=long + "\n")
+    assert (d / "again").read_bytes() == (d / "key").read_bytes() != (d / "locked").read_bytes()
+    for password in ("", long[:-1]):
+        assert not run("unlock", "locked", "wrong", password=password) and not (d / "wrong").exists()
+    assert not run("unlock", "locked", "wrong", ours="0" * 64) and not (d / "wrong").exists()
 
 
 def main():

@@ -21,14 +21,15 @@ jobs:
         with: {gradle-version: '8.14.3', cache-disabled: true}
       - uses: actions/setup-python@v6
         with: {python-version: '3.13'}
-      # Android only updates an app that was signed with the same key: keep the one made in the first run
-      - uses: actions/cache@v5
-        with: {path: ~/unveil-test.keystore, key: unveil-test-key-2}
-      - name: Make the key, the first time
+      # Android only updates an app that was signed with the same key: see android/signing/README.md.
+      # A copy of this repository has no password for it, and signs with a key of its own.
+      - name: Unlock the key that signs the app
+        if: github.repository == 'LordOfTheDrones/Unveil-Photography'
+        env:
+          UNVEIL_KEY_PASSWORD: ${{ secrets.UNVEIL_KEY_PASSWORD }}
         run: |
-          [ -f ~/unveil-test.keystore ] || keytool -genkeypair -keystore ~/unveil-test.keystore -storepass android \
-            -keypass android -alias androiddebugkey -dname "CN=Unveil test" -keyalg RSA -keysize 2048 -validity 10000
-          echo "UNVEIL_TEST_KEY=$HOME/unveil-test.keystore" >> "$GITHUB_ENV"
+          bash android/signing/key.sh unlock android/signing/unveil.keystore.locked "$RUNNER_TEMP/unveil.keystore"
+          echo "UNVEIL_KEY=$RUNNER_TEMP/unveil.keystore" >> "$GITHUB_ENV"
       - name: Build
         working-directory: android
         run: gradle --no-daemon --console=plain :app:assembleRelease
