@@ -38,6 +38,7 @@ from . import shortcuts as SC
 from . import slideshow as SS
 from .core import F, H
 from ir_files import plain_reason
+from .culling import LookPage
 from .date_list import DateList
 from .filmstrip import norm
 from .keyword_panel import KeywordPanel
@@ -256,6 +257,9 @@ class LibraryTab(QtWidgets.QWidget):
         self.middle = QtWidgets.QStackedWidget()
         self.middle.addWidget(self.grid)
         self.middle.addWidget(self.map_page)
+        self.look_page = LookPage(self)
+        self.look_page.left.connect(lambda: self.show_view("grid"))
+        self.middle.addWidget(self.look_page)
         split.addWidget(self.middle)
 
         area, rl = scroll_panel(340)
@@ -440,7 +444,8 @@ class LibraryTab(QtWidgets.QWidget):
                  ("album", self.album_menu), ("unalbum", self.remove_from_album),
                  ("filters_off", self.lens_bar.switch), ("left", lambda: self.show_side("left")), ("right", lambda: self.show_side("right")),
                  ("larger", lambda: self.step_size(1)), ("smaller", lambda: self.step_size(-1)),
-                 ("people", self.show_people), ("map", lambda: self.show_map(not self.mapped()))]
+                 ("people", self.show_people), ("map", lambda: self.show_map(not self.mapped())), ("grid", lambda: self.show_view("grid")),
+                 ("one", lambda: self.show_view("one")), ("few", lambda: self.show_view("few")), ("zoom", self.look_page.toggle_zoom)]
         for key, fn in keys:
             bind_key(self, f"library.{key}", fn)
 
@@ -812,7 +817,10 @@ class LibraryTab(QtWidgets.QWidget):
         self._size_timer.start()
 
     def step_size(self, way):
-        """One photo fewer or more in a row."""
+        """One photo fewer or more in a row; with large photos: zoom."""
+        if self.looking():
+            self.look_page.zoom_step(way)
+            return
         g = self.grid
         wide, n = g.viewport().width() - 20, g._cols - way
         self.resize_photos(wide // n if n > 0 else 480)
@@ -831,7 +839,9 @@ class LibraryTab(QtWidgets.QWidget):
 
     def _go_on(self, sel):
         """The next photo after a rating, if that is wanted."""
-        if self.look["next"] and len(sel) == 1:
+        if self.look["next"] and len(sel) == 1 and self.looking():
+            self.look_page.step(1)
+        elif self.look["next"] and len(sel) == 1:
             row = next((i for i, e in enumerate(self.view) if e is sel[0]), len(self.view)) + 1
             if row < len(self.view):
                 self.grid.setCurrentRow(row)
@@ -894,6 +904,8 @@ class LibraryTab(QtWidgets.QWidget):
         g = self.grid
         place = (str(self._place()), self._sort, self._backwards)
         y = g.verticalScrollBar().value() if place == self._seen else 0      # another folder or order starts at the top
+        if self._seen and place[0] != self._seen[0] and self.looking():
+            self.show_view("grid")
         self._seen = place
         g.blockSignals(True)
         g.clear()
@@ -928,6 +940,12 @@ class LibraryTab(QtWidgets.QWidget):
             text += f"  |  {self._missing} can't be found"
         self.count_lbl.setText(text)
         self.want_timer.start()
+        if self.looking():
+            e = self.look_page.renew(self.view)
+            if e is None:
+                self.show_view("grid")
+            elif [x["path"] for x in self._selected()] != [e["path"]]:
+                self.select_photo(e)
         self._show_selected()
         self._refresh_map()
         self.viewChanged.emit()
@@ -1042,7 +1060,7 @@ class LibraryTab(QtWidgets.QWidget):
 
     def _prefetch_selected(self):
         sel = self._selected()
-        if len(sel) == 1 and H.is_raw(Path(sel[0]["path"])):
+        if not self.looking() and len(sel) == 1 and H.is_raw(Path(sel[0]["path"])):
             self.prefetchPhoto.emit(str(sel[0]["path"]))
 
     def _show_selected(self):
@@ -1051,6 +1069,8 @@ class LibraryTab(QtWidgets.QWidget):
         self.bottom.show_for(sel[-1] if sel else None)
         if self.mapped():
             self.map_page.set_selected(self._rows(sel))
+        elif self.looking() and len(sel) == 1:
+            self.look_page.follow(sel[0])
         if not sel:
             self.info.setText(SC.fill("Select photos to rate, label and tag them; double-click opens one in Develop. "
                                       "Reject: {library.reject}. Keywords: {library.keywords}. "
@@ -1098,7 +1118,8 @@ class LibraryTab(QtWidgets.QWidget):
         self._show_rating(e.get("rating") or 0)
         small = self._picture_of(str(e["path"]))
         self._big_for, self._big_entry = str(e["path"]), e
-        threading.Thread(target=self._load_big, args=(e,), daemon=True).start()
+        if not self.looking():                        # (it is shown larger there)
+            threading.Thread(target=self._load_big, args=(e,), daemon=True).start()
         if small is not None:
             self.big.set_image(small)
 
@@ -1136,7 +1157,7 @@ class LibraryTab(QtWidgets.QWidget):
 
     def _want_visible(self):
         g = self.grid
-        if not g.count() or self.mapped():
+        if not g.count() or self.middle.currentWidget() is not g:
             return
         scale = scale_for(g.picture_size(), self.devicePixelRatioF())
         for row in reversed(g.rows_between(0, g.viewport().height() + 2 * g.cell().height())):
@@ -1291,6 +1312,7 @@ class LibraryTab(QtWidgets.QWidget):
             if it is not None:
                 self._look(it, e)
         self._show_selected()
+        self.look_page.ratings()
         self.viewChanged.emit()
 
     # ================================================================ lenses
@@ -1887,18 +1909,56 @@ class LibraryTab(QtWidgets.QWidget):
         """Whether the map is shown in place of the thumbnails."""
         return self.middle.currentWidget() is self.map_page
 
+    def looking(self):
+        """Whether one large photo or a few are shown in place of the thumbnails."""
+        return self.middle.currentWidget() is self.look_page
+
     def show_map(self, on):
-        self.map_btn.setChecked(on)
-        self.middle.setCurrentWidget(self.map_page if on else self.grid)
-        if on:
+        self.show_view("map" if on else "grid")
+
+    def show_view(self, name):
+        """"grid", "one" (a large photo), "few" (a few side by side) or "map"."""
+        page, was = self.look_page, self.looking()
+        if name in ("one", "few"):
+            sel = self._in_view_order(self._selected())
+            if was:                                       # from one to the other: the same photos
+                photos, only, e = page.photos, page.only is not None, page.photos[page.at]
+            else:
+                only = len(sel) > 1
+                photos = sel if only else self.view
+                e = photos[0] if only else sel[0] if sel else photos[0] if photos else None
+            if e is None:
+                self.status.emit("There are no photos to show here.")
+                self.bottom.show_view(self._view_name())
+                return
+            self.middle.setCurrentWidget(page)
+            page.open(name == "one", photos, next(i for i, x in enumerate(photos) if x is e), only)
+            self.select_photo(e)
+            page.setFocus(Qt.OtherFocusReason)
+        else:
+            self.middle.setCurrentWidget(self.map_page if name == "map" else self.grid)
+        self.map_btn.setChecked(name == "map")
+        self.bottom.show_view(name)
+        if name == "map":
             self._refresh_map()
             self.map_page.map.setFocus(Qt.OtherFocusReason)
-        else:
+        elif name == "grid":
             sel = self.grid.selectedItems()
             if sel:
                 self.grid.scrollToItem(sel[0])
             self.want_timer.start()
             self.grid.setFocus(Qt.OtherFocusReason)
+            if was:
+                self._show_selected()                     # the panel's own picture
+
+    def _view_name(self):
+        return "map" if self.mapped() else ("one" if self.look_page.one else "few") if self.looking() else "grid"
+
+    def select_photo(self, e):
+        """Select just this one."""
+        it = self.items.get(str(e["path"]))
+        if it is not None:
+            self.grid.setCurrentItem(it, QtCore.QItemSelectionModel.ClearAndSelect)
 
     def _rows(self, entries):
         at = {id(e): i for i, e in enumerate(self.view)}

@@ -7,7 +7,7 @@ from . import library as LB
 from . import library_grid as LG
 from . import library_view as LV
 from .skins import readable
-from .widgets import COLORS, ElideLabel, WrapBar, button, guard_wheel, hbox, hint, set_style, set_tip, tool_button
+from .widgets import COLORS, ElideLabel, WrapBar, button, guard_wheel, hbox, hint, set_icon, set_style, set_tip, tool_button
 
 Qt = QtCore.Qt
 
@@ -22,8 +22,8 @@ class BottomBar(QtWidgets.QWidget):
         self.setAttribute(Qt.WA_StyledBackground, True)
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(12, 6, 12, 6)
-        line = WrapBar((0, 0, 0, 0), 10)
-        line.STRETCH_MIN = 70
+        line = WrapBar((0, 0, 0, 0), 7)
+        line.STRETCH_MIN = 50
         lay.addWidget(line)
 
         self.left_btn = tool_button("panel_left", "Show or hide the folders, albums and dates ({library.left})", lambda: lib.show_side("left"))
@@ -56,13 +56,22 @@ class BottomBar(QtWidgets.QWidget):
         self.count.setProperty("hint", True)
         self.slider = QtWidgets.QSlider(Qt.Horizontal)
         self.slider.setRange(LG.SMALLEST, LG.LARGEST)
-        self.slider.setFixedWidth(130)
+        self.slider.setFixedWidth(100)
         self.slider.setAccessibleName("Size of the photos")
         self.slider.setFocusPolicy(Qt.TabFocus)
         set_tip(self.slider, "How large the photos are ({library.larger}, {library.smaller}, or Ctrl+mouse wheel)")
         guard_wheel(self.slider)
         self.slider.valueChanged.connect(lib.resize_photos)
-        for w in (self.left_btn, hbox(*self.stars, spacing=0), self.reject, hbox(*self.labels.values(), spacing=0),
+        self.views = {}
+        for name, ic, tip in (("grid", "look", "Thumbnails ({library.grid})"), ("one", "large", "One large photo ({library.one})"),
+                              ("few", "few", "Culling: a few photos side by side; Left and Right go on to the next one. With several "
+                                             "selected: only those ({library.few})")):
+            b = self.views[name] = tool_button(ic, tip, lambda name=name: lib.show_view(name), size=18)
+            b.setAccessibleName({"grid": "Thumbnails", "one": "One large photo", "few": "Culling"}[name])
+            b.setCheckable(True)
+            set_icon(b, ic, size=18, on="accent")
+        self.views["grid"].setChecked(True)
+        for w in (self.left_btn, hbox(*self.views.values(), spacing=0), hbox(*self.stars, spacing=0), self.reject, hbox(*self.labels.values(), spacing=0),
                   hbox(hint("Sort", wrap=False), lib.sort_box, lib.sort_btn, spacing=4), self.view_btn):
             line.addWidget(w)
         line.addWidget(self.count, 1)
@@ -89,6 +98,12 @@ class BottomBar(QtWidgets.QWidget):
             b.setChecked(bool(e) and lab in e["labels"])
         for b in (*self.stars, self.reject, *self.labels.values()):
             b.setEnabled(bool(e))
+
+    def show_view(self, name):
+        """Which view is shown: "grid", "one", "few" or "map"."""
+        for k, b in self.views.items():
+            b.setChecked(k == name)
+        self.slider.setEnabled(name == "grid")
 
     def set_size(self, side):
         self.slider.blockSignals(True)

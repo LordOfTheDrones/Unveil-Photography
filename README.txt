@@ -23,6 +23,20 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.45
+  Look at photos large in the Library, and choose the best of a series
+  - Three buttons at the bottom left: thumbnails (G), one large photo (E), and culling (X), which shows 2 to 6 photos side
+    by side in place of the thumbnails.
+  - Left and Right go through the photos. In culling the gold frame moves first, and then the photos move along one by one,
+    so each can be compared with the ones beside it. The next photos are loaded while you look.
+  - Select several photos first to go through only those.
+  - Stars, Reject, labels, tags and keywords work on the photo with the gold frame. With View > Next photo after a rating
+    you can go through a whole folder with only the number keys.
+  - Z switches between the whole photo and 100%, and + and - zoom. Photos side by side zoom together, and the next
+    photo opens at the same place, to compare sharpness.
+  - Esc goes back to the thumbnails, Enter opens the photo in Develop.
+  - Compare shows photos that are made smaller without a grainy look.
+
 New in 1.44
   A Library that works like Darktable's and Lightcraft's
   - Photos as large as you like: the slider at the bottom right, + and -, or Ctrl+mouse wheel. They fill the width, and

@@ -13571,6 +13571,141 @@ def _():
         w.deleteLater()
 
 
+@check("library: one large photo and culling - the arrow keys, ratings, zoom, filters, and only the selected photos")
+def _():
+    try:
+        from PySide6 import QtCore, QtTest, QtWidgets
+    except ImportError as e:
+        raise _Skip(f"not installed here: {e}")
+    QTest, Qt = QtTest.QTest, QtCore.Qt
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import core, culling as CU, widgets as UW
+    from unveil.app import MainWindow
+    assert [CU.window_at(*a) for a in ((0, 0, 3, 9), (2, 0, 3, 9), (3, 0, 3, 9), (4, 4, 3, 9), (8, 4, 3, 9), (1, 0, 3, 2), (5, 7, 3, 9))] \
+        == [0, 0, 1, 4, 6, 0, 5]
+    assert CU.columns(3, 1500, 500) == 3 and CU.columns(3, 850, 700) == 2 and CU.columns(2, 400, 800) == 1 and CU.columns(0, 9, 9) == 1
+    d = TMP / "culling"
+    d.mkdir()
+    for i in range(8):
+        cv2.imwrite(str(d / f"{i}.jpg"), scene(2400, 1600, 500 + i))
+    w = MainWindow()
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    try:
+        lib, page = w.library, w.library.look_page
+        w.resize(1100, 760)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        lib.show_box.setCurrentIndex(0)
+        lib.show_view("one")
+        assert not lib.looking(), "without photos"
+        lib.open_folder(d)
+        wait(lambda: len(getattr(lib, "entries", [])) == 8, "read")
+        lib.sort_by("")
+        page.set_many(3)
+        names = lambda: "".join(c.entry["path"].stem for c in page.cards)  # noqa: E731
+        now = lambda: "".join(e["path"].stem for e in lib._selected())  # noqa: E731
+        loaded = lambda: all(c.pane.small is not None for c in page.cards)  # noqa: E731
+        key = lambda k: QTest.keyClick(page, k)  # noqa: E731
+        lib.select_photo(lib.view[2])
+        QTest.keyClick(lib.grid, Qt.Key_X)
+        assert lib.looking() and names() == "234" and now() == "2" and page.active is page.cards[0] and lib.bottom.views["few"].isChecked()
+        wait(loaded, "loaded")
+        kept = page.cards[1]
+        key(Qt.Key_Right)
+        key(Qt.Key_Right)
+        assert names() == "234" and now() == "4", "the frame moves first"
+        key(Qt.Key_Right)
+        assert names() == "345" and now() == "5" and page.cards[0] is kept, "then the photos, and those that stay aren't loaded again"
+        assert "2" in "".join(Path(p).stem for p in page.ahead), "kept for going back"
+        QTest.mouseClick(page.cards[0].pane, Qt.LeftButton)
+        assert now() == "3" and names() == "345"
+        # ratings: with the keys, the bar and the stars below a photo
+        key(Qt.Key_4)
+        assert lib.view[3]["rating"] == 4 and page.cards[0].stars[3].property("on") and not page.cards[0].stars[4].property("on")
+        page.cards[1].stars[1].click()
+        assert now() == "4" and lib.view[4]["rating"] == 2
+        lib.set_look("next", True)
+        lib.bottom.stars[4].click()
+        assert lib.view[4]["rating"] == 5 and now() == "5"
+        lib.set_look("next", False)
+        # zoom: linked, and it goes along to the next photo
+        wait(loaded, "before zooming")
+        key(Qt.Key_Z)
+        a, b = page.active.pane, page.cards[0].pane
+        assert a.zoom == 1 and b.zoom == 1
+        a.ox, a.oy = 1500, 700
+        a.viewChanged.emit(False)
+        assert abs(b.ox - 1500) < 2
+        at = a.centre()
+        key(Qt.Key_E)
+        assert page.one and names() == "5" and page.active.pane is a and a.zoom == 1
+        key(Qt.Key_Right)
+        wait(lambda: page.active.pane.size_img, "the next one")
+        app.processEvents()
+        assert names() == "6" and page.active.pane.zoom == 1 and abs(page.active.pane.centre()[1] - at[1]) < 0.1, page.active.pane.centre()
+        key(Qt.Key_Minus)
+        assert page.active.pane.zoom == 0.8
+        key(Qt.Key_Z)
+        assert page.active.pane.fit_mode
+        key(Qt.Key_End)
+        key(Qt.Key_Right)
+        assert now() == "7"
+        key(Qt.Key_Home)
+        assert now() == "0"
+        # edited elsewhere while another tab is in front
+        card = page.active
+        wait(loaded, "0")
+        w.tabs.setCurrentWidget(w.settings_tab)
+        assert not page.workers
+        UW.photo_hub().looksChanged.emit([str(d / "0.jpg")])
+        w.tabs.setCurrentWidget(lib)
+        wait(lambda: card.loaded == card.version == 1, "made again")
+        # the filters: another photo when this one goes, the grid when none is left
+        lib.search.setText("3")
+        lib.refresh()
+        assert names() == "3" and now() == "3"
+        lib.search.setText("nothing like it")
+        lib.refresh()
+        assert not lib.looking() and lib.bottom.views["grid"].isChecked()
+        lib.search.setText("")
+        lib.refresh()
+        # only the selected ones
+        lib._select_rows([1, 4, 6, 7])
+        lib.show_view("few")
+        assert names() == "146" and "of 4 selected" in page.note.text() and now() == "1"
+        old = lib.entries
+        lib.load_folder()
+        wait(lambda: lib.entries is not old, "again")
+        assert names() == "146" and page.cards[0].entry is lib.view[1]
+        key(Qt.Key_PageDown)
+        assert now() == "7" and names() == "467"
+        lib.show_map(True)
+        assert lib.mapped() and lib.map_btn.isChecked() and not lib.bottom.views["few"].isChecked()
+        lib.show_view("one")
+        assert not lib.map_btn.isChecked() and names() == "7"
+        key(Qt.Key_Escape)
+        assert not lib.looking() and now() == "7"
+        lib.show_view("one")
+        other = TMP / "culling2"
+        other.mkdir()
+        cv2.imwrite(str(other / "x.jpg"), scene(300, 200, 1))
+        lib.open_folder(other)
+        wait(lambda: len(lib.view) == 1, "another folder")
+        assert not lib.looking(), "another folder starts with its thumbnails"
+        assert lib.bottom.height() < 60, "the bar takes one line in a small window"
+    finally:
+        core.save_state({"library_look": {}, "library_culling": 3})
+        w.server.close()
+        w.close()
+        w.deleteLater()
+
+
 @check("library window: lens and filter buttons, sorting, and both with the search, albums and after a crash")
 def _():
     try:

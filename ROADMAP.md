@@ -71,7 +71,7 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [x] The Library works like Darktable's and Lightcraft's: adjustable thumbnails with clickable stars and marks, headings, a bar with rating, order and size, browsing by date, buttons for camera, stars, label, aperture, focal length and ISO, a second order, going on after a rating, and side panels that hide. (L, asked for by Nemo, 1.44)
 - [ ] Library, later, as in Darktable and Lightcraft: albums that fill themselves from saved filters (smart albums), and saved sets of filter buttons (M)
 - [ ] Library, later: stacks of photos that belong together, such as bursts, opened and closed with a click (M)
-- [ ] Library, later: one large photo in place of the grid, and a culling view with a few side by side that moves along with the arrow keys (M; Compare and Full screen do part of this in their own window)
+- [x] The Library shows one large photo or, for culling, 2 to 6 side by side in place of the thumbnails; the arrow keys, ratings and linked zoom go along to the next photo (M, asked for by Nemo, 1.45)
 - [ ] Library, later: search by value, such as iso:>800 or rating:3; undo for ratings and labels; Darktable's keys for the photo under the mouse (M)
 
 ## Optional extras
