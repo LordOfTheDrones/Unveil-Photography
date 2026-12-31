@@ -1,19 +1,12 @@
 """Parts of the Develop tab's window: the strip of tools at the right edge, the look
-browser (a thumbnail of the photo in every look) and the filmstrip below the photo."""
+browser (a thumbnail of the photo in every look) and the window to paste an edit."""
 from __future__ import annotations
-
-import os
-import threading
-from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
-from . import develop_store as DS
-from . import library as LB
-from . import review_util as RU
-from .widgets import (COLORS, Bridge, Section, ThumbCache, ThumbLoader, accent, button, flat, hbox, hint,
-                      set_icon, set_tip, tool_button)
+from .widgets import (COLORS, Section, accent, button, flat, hbox, hint,
+                      set_icon, set_tip)
 
 Qt = QtCore.Qt
 
@@ -247,45 +240,7 @@ class LookBrowser(QtWidgets.QWidget):
         self.thumbs = {}
 
 
-# ------------------------------------------------------------------ filmstrip
-class _FilmDelegate(QtWidgets.QStyledItemDelegate):
-    def paint(self, p, opt, index):
-        strip = self.parent()
-        r = QtCore.QRectF(opt.rect).adjusted(4, 3, -4, -3)
-        entry = index.data(NAME)
-        p.save()
-        p.setRenderHints(QtGui.QPainter.Antialiasing | QtGui.QPainter.SmoothPixmapTransform, True)
-        path = QtGui.QPainterPath()
-        path.addRoundedRect(r, 3, 3)
-        p.fillPath(path, QtGui.QColor(COLORS["field"]))
-        ic = index.data(Qt.DecorationRole)
-        pm = ic.pixmap(RU.TW, RU.TH) if ic else None
-        if pm is not None and not pm.isNull():
-            dw, dh = pm.width() / pm.devicePixelRatio(), pm.height() / pm.devicePixelRatio()
-            s = max(r.width() / dw, r.height() / dh)
-            w, h = r.width() / s * pm.devicePixelRatio(), r.height() / s * pm.devicePixelRatio()
-            p.setClipPath(path)
-            p.drawPixmap(r, pm, QtCore.QRectF((pm.width() - w) / 2, (pm.height() - h) / 2, w, h))
-            p.setClipping(False)
-        now = strip.current is not None and entry["key"] == strip.current
-        if now or opt.state & QtWidgets.QStyle.State_MouseOver:
-            p.setPen(QtGui.QPen(QtGui.QColor(COLORS["accent"] if now else COLORS["line"]), 3 if now else 1.5))
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(r, 3, 3)
-        if entry["edited"]:
-            p.setPen(QtGui.QPen(QtGui.QColor(COLORS["bg"]), 2))
-            p.setBrush(QtGui.QColor(COLORS["accent"]))
-            p.drawEllipse(r.bottomRight() + QtCore.QPointF(-9, -9), 5, 5)
-        p.restore()
-
-    def sizeHint(self, opt, index):
-        return QtCore.QSize(104, 70)
-
-
-def _norm(p):
-    return os.path.normcase(os.path.abspath(str(p)))
-
-
+# ------------------------------------------------------------------ pasting an edit
 class PasteDialog(QtWidgets.QDialog):
     """Which parts of a copied edit to paste, and onto how many photos. The ticks are remembered."""
 
@@ -342,179 +297,3 @@ class PasteDialog(QtWidgets.QDialog):
     def accept(self):
         core.save_state({"paste_parts": self.parts() + [k for k in self.usual if k not in self.parts()]})
         super().accept()
-
-
-class Filmstrip(QtWidgets.QWidget):
-    """The photos in the open photo's folder. Reads the folder and the thumbnails in the
-    background; a gold dot marks photos with a remembered edit."""
-
-    picked = QtCore.Signal(str)
-
-    def __init__(self):
-        super().__init__()
-        self.setObjectName("strip")
-        self.setAttribute(Qt.WA_StyledBackground, True)
-        self.current = None
-        self.folder = None
-        self.token = 0
-        self.thumbs = ThumbCache(400)
-        self.items = {}
-        self.loader = ThumbLoader(self.thumbs, 1, name="filmstrip-thumbs")
-        self.loader.ready.connect(self._thumb_ready)
-        self.loader.again.connect(lambda: self.isVisible() and self.timer.start())
-        self.bridge = Bridge()
-        self.bridge.message.connect(self._on_message)
-        lay = QtWidgets.QHBoxLayout(self)
-        lay.setContentsMargins(4, 6, 4, 6)
-        lay.setSpacing(2)
-        self.prev_btn = tool_button("prev", "Previous photo ({develop.previous})", lambda: self.step(-1))
-        self.next_btn = tool_button("next", "Next photo ({develop.next})", lambda: self.step(1))
-        self.list = QtWidgets.QListWidget()
-        self.list.setViewMode(QtWidgets.QListView.IconMode)
-        self.list.setFlow(QtWidgets.QListView.LeftToRight)
-        self.list.setWrapping(False)
-        self.list.setMovement(QtWidgets.QListView.Static)
-        self.list.setUniformItemSizes(True)
-        self.list.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
-        self.list.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
-        self.list.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.list.setFixedHeight(84)
-        self.list.setFocusPolicy(Qt.NoFocus)           # the arrow keys belong to the whole tab
-        self.list.setMouseTracking(True)
-        self.list.setStyleSheet("QListWidget { background: transparent; border: none; padding: 0; }")
-        self.list.setItemDelegate(_FilmDelegate(self.list))
-        self.list.current = None
-        self.list.itemClicked.connect(lambda it: self.picked.emit(it.data(NAME)["path"]))
-        self.list.wheelEvent = self._wheel
-        self.list.setAccessibleName("Photos in this folder")
-        self.timer = QtCore.QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(60)
-        self.timer.timeout.connect(self._want_visible)
-        self.list.horizontalScrollBar().valueChanged.connect(lambda _: self.timer.start())
-        lay.addWidget(self.prev_btn)
-        lay.addWidget(self.list, 1)
-        lay.addWidget(self.next_btn)
-        self._buttons()
-
-    def _wheel(self, e):
-        d = e.angleDelta().y() or e.angleDelta().x()
-        sb = self.list.horizontalScrollBar()
-        sb.setValue(sb.value() - d)
-        e.accept()
-
-    def resizeEvent(self, e):
-        self.timer.start()
-        super().resizeEvent(e)
-
-    # --- which photos
-    def show_photo(self, path):
-        """Mark the open photo; its folder is read (again) in the background."""
-        self._mark(path)
-        folder = Path(path).parent
-        if folder != self.folder:
-            self.folder = folder
-            self._fill([])
-        self.token += 1
-        token, pairs = self.token, bool(core.load_state().get("library_pairs", True))
-
-        def work():
-            try:
-                files = LB.list_media(folder)
-                groups = LB.pair_up(files) if pairs else [(f, None) for f in files]
-                out = [{"path": str(a), "key": _norm(a), "twin": _norm(b) if b else None,
-                        "edited": DS.exists(a) or bool(b and DS.exists(b))} for a, b in groups]
-                self.bridge.message.emit("folder", (token, out))
-            except Exception as e:
-                core.alog(f"Develop: couldn't list {folder}: {e}", "warning")
-        threading.Thread(target=work, daemon=True, name="filmstrip-folder").start()
-
-    def _mark(self, path):
-        k = _norm(path)
-        for e in self.entries():
-            if k == e["twin"]:
-                k = e["key"]
-        self.current = self.list.current = k
-        self._show_current()
-
-    def entries(self):
-        return [self.list.item(i).data(NAME) for i in range(self.list.count())]
-
-    def _index(self):
-        return next((i for i, e in enumerate(self.entries()) if e["key"] == self.current), -1)
-
-    def _fill(self, entries):
-        self.list.clear()
-        self.items = {}
-        for e in entries:
-            it = QtWidgets.QListWidgetItem()
-            it.setData(NAME, e)
-            it.setToolTip(Path(e["path"]).name + ("\nEdited" if e["edited"] else ""))
-            it.setData(Qt.AccessibleTextRole, Path(e["path"]).name + (", edited" if e["edited"] else ""))
-            ic = self.thumbs.get(e["path"])
-            if ic is not None:
-                it.setIcon(ic)
-            self.list.addItem(it)
-            self.items[e["path"]] = it
-        self._mark(self.current or "")
-        self.timer.start()
-
-    def _show_current(self):
-        i = self._index()
-        if i >= 0:
-            self.list.scrollToItem(self.list.item(i), QtWidgets.QAbstractItemView.PositionAtCenter)
-        self.list.viewport().update()
-        self._buttons()
-
-    def _buttons(self):
-        i, n = self._index(), self.list.count()
-        self.prev_btn.setEnabled(i > 0)
-        self.next_btn.setEnabled(0 <= i < n - 1)
-
-    def step(self, d):
-        i = self._index()
-        if i >= 0 and 0 <= i + d < self.list.count():
-            self.picked.emit(self.list.item(i + d).data(NAME)["path"])
-
-    def set_edited(self, path, on):
-        k = _norm(path)
-        for i in range(self.list.count()):
-            it = self.list.item(i)
-            e = it.data(NAME)
-            if k in (e["key"], e["twin"]) and e["edited"] != on:
-                it.setData(NAME, dict(e, edited=on))
-                it.setToolTip(Path(e["path"]).name + ("\nEdited" if on else ""))
-
-    # --- thumbnails
-    def _want_visible(self):
-        if not self.isVisible():
-            return
-        vis = self.list.viewport().rect().adjusted(-200, 0, 400, 0)
-        for i in range(self.list.count()):
-            it = self.list.item(i)
-            if vis.intersects(self.list.visualItemRect(it)):
-                e = it.data(NAME)
-                self.loader.want(e["path"], (e["twin"],))
-
-    def showEvent(self, e):
-        self.timer.start()
-        super().showEvent(e)
-
-    def close_strip(self):
-        self.loader.close()
-
-    def _thumb_ready(self, p, img):
-        ic = QtGui.QIcon(QtGui.QPixmap.fromImage(img))
-        for gone in self.thumbs.put(p, ic):
-            if gone in self.items:
-                self.items[gone].setIcon(QtGui.QIcon())
-        if p in self.items:
-            self.items[p].setIcon(ic)
-
-    def _on_message(self, kind, payload):
-        if kind == "folder":
-            token, entries = payload
-            if token == self.token and entries != self.entries():
-                self._fill(entries)
-            else:
-                self._buttons()

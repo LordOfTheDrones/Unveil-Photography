@@ -1007,7 +1007,7 @@ def _():
         lib.open_folder(d)
         wait(lambda: len(getattr(lib, "entries", [])) == 4 and lib.entries[0]["path"] == d / "P0.jpg", "read")
         dv.load(d / "P1.jpg")
-        wait(lambda: not dv.loading and dv.src is not None and dv.film.list.count() == 4, "opened")
+        wait(lambda: not dv.loading and dv.src is not None and len(dv.film.entries()) == 4, "opened")
         dv._slider_moved("hue", 33, False)                         # not saved yet when the rename starts
         dv.hold_settings(dv._snapshot(), d / "P2.jpg")
         w.clean.add_paths([str(d / "P1.jpg")])
@@ -13297,6 +13297,734 @@ def _():
             LN.delete_flat(n)
         for x in list(s.lenses):
             s.delete(x["id"])
+
+
+@check("library view: which lenses and filters are shown or hidden, the numbers on the buttons, and every order")
+def _():
+    from unveil import keywords as KW, lenses as LN, library_view as LV, my_lenses as ML
+    row = lambda n, tag, lens, taken="", rating=0: {  # noqa: E731
+        "path": Path(f"/x/{n}.jpg"), "twin": None, "tag": tag, "lens": lens.lower(), "lens_name": lens, "taken": taken, "rating": rating}
+    es = [row("a", "720", "Big 100mm", "2026:01:03 10:00:00", 2), row("b", "", "Big 50mm", "2026:01:01 10:00:00", -1),
+          row("c", "590", "", "", 5), row("d", "720", "Big 50mm", "2026:01:02 10:00:00")]
+    names = lambda got: "".join(e["path"].stem for e in got)  # noqa: E731
+    order = lambda *a: names(LV.arrange(es, *a))  # noqa: E731
+    assert order(LV.OWN) == "abcd" and order(LV.OWN, True) == "dcba" and order(LV.NAME, True) == "dcba"
+    assert order(LV.TAKEN) == "bdac" and order(LV.TAKEN, True) == "adbc", "without a date comes last, both ways"
+    assert order(LV.FILTER) == "cdab" and order(LV.FILTER, True) == "dacb", "by lens within a filter; not tagged last"
+    assert order(LV.LENS) == "dbac" and order(LV.LENS, True) == "adbc", "50mm before 100mm; by filter within a lens"
+    assert order(LV.RATING) == "cadb" and order(LV.RATING, True) == "bdac" and names(es) == "abcd"
+    assert [k for k, _n in LV.sorts(True)][:2] == [LV.OWN, LV.NAME] and LV.NAME not in dict(LV.sorts(False))
+    c, shown = LV.Choice(), lambda: names(e for e in es if c.allows(e))
+    assert shown() == "abcd" and c.saved() is None and not c
+    c.on["filter"] = {"720"}
+    assert shown() == "ad"
+    assert LV.toggles(es, c, "lens", {}) == [("big 50mm", 1), ("big 100mm", 1), ("", 0)]
+    assert LV.toggles(es, c, "filter", {}) == [("590", 1), ("720", 2), ("", 1)], "a filter's own buttons aren't counted down"
+    c.on["lens"], c.hide["lens"] = {"big 100mm"}, True
+    assert shown() == "d"
+    c.hide["filter"] = True
+    assert shown() == "bc"
+    new = LV.Choice()
+    new.restore(json.loads(json.dumps(c.saved())))
+    assert new.on == c.on and new.hide == c.hide
+    for bad in (None, [], {"lens": 3, "filter": {"on": ["nonsense", 4]}}):
+        new.restore(bad)
+        assert not new
+    c.clear()
+    c.on["lens"], c.hide["lens"] = {""}, False
+    assert shown() == "c"
+    c.hide["lens"] = True
+    assert not c.allows({"tag": ""}), "a photo whose lens isn't read yet"
+    # what is read from a photo
+    d = TMP / "about"
+    d.mkdir()
+    s, meta = ML.store(), {"camera": "Cam", "lens": None, "lens_range": None, "taken": None}
+    fs = [d / f"A{i}.nef" for i in range(4)]
+    for f, m in zip(fs, ({"lens_range": (18.0, 200.0, 3.5, 5.6), "taken": "2026:12:04 10:50:02", "fnumber": 5.63, "iso": 400,
+                                                            "focal": 35.0}, {"lens": "Unknown lens", "iso": "odd"},
+                         {"lens_range": (0.0,) * 4, "taken": "0000:00:00 00:00:00"}, {"lens": "  EF  50mm f/1.8 II "})):
+        f.write_bytes(str(f).encode())
+        os.utime(f, (1.7e9, 1.7e9))
+        LN._META[(str(f), f.stat().st_mtime)] = dict(meta, **m)
+    try:
+        a = [LV.about(f) for f in fs]
+        assert a[0] == {"lens": "18-200-3.5-5.6", "lens_name": "18-200 mm, f/3.5-5.6", "taken": "2026:12:04 10:50:02",
+                        "camera": "Cam", "aperture": 5.6, "focal": 35, "iso": 400}, a[0]
+        assert a[1]["iso"] == 0
+        assert not a[1]["lens"] and not a[2]["lens"] and a[2]["taken"] == time.strftime("%Y:%m:%d %H:%M:%S", time.localtime(1.7e9))
+        assert a[3]["lens_name"] == "EF 50mm f/1.8 II" and LV.about(fs[1], fs[3])["lens"] == a[3]["lens"], "its JPEG says it"
+        assert LV.day(a[0]["taken"]) == "2026-12-04 10:50"
+        s.set([fs[2]], s.put("Soligor 35mm", (35, 35), (2.8, 2.8))["id"])
+        s.put("My Zoom", (18, 200), (3.5, 5.6))
+        assert LV.about(fs[2])["lens_name"] == "Soligor 35mm" and LV.about(fs[0]) == dict(a[0], lens="my zoom", lens_name="My Zoom")
+    finally:
+        for x in list(s.lenses):
+            s.delete(x["id"])
+    e = dict(es[0], keywords=[])
+    assert KW.matches(e, KW.terms("100MM 720")) and not KW.matches(e, KW.terms("50mm"))
+    e.update(lens="x", lens_name="Soligor")
+    assert KW.matches(e, KW.terms("soligor")), "searched in what it was before"
+
+
+@check("library view: headings, a second order, dates, and buttons for camera, stars, label and exposure")
+def _():
+    from unveil import library_view as LV
+    row = lambda n, tag, taken, rating, labels, f, iso, cam="Cam": {  # noqa: E731
+        "path": Path(f"/x/{n}.jpg"), "twin": None, "tag": tag, "lens": "l", "lens_name": "L", "taken": taken, "rating": rating,
+        "labels": labels, "aperture": f, "iso": iso, "focal": 35, "camera": cam}
+    es = [row("a", "720", "2026:01:03 10:00:00", 2, ["red", "blue"], 8, 100), row("b", "", "2026:01:03 09:00:00", 5, [], 11, 400),
+          row("c", "590", "2025:12:31 10:00:00", 2, ["blue"], 2.8, 6400, ""), row("d", "720", "", -1, [], 0, 0)]
+    names = lambda got: "".join(e["path"].stem for e in got)  # noqa: E731
+    order = lambda *a: names(LV.arrange(es, *a))  # noqa: E731
+    assert order(LV.TAKEN) == "cbad" and order(LV.TAKEN, False, LV.NAME) == "cabd", "by name within a day"
+    assert order(LV.TAKEN, False, LV.RATING, "year") == "cbad" and order(LV.RATING, False, LV.TAKEN) == "bcad"
+    assert order(LV.APERTURE) == "cabd" and order(LV.ISO, True) == "cbad" and order(LV.LABEL) == "acbd" and order(LV.CAMERA) == "abdc"
+    heads = lambda by, *a: LV.headings(LV.arrange(es, by, False, "", *a), by, *a)  # noqa: E731
+    assert heads(LV.NAME) == [] and heads(LV.OWN) == [] and LV.headings([], LV.TAKEN) == []
+    assert heads(LV.TAKEN) == [(0, "Wednesday 31 December 2025"), (1, "Saturday 3 January 2026"), (3, "No date")]
+    assert heads(LV.TAKEN, "month")[1] == (1, "January 2026") and heads(LV.TAKEN, "year")[0] == (0, "2025")
+    assert heads(LV.RATING) == [(0, "★★★★★"), (1, "★★"), (3, "Rejected")] and heads(LV.ISO)[-1] == (3, "Not recorded")
+    assert heads(LV.APERTURE)[0] == (0, "f/2.8") and heads(LV.FOCAL) == [(0, "21 to 35 mm")] and heads(LV.LABEL)[0] == (0, "Red")
+    assert LV.headings([{"path": Path("q"), "tag": ""}], LV.LENS) == [(0, "Not read yet")] and LV.day_name("2026:02:31") == "31 February 2026"
+    c, shown = LV.Choice(), lambda: names(e for e in es if c.allows(e))
+    assert LV.toggles(es, c, "label", {}) == [("red", 1), ("blue", 2), ("", 2)]
+    assert LV.toggles(es, c, "rating", {}) == [("5", 1), ("2", 2), ("-1", 1)]
+    assert LV.toggles(es, c, "aperture", {}) == [("2.8", 1), ("8", 1), ("11", 1), ("", 1)], "11 after 8"
+    assert LV.words("iso", LV.toggles(es, c, "iso", {})[-2][0])[0] == "ISO 3201 to 12800"
+    c.on["label"] = {"blue"}
+    assert shown() == "ac"
+    c.hide["label"] = True
+    assert shown() == "bd"
+    c.date = "2026:01"
+    assert shown() == "b" and len(c) == 2 and c.reads()
+    assert LV.dates(es, c) == {"2026": 1, "2026:01": 1, "2026:01:03": 1}, "the dates follow the buttons, not the date"
+    c.off = True
+    assert shown() == "abcd"
+    new = LV.Choice()
+    new.restore(json.loads(json.dumps(c.saved())))
+    assert new.off and new.date == "2026:01" and new.on == c.on
+    new.restore({"date": "2026:1", "off": True, "iso": {"on": ["99"]}, "rating": {"on": ["x", "3"]}})
+    assert not new.date and new.on["rating"] == {"3"} and not new.on["iso"] and new.off
+    c.clear()
+    assert shown() == "abcd" and c.saved() is None and not c.off
+    assert list(LV.dates(es, c))[:3] == ["2026", "2026:01", "2026:01:03"]
+
+
+@check("library grid: headings, sizes, the mouse and keys, stars on photos, going on after a rating, and 20,000 photos")
+def _():
+    try:
+        from PySide6 import QtCore, QtGui, QtTest, QtWidgets
+    except ImportError as e:
+        raise _Skip(f"not installed here: {e}")
+    QTest, Qt = QtTest.QTest, QtCore.Qt
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import core, lenses as LN, library as LB, library_grid as LG, review_util as RU
+    from unveil.app import MainWindow
+    d = TMP / "biggrid"
+    d.mkdir()
+    fs = [d / f"{i:02}.jpg" for i in range(12)]
+    for i, f in enumerate(fs):
+        cv2.imwrite(str(f), scene(900, 600, 300 + i))
+        LN._META[(str(f), f.stat().st_mtime)] = {"camera": "Cam", "taken": f"2026:01:0{1 + i // 5} 10:00:{i:02}", "iso": 100 * (i + 1)}
+    w = MainWindow()
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    try:
+        lib, g = w.library, w.library.grid
+        w.resize(1500, 1000)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        lib.show_box.setCurrentIndex(0)
+        lib.resize_photos(200)
+        lib.open_folder(d)
+        wait(lambda: len(getattr(lib, "entries", [])) == 12 and all("lens" in e for e in lib.entries), "read")
+        lib.sort_by("taken")
+        app.processEvents()
+        assert [r for r, _t in g.heads] == [0, 5, 10]
+        spot = lambda i: g.visualItemRect(g.item(i))  # noqa: E731
+        picked = lambda: [i for i in range(g.count()) if g.item(i).isSelected()]  # noqa: E731
+        vp, cols = g.viewport(), g._cols
+        assert 3 <= cols < 5 and spot(5).top() > spot(4).bottom() + LG.HEAD - 2 and spot(5).left() == spot(0).left(), cols
+        assert all(g.indexAt(spot(i).center()).row() == i for i in range(12))
+        assert not any(spot(i).intersects(spot(j)) for i in range(12) for j in range(i))
+        assert vp.width() - spot(cols - 1).right() < 40, "the photos fill the width"
+        # clicking, also from one heading to the next and back
+        click = lambda i, mod=Qt.NoModifier: QTest.mouseClick(vp, Qt.LeftButton, mod, spot(i).center())  # noqa: E731
+        click(cols - 1)
+        click(5, Qt.ShiftModifier)
+        assert picked() == list(range(cols - 1, 6)), picked()
+        click(0, Qt.ShiftModifier)
+        assert picked() == list(range(cols)), picked()
+        click(6, Qt.ControlModifier)
+        assert picked() == [*range(cols), 6]
+        QTest.mouseClick(vp, Qt.LeftButton, Qt.NoModifier, QtCore.QPoint(60, spot(5).top() - 15))
+        assert picked() == [5, 6, 7, 8, 9], "a heading selects its photos"
+        QTest.mouseClick(vp, Qt.LeftButton, Qt.ControlModifier, QtCore.QPoint(60, spot(0).top() - 15))
+        assert picked() == list(range(10))
+        # the arrow keys
+        g.setFocus()
+        click(4)
+        QTest.keyClick(g, Qt.Key_Right)
+        assert picked() == [5]
+        QTest.keyClick(g, Qt.Key_Up)
+        assert picked() == [4 // cols * cols], picked()
+        QTest.keyClick(g, Qt.Key_Down)
+        QTest.keyClick(g, Qt.Key_Left, Qt.ShiftModifier)
+        assert picked() == [4, 5]
+        QTest.keyClick(g, Qt.Key_End)
+        assert picked() == [11] and vp.rect().contains(spot(11).center())
+        QTest.keyClick(g, Qt.Key_PageUp)
+        QTest.keyClick(g, Qt.Key_Home)
+        assert picked() == [0] and g.verticalScrollBar().value() == 0
+        QTest.keyClick(g, Qt.Key_A, Qt.ControlModifier)
+        assert len(picked()) == 12
+        # a rubber band from an empty place
+        a, b = QtCore.QPoint(vp.width() - 2, spot(0).top() + 5), spot(1).center()
+        QTest.mousePress(vp, Qt.LeftButton, Qt.NoModifier, a)
+        for at in (a - QtCore.QPoint(30, 0), b, b + QtCore.QPoint(1, 1)):
+            QtWidgets.QApplication.sendEvent(vp, QtGui.QMouseEvent(QtCore.QEvent.MouseMove, QtCore.QPointF(at), vp.mapToGlobal(
+                QtCore.QPointF(at)), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+        QTest.mouseRelease(vp, Qt.LeftButton, Qt.NoModifier, b)
+        assert picked() == list(range(1, cols)), picked()
+        # stars on a photo: for itself, or for all that are selected
+        star = lambda i, n: QTest.mouseClick(vp, Qt.LeftButton, Qt.NoModifier, QtCore.QPoint(  # noqa: E731
+            spot(i).left() + 8 + LG.STAR * n - 7, spot(i).bottom() - 12))
+        ratings = lambda: [e["rating"] for e in lib.view]  # noqa: E731
+        star(7, 4)
+        assert ratings()[7] == 4 and sum(ratings()) == 4 and picked() == list(range(1, cols)), ratings()
+        assert LB.read_sidecar(lib.view[7]["path"])[0] == 4
+        star(7, 4)
+        assert not any(ratings())
+        star(1, 2)
+        assert ratings()[:cols] == [0] + [2] * (cols - 1)
+        # going on to the next photo
+        lib.set_look("next", True)
+        click(5)
+        QTest.keyClick(g, Qt.Key_3)
+        assert ratings()[5] == 3 and picked() == [6]
+        lib.bottom.reject.click()
+        assert ratings()[6] == -1 and picked() == [7] and not lib.bottom.reject.isChecked()
+        lib.set_look("next", False)
+        lib.bottom.labels["red"].click()
+        assert lib.view[7]["labels"] == ["red"] and lib.bottom.labels["red"].isChecked() and picked() == [7]
+        # larger and smaller: sharper pictures, and the photo stays in sight
+        for want in (1, 3):
+            side = {1: 120, 3: 400}[want]
+            lib.resize_photos(side)
+            wait(lambda: lib._picture(7) is not None and lib._picture(7).width() == RU.TW * want, f"{side}")
+            assert vp.rect().contains(spot(7).center()) and spot(7).width() >= side and lib.bottom.slider.value() == side
+        cols = g._cols
+        QTest.keyClick(g, Qt.Key_Minus)
+        assert g._cols == cols + 1
+        QTest.keyClick(g, Qt.Key_Plus)
+        assert g._cols == cols
+        wait(lambda: core.load_state().get("library_size") == g.side, "the size is remembered")
+        g.grab()
+        # a date, the headings, and the sides
+        lib.dates._click(lib.dates.items["2026:01:02"], 0)
+        assert len(lib.view) == 5 and lib.dates.all_btn.isVisibleTo(lib) and "2026:01:01" in lib.dates.items
+        kept = json.loads(json.dumps(lib.open_work()))
+        lib.lens_bar.switch()
+        assert len(lib.view) == 12 and "off for now" in lib.count_lbl.text()
+        lib.lens_bar.switch()
+        lib.dates._click(lib.dates.items["2026:01:02"], 0)
+        assert len(lib.view) == 12 and lib.open_work() is None and kept["choice"]["date"] == "2026:01:02"
+        lib.lens_bar.show_row("iso", True)
+        lib.show_lens_bar(True)
+        assert [b.text() for b in lib.lens_bar.buttons["iso"].values()] == ["Up to ISO 200  2", "ISO 201 to 800  6", "ISO 801 to 3200  4"]
+        lib.lens_bar.buttons["iso"]["0"].click()
+        assert len(lib.view) == 2
+        lib.lens_bar.show_row("iso", False)
+        assert len(lib.view) == 12, "a choice that nobody can see"
+        lib.set_look("heads", False)
+        assert not g.heads and spot(0).top() < 20
+        assert [a.text() for a in lib.bottom.menu().actions()][0] == "Headings between groups" and lib.lens_bar.menu().actions()
+        wide = g.width()
+        lib.show_side("left")
+        lib.show_side("right")
+        wait(lambda: g.width() > wide + 400, "the sides")
+        lib.show_side("left")
+        lib.show_side("right")
+        # a great many
+        lib.set_look("heads", True)
+        lib.resize_photos(110)
+        base = lib.entries[0]
+        lib.entries = [dict(base, path=Path(f"/none/{i}.jpg"), taken=f"2026:{i % 12 + 1:02}:{i % 28 + 1:02} 10:00:00") for i in range(20000)]
+        lib.want_timer.stop()
+        lib.refresh()
+        assert len(g.heads) > 80
+        t0 = time.time()
+        for i in range(20):
+            g.verticalScrollBar().setValue(g.verticalScrollBar().maximum() * i // 20)
+            g.viewport().grab()
+        g.doItemsLayout()
+        lib.want_timer.stop()
+        assert time.time() - t0 < 6, f"{time.time() - t0:.1f} s"
+    finally:
+        core.save_state({"library_sort": "", "library_look": {}, "library_size": LG.USUAL, "library_filter_rows": [], "library_lens_bar": False,
+                         "library_left_open": True, "library_right_open": True})
+        w.server.close()
+        w.close()
+        w.deleteLater()
+
+
+@check("library: one large photo and culling - the arrow keys, ratings, zoom, filters, and only the selected photos")
+def _():
+    try:
+        from PySide6 import QtCore, QtTest, QtWidgets
+    except ImportError as e:
+        raise _Skip(f"not installed here: {e}")
+    QTest, Qt = QtTest.QTest, QtCore.Qt
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import core, culling as CU, widgets as UW
+    from unveil.app import MainWindow
+    assert [CU.window_at(*a) for a in ((0, 0, 3, 9), (2, 0, 3, 9), (3, 0, 3, 9), (4, 4, 3, 9), (8, 4, 3, 9), (1, 0, 3, 2), (5, 7, 3, 9))] \
+        == [0, 0, 1, 4, 6, 0, 5]
+    assert CU.columns(3, 1500, 500) == 3 and CU.columns(3, 850, 700) == 2 and CU.columns(2, 400, 800) == 1 and CU.columns(0, 9, 9) == 1
+    d = TMP / "culling"
+    d.mkdir()
+    for i in range(8):
+        cv2.imwrite(str(d / f"{i}.jpg"), scene(2400, 1600, 500 + i))
+    w = MainWindow()
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    try:
+        lib, page = w.library, w.library.look_page
+        w.resize(1100, 760)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        lib.show_box.setCurrentIndex(0)
+        lib.show_view("one")
+        assert not lib.looking(), "without photos"
+        lib.open_folder(d)
+        wait(lambda: len(getattr(lib, "entries", [])) == 8, "read")
+        lib.sort_by("")
+        page.set_many(3)
+        names = lambda: "".join(c.entry["path"].stem for c in page.cards)  # noqa: E731
+        now = lambda: "".join(e["path"].stem for e in lib._selected())  # noqa: E731
+        loaded = lambda: all(c.pane.small is not None for c in page.cards)  # noqa: E731
+        key = lambda k: QTest.keyClick(page, k)  # noqa: E731
+        lib.select_photo(lib.view[2])
+        QTest.keyClick(lib.grid, Qt.Key_X)
+        assert lib.looking() and names() == "234" and now() == "2" and page.active is page.cards[0] and lib.bottom.views["few"].isChecked()
+        wait(loaded, "loaded")
+        kept = page.cards[1]
+        key(Qt.Key_Right)
+        key(Qt.Key_Right)
+        assert names() == "234" and now() == "4", "the frame moves first"
+        key(Qt.Key_Right)
+        assert names() == "345" and now() == "5" and page.cards[0] is kept, "then the photos, and those that stay aren't loaded again"
+        assert "2" in "".join(Path(p).stem for p in page.ahead), "kept for going back"
+        QTest.mouseClick(page.cards[0].pane, Qt.LeftButton)
+        assert now() == "3" and names() == "345"
+        # ratings: with the keys, the bar and the stars below a photo
+        key(Qt.Key_4)
+        assert lib.view[3]["rating"] == 4 and page.cards[0].stars[3].property("on") and not page.cards[0].stars[4].property("on")
+        page.cards[1].stars[1].click()
+        assert now() == "4" and lib.view[4]["rating"] == 2
+        lib.set_look("next", True)
+        lib.bottom.stars[4].click()
+        assert lib.view[4]["rating"] == 5 and now() == "5"
+        lib.set_look("next", False)
+        # zoom: linked, and it goes along to the next photo
+        wait(loaded, "before zooming")
+        key(Qt.Key_Z)
+        a, b = page.active.pane, page.cards[0].pane
+        assert a.zoom == 1 and b.zoom == 1
+        a.ox, a.oy = 1500, 700
+        a.viewChanged.emit(False)
+        assert abs(b.ox - 1500) < 2
+        at = a.centre()
+        key(Qt.Key_E)
+        assert page.one and names() == "5" and page.active.pane is a and a.zoom == 1
+        key(Qt.Key_Right)
+        wait(lambda: page.active.pane.size_img, "the next one")
+        app.processEvents()
+        assert names() == "6" and page.active.pane.zoom == 1 and abs(page.active.pane.centre()[1] - at[1]) < 0.1, page.active.pane.centre()
+        key(Qt.Key_Minus)
+        assert page.active.pane.zoom == 0.8
+        key(Qt.Key_Z)
+        assert page.active.pane.fit_mode
+        key(Qt.Key_End)
+        key(Qt.Key_Right)
+        assert now() == "7"
+        key(Qt.Key_Home)
+        assert now() == "0"
+        # edited elsewhere while another tab is in front
+        card = page.active
+        wait(loaded, "0")
+        w.tabs.setCurrentWidget(w.settings_tab)
+        assert not page.workers
+        UW.photo_hub().looksChanged.emit([str(d / "0.jpg")])
+        w.tabs.setCurrentWidget(lib)
+        wait(lambda: card.loaded == card.version == 1, "made again")
+        # the filters: another photo when this one goes, the grid when none is left
+        lib.search.setText("3")
+        lib.refresh()
+        assert names() == "3" and now() == "3"
+        lib.search.setText("nothing like it")
+        lib.refresh()
+        assert not lib.looking() and lib.bottom.views["grid"].isChecked()
+        lib.search.setText("")
+        lib.refresh()
+        # only the selected ones
+        lib._select_rows([1, 4, 6, 7])
+        lib.show_view("few")
+        assert names() == "146" and "of 4 selected" in page.note.text() and now() == "1"
+        old = lib.entries
+        lib.load_folder()
+        wait(lambda: lib.entries is not old, "again")
+        assert names() == "146" and page.cards[0].entry is lib.view[1]
+        key(Qt.Key_PageDown)
+        assert now() == "7" and names() == "467"
+        lib.show_map(True)
+        assert lib.mapped() and lib.map_btn.isChecked() and not lib.bottom.views["few"].isChecked()
+        lib.show_view("one")
+        assert not lib.map_btn.isChecked() and names() == "7"
+        key(Qt.Key_Escape)
+        assert not lib.looking() and now() == "7"
+        lib.show_view("one")
+        other = TMP / "culling2"
+        other.mkdir()
+        cv2.imwrite(str(other / "x.jpg"), scene(300, 200, 1))
+        lib.open_folder(other)
+        wait(lambda: len(lib.view) == 1, "another folder")
+        assert not lib.looking(), "another folder starts with its thumbnails"
+        assert lib.bottom.height() < 60, "the bar takes one line in a small window"
+    finally:
+        core.save_state({"library_look": {}, "library_culling": 3})
+        w.server.close()
+        w.close()
+        w.deleteLater()
+
+
+@check("every name the program uses exists (a button whose code misses one does nothing)")
+def _():
+    import builtins
+    import symtable
+    missing, n = [], 0
+    for f in sorted([*(PROG / "unveil").glob("*.py"), *(PROG / "engine").glob("*.py")]):
+        top = symtable.symtable(f.read_text(encoding="utf-8"), str(f), "exec")
+        have = {x.get_name() for x in top.get_symbols() if x.is_assigned() or x.is_imported() or x.is_namespace()} \
+            | set(dir(builtins)) | {"__file__", "__path__"}
+        todo = [top]
+        used = set()
+        while todo:
+            t = todo.pop()
+            todo += t.get_children()
+            for x in t.get_symbols():
+                if x.is_declared_global() and x.is_assigned():
+                    have.add(x.get_name())
+                if x.is_global() and x.is_referenced() or t is top and x.is_referenced():
+                    used.add((x.get_name(), t.get_name(), t.get_lineno()))
+        n += 1
+        missing += [f"{f.name}: {name} in {where}, line {line}" for name, where, line in used if name not in have]
+    assert n > 50 and not missing, missing
+
+
+@check("library: Import from card opens its window, and copies the photos that are new (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtWidgets
+    except ImportError as e:
+        raise _Skip(f"not installed here: {e}")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import core, library as LB
+    from unveil.app import MainWindow
+    card, dest = TMP / "card" / "DCIM", TMP / "card_into"
+    (card / "100NCD90").mkdir(parents=True)
+    dest.mkdir()
+    for i in range(2):
+        cv2.imwrite(str(card / "100NCD90" / f"C{i}.jpg"), scene(300, 200, 40 + i))
+    old = LB.card_folders, QtWidgets.QMessageBox.question
+    before = core.load_state().get("import_dest")
+    LB.card_folders = lambda: [card / "100NCD90"]
+    QtWidgets.QMessageBox.question = lambda *_a, **_k: QtWidgets.QMessageBox.Yes
+    w = MainWindow()
+    seen = []
+
+    def answer():
+        d = app.activeModalWidget()
+        if d is None:
+            return
+        seen.append(d.windowTitle())
+        edit = next(e for e in d.findChildren(QtWidgets.QLineEdit) if e.isEnabled())
+        edit.setText(str(dest))
+        next(c for c in d.findChildren(QtWidgets.QCheckBox) if "Clean queue" in c.text()).setChecked(False)
+        d.accept()
+    try:
+        w.show()
+        w.tabs.setCurrentWidget(w.library)
+        QtCore.QTimer.singleShot(200, answer)
+        next(b for b in w.library.findChildren(QtWidgets.QPushButton) if b.text().startswith("Import from card")).click()
+        assert seen == ["Import from memory card"], seen
+        t0 = time.time()
+        while len(list(dest.rglob("C*.jpg"))) < 2 or w.library.importing:
+            app.processEvents()
+            time.sleep(0.01)
+            assert time.time() - t0 < 30, "not copied"
+    finally:
+        LB.card_folders, QtWidgets.QMessageBox.question = old
+        core.save_state({"import_dest": before})
+        w.server.close()
+        w.close()
+        w.deleteLater()
+
+
+@check("library window: lens and filter buttons, sorting, and both with the search, albums and after a crash")
+def _():
+    try:
+        from PySide6 import QtCore, QtTest, QtWidgets
+    except ImportError as e:
+        raise _Skip(f"not installed here: {e}")
+    QTest = QtTest.QTest
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import albums as AL, core, lenses as LN, library as LB, my_lenses as ML
+    from unveil.app import MainWindow
+    d = TMP / "lensbar"
+    d.mkdir()
+    fs = [d / f"{n}.jpg" for n in "abcdef"]
+    lens = ["Wide 20mm", "Tele 200mm", "", "Wide 20mm", "Tele 200mm", "Wide 20mm"]
+    for i, f in enumerate(fs):
+        cv2.imwrite(str(f), scene(300, 200, 700 + i))
+        LN._META[(str(f), f.stat().st_mtime)] = {"camera": "Cam", "lens": lens[i], "taken": f"2026:01:0{9 - i} 10:00:00"}
+    LB.tags().set([fs[0], fs[1]], "720")
+    LB.tags().set([fs[3], fs[4]], "590")
+    w = MainWindow()
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    try:
+        lib = w.library
+        bar_ = lib.lens_bar
+        w.resize(1100, 760)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        w.activateWindow()
+        lib.show_box.setCurrentIndex(0)
+        lib.sort_by("")
+        shown = lambda: "".join(e["path"].stem for e in lib.view)  # noqa: E731
+        read = lambda: len(getattr(lib, "entries", [])) == 6 and all("lens" in e for e in lib.entries)  # noqa: E731
+        lib.open_folder(d)
+        wait(read, "read")
+        lib.show_lens_bar(False)
+        QTest.keyClick(lib, QtCore.Qt.Key_F, QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier)
+        assert bar_.isVisible() and lib.lens_btn.isChecked()
+        flt, lns = bar_.buttons["filter"], bar_.buttons["lens"]
+        assert [b.text() for b in flt.values()] == ["590nm  2", "720nm  2", "Not tagged  2"], [b.text() for b in flt.values()]
+        assert [b.text() for b in lns.values()] == ["Tele 200mm  2", "Wide 20mm  3", "No lens recorded  1"]
+        app.processEvents()
+        assert all(bar_.rect().contains(b.mapTo(bar_, b.rect().bottomRight())) for b in (*flt.values(), *lns.values())), "out of sight"
+        same = lns["wide 20mm"]
+        QTest.mouseClick(same, QtCore.Qt.LeftButton)
+        assert shown() == "adf" and flt["720"].text() == "720nm  1" and lib.lens_btn.text() == "Lens and filter (1)"
+        assert bar_.buttons["lens"]["wide 20mm"] is same, "the button that was clicked was made again"
+        flt["720"].click()
+        flt["590"].click()
+        assert shown() == "ad"
+        bar_.modes["filter"].setCurrentIndex(1)
+        bar_.modes["filter"].activated.emit(1)
+        assert shown() == "f" and flt["720"].font().strikeOut() and not flt[""].font().strikeOut()
+        flt[""].click()
+        assert not lib.view and "lens and filter buttons" in lib.count_lbl.text(), lib.count_lbl.text()
+        bar_.clears["filter"].click()
+        assert shown() == "adf" and not bar_.clears["filter"].isVisible()
+        bar_.modes["filter"].setCurrentIndex(0)
+        bar_.modes["filter"].activated.emit(0)
+        lib.search.setText("720")                                 # together with the search
+        lib.refresh()
+        assert shown() == "a"
+        kept = lib.open_work()
+        # the order
+        lib.search.setText("")
+        bar_.clears["lens"].click()
+        assert shown() == "abcdef" and lib.open_work() is None
+        lib.sort_box.setCurrentIndex(lib.sort_box.findData("taken"))
+        lib.sort_box.activated.emit(lib.sort_box.currentIndex())
+        assert shown() == "fedcba" and lib.grid.heads[0] == (0, "Sunday 4 January 2026") and len(lib.grid.heads) == 6
+        lib.sort_btn.click()
+        assert shown() == "abcdef" and core.load_state()["library_sort"] == "taken" and core.load_state()["library_sort_backwards"]
+        lib._select_rows([1])
+        lib.sort_by("lens")
+        assert shown() == "ebdafc" and [e["path"].stem for e in lib._selected()] == ["b"]
+        assert lib.grid.heads == [(0, "Tele 200mm"), (2, "Wide 20mm"), (5, "No lens recorded")]
+        lib.sort_by("filter")
+        assert shown() == "edbafc", shown()
+        # opening it again: in order at once, and what is chosen stays chosen
+        flt["720"].click()
+        old = lib.entries
+        lib.load_folder()
+        wait(lambda: lib.entries is not old, "again")
+        assert all("lens" in e for e in lib.entries) and shown() == "ba", shown()
+        # tagging leaves the photos where they are, and the numbers follow
+        lib._select_rows([0])
+        lib.set_tag("590")
+        assert shown() == "ba" and bar_.buttons["filter"]["590"].text() == "590nm  3"
+        # a lens set by hand
+        s = ML.store()
+        s.set([fs[2]], s.put("Soligor 35mm", (35, 35))["id"])
+        lib._on_message("lenses_set", [str(fs[2])])
+        wait(lambda: "soligor 35mm" in bar_.buttons["lens"], "the lens that was set")
+        assert "" not in bar_.buttons["lens"]
+        lib.find_keyword("soligor")
+        assert shown() == "c" and not bar_.choice, "a search for a keyword looks through all photos"
+        lib.search.setText("")
+        # an album in its own order, or by name
+        id_ = AL.store().create("lens bar", [str(fs[i]) for i in (3, 0, 5)])
+        lib.sort_by("")
+        lib.open_album(id_)
+        wait(lambda: len(lib.entries) == 3 and shown() == "daf", "album")
+        assert lib.sort_box.currentText() == "Album order"
+        lib.sort_by("name")
+        assert shown() == "adf"
+        lib.open_folder(d)
+        wait(lambda: read() and shown() == "abcdef", "folder")
+        assert lib.sort_box.currentText() == "Name"
+        # after a crash
+        lib.show_lens_bar(False)
+        lib.restore_work(json.loads(json.dumps(kept)))
+        old = lib.entries
+        wait(lambda: lib.entries is not old and read(), "restored")
+        wait(lambda: shown() == "a", "restored: " + shown())
+        assert bar_.isVisible() and bar_.buttons["lens"]["wide 20mm"].isChecked()
+        lib.restore_work({"folder": str(d), "show": "Filter: Super Color 590nm"})        # kept by an older Unveil
+        old = lib.entries
+        wait(lambda: lib.entries is not old and shown() == "bde", "older: " + shown())
+    finally:
+        for x in list(ML.store().lenses):
+            ML.store().delete(x["id"])
+        core.save_state({"library_sort": "", "library_sort_backwards": False, "library_lens_bar": False})
+        w.server.close()
+        w.close()
+        w.deleteLater()
+
+
+@check("filmstrip: follows the Library's order, filters and albums, else the folder; decodes the next photo; size, hiding")
+def _():
+    try:
+        from PySide6 import QtCore, QtTest, QtWidgets
+    except ImportError as e:
+        raise _Skip(f"not installed here: {e}")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import albums as AL, core, filmstrip as FS, library as LB
+    from unveil.app import MainWindow
+    d, other = TMP / "film", TMP / "film2"
+    fs = [d / f"{n}.jpg" for n in "abcde"]
+    for i, f in enumerate([*fs, other / "x.jpg", other / "y.jpg"]):
+        f.parent.mkdir(exist_ok=True)
+        cv2.imwrite(str(f), scene(300, 200, 800 + i))
+    LB.tags().set(fs[:3], "720")
+    LB.write_sidecar(fs[2], rating=4)
+    LB.write_sidecar(other / "y.jpg", rating=-1)
+    w = MainWindow()
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    try:
+        lib, dv, film = w.library, w.develop, w.develop.film
+        w.resize(1100, 760)
+        w.show()
+        shown = lambda: "".join(Path(e["path"]).stem for e in film.entries())  # noqa: E731
+        opened = lambda f: wait(lambda: not dv.loading and dv.src is not None and dv.src_info["path"] == str(f), f"open {f}")  # noqa: E731
+        lib.show_box.setCurrentIndex(0)
+        lib.sort_by("")
+        lib.open_folder(d)
+        wait(lambda: len(getattr(lib, "entries", [])) == 5 and "lens" in lib.entries[-1], "read")
+        lib.sort_by("rating")
+        ahead = []
+        dv.prefetch = lambda p: ahead.append(Path(p).stem)
+        w.open_in_develop(str(fs[0]))
+        opened(fs[0])
+        assert shown() == "cabde" and film._index() == 1, shown()
+        assert film.title.text() == "film, by rating" and film.count.text() == "2 of 5"
+        assert [e["rating"] for e in film.entries()][0] == 4 and film.entries()[0]["tag"] == "720"
+        wait(lambda: ahead == ["b"], "the next one")
+        dv.setFocus()
+        QtTest.QTest.keyClick(dv, QtCore.Qt.Key_Left)
+        opened(fs[2])
+        wait(lambda: ahead[1:] == ["a"], "the way back, but nothing is before the first")
+        assert not film.prev_btn.isEnabled() and film.next_btn.isEnabled()
+        wait(lambda: all(e["path"] in film.thumbs for e in film.entries()), "pictures")
+        assert not film.list.grab().toImage().isNull()
+        # the Library shows less, then the open photo isn't among them
+        lib.lens_bar.choice.on["filter"] = {"720"}
+        lib.refresh()
+        wait(lambda: shown() == "cab", "filtered")
+        assert "3 of 5 photos shown in the Library" in film.title.text() and film._index() == 0
+        lib.lens_bar.choice.hide["filter"] = True
+        lib.refresh()
+        wait(lambda: shown() == "de", "without it")
+        assert film._index() == -1 and film.count.text() == "2 photos" and film.next_btn.isEnabled()
+        film.step(1)
+        opened(fs[3])
+        lib.lens_bar.choice.clear()
+        lib.lens_bar.choice.hide["filter"] = False
+        lib.sort_by("")
+        # an edit and a tag show at once
+        wait(lambda: shown() == "abcde", "all")
+        dv._slider_moved("hue", 20, False)
+        dv.flush_settings()
+        wait(lambda: film.entries()[3]["edited"], "edited")
+        lib._select_rows([4])
+        lib.set_tag("590")
+        wait(lambda: film.entries()[4]["tag"] == "590", "tagged")
+        # an album, in its own order
+        lib.open_album(AL.store().create("film", [str(fs[4]), str(fs[3])]))
+        wait(lambda: shown() == "ed", "album")
+        assert film.title.text() == "film"
+        # a photo from elsewhere: its folder, with the stars that are read after it
+        dv.load(other / "x.jpg")
+        opened(other / "x.jpg")
+        wait(lambda: shown() == "xy" and film.entries()[1]["rating"] == -1, "folder")
+        lib.refresh()
+        app.processEvents()
+        QtTest.QTest.qWait(250)
+        assert shown() == "xy", "the Library's album took its place"
+        # size and hiding
+        film._drag(500)
+        film._keep_height()
+        assert film.list.height() == FS.HIGHEST and core.load_state()["filmstrip_height"] == FS.HIGHEST
+        film._drag(-500)
+        film._keep_height()
+        assert film.list.height() == FS.LOWEST
+        dv.setFocus()
+        QtTest.QTest.keyClick(dv, QtCore.Qt.Key_F6)
+        wait(lambda: film.height() < 40, "smaller")
+        assert film.row.isHidden() and core.load_state()["filmstrip_open"] is False
+        film.toggle()
+        assert not film.row.isHidden()
+        # thousands of photos
+        many = [dict(film.entries()[0], path=f"/m/{i}.jpg", key=f"/m/{i}.jpg") for i in range(20000)]
+        t0 = time.time()
+        film._fill(many, "many")
+        film.current = film.list.current = "/m/19999.jpg"
+        film._show_current()
+        film._want_visible()
+        assert time.time() - t0 < 1.5, f"{time.time() - t0:.1f} s for 20000 photos"
+        assert "/m/19999.jpg" in film.loader.pending and "/m/5.jpg" not in film.loader.pending
+    finally:
+        core.save_state({"library_sort": "", "filmstrip_height": FS.USUAL, "filmstrip_open": True})
+        w.server.close()
+        w.close()
+        w.deleteLater()
 
 
 @check("Android signing key: the locked key opens with its password only, and another key is refused")

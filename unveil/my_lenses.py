@@ -251,6 +251,11 @@ def apply(meta, path):
                 fnumber=got.get("fnumber") or meta.get("fnumber"))
 
 
+def says_lens(name):
+    """Is this (lenses.lens_id) a lens, and not what a camera writes when it doesn't know?"""
+    return bool(name and re.search(r"[a-z]{3}|[1-9]", name) and not re.match(r"(unknown|manual|no) ?lens|unknown$", name))
+
+
 def unknown(path):
     """Does a photo not say which lens it was taken with, and wasn't it set? A JPEG of a phone or compact camera
     tells its focal length at least, and isn't counted."""
@@ -258,8 +263,7 @@ def unknown(path):
     if Path(path).suffix.lower() in H.VIDEO_EXTS or store().of(path) is not None:
         return False
     m = LN.meta_for(path) or {}
-    name = LN.lens_id(m)
-    if not m.get("camera") or (name and re.search(r"[a-z]{3}|[1-9]", name) and not re.match(r"(unknown|manual|no) ?lens|unknown$", name)):
+    if not m.get("camera") or says_lens(LN.lens_id(m)):
         return False
     return H.is_raw(Path(path)) or not m.get("focal")
 

@@ -23,6 +23,62 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.45.1
+  - Import from card opens its window again. In 1.44 and 1.45 the button did nothing.
+
+New in 1.45
+  Look at photos large in the Library, and choose the best of a series
+  - Three buttons at the bottom left: thumbnails (G), one large photo (E), and culling (X), which shows 2 to 6 photos side
+    by side in place of the thumbnails.
+  - Left and Right go through the photos. In culling the gold frame moves first, and then the photos move along one by one,
+    so each can be compared with the ones beside it. The next photos are loaded while you look.
+  - Select several photos first to go through only those.
+  - Stars, Reject, labels, tags and keywords work on the photo with the gold frame. With View > Next photo after a rating
+    you can go through a whole folder with only the number keys.
+  - Z switches between the whole photo and 100%, and + and - zoom. Photos side by side zoom together, and the next
+    photo opens at the same place, to compare sharpness.
+  - Esc goes back to the thumbnails, Enter opens the photo in Develop.
+  - Compare shows photos that are made smaller without a grainy look.
+
+New in 1.44
+  A Library that works like Darktable's and Lightcraft's
+  - Photos as large as you like: the slider at the bottom right, + and -, or Ctrl+mouse wheel. They fill the width, and
+    larger ones are loaded sharp.
+  - Each photo shows its name, filter tag, stars, colour label and what has been done with it. Point at a photo and click its
+    stars to rate it, or all the selected photos if it is one of them. Click the same star again for none.
+  - A bar under the photos: stars, Reject and colour labels for the selected photos, the order, and View.
+  - Sorted by date, filter, lens and so on, the photos are under headings. Click a heading to select its photos.
+    View sets headings by day, month or year, or turns them off.
+  - New orders: colour label, camera, aperture, focal length and ISO. View > Then sort by adds a second order,
+    for example by date and within a day by stars.
+  - View > Next photo after a rating: a star, Reject or label key goes on to the next photo.
+  - Dates, under the albums: click a year, month or day to see only its photos, and again for all.
+  - Lens and filter > More buttons: the same for camera, stars, colour label, aperture, focal length and ISO.
+    Show all for now (Ctrl+Shift+L) shows everything without losing what you chose.
+  - F7 hides the folders and F8 the panel on the right. Enter opens the photo in Develop.
+
+New in 1.43
+  A better and faster filmstrip in Develop
+  - It shows the photos as the Library does: in the same order, with the same lenses, filters and search, and also an
+    album. The line above it says what it shows. A photo from elsewhere still shows the photos of its folder.
+  - The next RAW photo is decoded while you look at this one, so going on to it takes a fraction of a second
+    instead of a few seconds.
+  - Stars and the filter tag are on the thumbnails, and rejected photos are faint.
+  - Drag the line above it to make the photos larger or smaller. F6, or the arrow at the right, hides it.
+  - Folders with thousands of photos no longer slow it down.
+
+New in 1.42
+  Find photos by lens and filter in the Library
+  - Lens and filter (Ctrl+Shift+F) opens a strip with a button for every filter tag and every lens of the open
+    folder or album, and how many photos each has. Click one or more to show only those, or choose Hide to
+    leave them out. Filters and lenses work together: 720nm with the 35mm lens, or everything but 590nm.
+    They also work with Show and the search. This replaces the filters that were listed under Show.
+  - Photos without a filter tag or a lens have buttons too, to find what still needs one.
+  - Sort: by name, date taken, filter, lens or rating; the arrow turns the order round. By filter, the photos of
+    a filter are also in order of their lens, and the other way round. An album can keep its own order.
+    Unveil remembers the choice. Compare, Slideshow, Print and Rename follow the order.
+  - The search also finds lenses, such as soligor or "35mm".
+
 New in 1.41
   Hotspots without a flat field that fits exactly
   - Clean tries the nearest flat field for the same camera, lens and filter: up to 2 stops and about a third

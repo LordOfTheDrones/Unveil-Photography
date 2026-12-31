@@ -22,7 +22,7 @@ LINE = 118                                         # the longest line written in
 GROUPS = [
     ("Main window and start-up", "unveil/app unveil/boot unveil/python_screen unveil/pythons unveil/restore_window "
      "unveil/open_work unveil/notify unveil/skin_menu unveil/skins unveil/core Unveil.pyw"),
-    ("Library", "unveil/library_tab unveil/my_lenses unveil/lens_window unveil/library unveil/foldertree unveil/ir_thumbs unveil/batch unveil/batch_dialog "
+    ("Library", "unveil/library_tab unveil/library_view unveil/lens_filter_bar unveil/library_grid unveil/library_bottom unveil/date_list unveil/culling unveil/my_lenses unveil/lens_window unveil/library unveil/foldertree unveil/ir_thumbs unveil/batch unveil/batch_dialog "
      "unveil/edit_copy"),
     ("Library: albums and keywords", "unveil/album_list unveil/albums unveil/keyword_panel unveil/keywords"),
     ("Library: rename", "unveil/rename unveil/rename_dialog"),
@@ -31,7 +31,7 @@ GROUPS = [
     ("Compare and slideshow", "unveil/compare unveil/slideshow unveil/slides"),
     ("Clean", "unveil/clean_tab unveil/cleaner_logic unveil/fixes unveil/training unveil/train_bar unveil/leakmaps engine/ir_fixes unveil/dustmap engine/ir_hotpixel_fix"),
     ("Review", "unveil/review_tab unveil/review_util engine/ir_focus"),
-    ("Develop", "unveil/develop_tab unveil/develop_common unveil/develop_layout unveil/develop_panels "
+    ("Develop", "unveil/develop_tab unveil/develop_common unveil/develop_layout unveil/develop_panels unveil/filmstrip "
      "unveil/develop_edits unveil/develop_store unveil/develop_tools unveil/develop_video unveil/edit_history "
      "unveil/hdr_view unveil/widgets unveil/grade_widgets unveil/video"),
     ("Develop: Look", "unveil/develop_look unveil/recipe engine/ir_color engine/ir_film engine/ir_ndvi engine/ir_grade"),

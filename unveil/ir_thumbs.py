@@ -137,8 +137,8 @@ def _draw(path, settings, long_side):
     return (np.clip(work, 0, 1) * 255 + 0.5).astype(np.uint8), (full_w, full_h)
 
 
-def _cache_file(got, thumb_dir, name=None):
-    """Where a recipe's thumbnail is kept. name: the path the photo had before."""
+def _cache_file(got, thumb_dir, name=None, scale=1):
+    """Where a recipe's thumbnail is kept. name: the path the photo had before. scale: as in RU.thumb_path."""
     src, s = got
     if thumb_dir is None:
         return None
@@ -156,25 +156,19 @@ def _cache_file(got, thumb_dir, name=None):
         lens = ML.store().get(mine["lens"]) if mine else None
         auto += json.dumps([mine, lens and lens["profile"]], sort_keys=True, default=str) if lens else ""
     what = auto + json.dumps([s.get("params"), s.get("steps"), str(_raw_wb(s))], sort_keys=True, default=str)
-    key = f"{os.path.normcase(os.path.abspath(name or src))}|{st.st_size}|{int(st.st_mtime)}|{RU.TW}x{RU.TH}|ir{VERSION}|{what}"
+    key = f"{os.path.normcase(os.path.abspath(name or src))}|{st.st_size}|{int(st.st_mtime)}|{RU.TW * scale}x{RU.TH * scale}|ir{VERSION}|{what}"
     return Path(thumb_dir) / (hashlib.md5(key.encode("utf-8")).hexdigest() + ".jpg")
 
 
-def cached(got, thumb_dir):
+def cached(got, thumb_dir, scale=1):
     """The thumbnail for a recipe if it has been made before, or None."""
-    f = _cache_file(got, thumb_dir)
+    f = _cache_file(got, thumb_dir, scale=scale)
     return RU.read_thumb(f) if f is not None else None
 
 
-def thumbnail(got, thumb_dir):
+def thumbnail(got, thumb_dir, scale=1):
     """The thumbnail for a recipe (uint8 RGB), from the disk cache when it's there."""
-    rgb = cached(got, thumb_dir)
-    if rgb is None:
-        rgb = RU.fit(draw(*got, max(RU.TW, RU.TH) * 2), RU.TW, RU.TH)
-        f = _cache_file(got, thumb_dir)
-        if f is not None:
-            RU.write_thumb(f, rgb)
-    return rgb
+    return RU.make_thumb(lambda long: draw(*got, long), lambda n: _cache_file(got, thumb_dir, scale=n), scale)
 
 
 def sized(path, others=(), long_side=700):

@@ -60,7 +60,7 @@ class CombineTab(QtWidgets.QWidget):
         area.setMaximumWidth(460)
         lay.addWidget(area)
 
-        st = core.load_state().get("combine", {})
+        st = core.load_state().get("combine") or {}
         s = Section("Frames of one scene", key="combine:frames")
         self.edits = {}
         for role, name in CB.ROLE_NAMES.items():

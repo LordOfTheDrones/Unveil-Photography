@@ -7,6 +7,7 @@ import functools
 import os
 import queue
 import threading
+from collections import OrderedDict
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -33,6 +34,7 @@ class Pane(PhotoCanvas):
         super().__init__()
         self.message = "Loading..."
         self.small = self.full = None
+        self._less = None                 # the small copy at the size it was last shown
         self.thumb = None                 # shown, enlarged, until the small copy is there
         self.setMinimumSize(120, 90)
         self.viewChanged.connect(lambda _quick: self.refresh())
@@ -89,6 +91,8 @@ class Pane(PhotoCanvas):
             w, h = self.size_img
             x0, y0 = self.to_screen(0, 0)
             whole = QtCore.QRectF(x0, y0, w * self.zoom, h * self.zoom)
+            if img is self.small:
+                img = self._shrunk(whole.size() * self.devicePixelRatioF())
             part = whole.intersected(QtCore.QRectF(self.rect()))
             sx, sy = img.width() / whole.width(), img.height() / whole.height()
             p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, sx * self.devicePixelRatioF() > 0.5)
@@ -107,6 +111,15 @@ class Pane(PhotoCanvas):
             p.setPen(QtGui.QColor(COLORS["photo_text"]))
             p.drawText(self.rect(), Qt.AlignCenter | Qt.TextWordWrap, self.message)
         p.end()
+
+    def _shrunk(self, size):
+        """The small copy at the size it is shown, if that is much smaller: drawn straight, its grain would stand out."""
+        if size.width() > 0.75 * self.small.width():
+            return self.small
+        key = (self.small.cacheKey(), round(size.width()), round(size.height()))
+        if self._less is None or self._less[0] != key:
+            self._less = key, self.small.scaled(max(1, key[1]), max(1, key[2]), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        return self._less[1]
 
     def _big_enough(self):
         """Use the full-size photo only where the small copy would be soft: shrinking a big
@@ -175,65 +188,40 @@ class Card(QtWidgets.QFrame):
             self.reject_lbl.setVisible(n < 0)
 
 
-class Viewer(QtWidgets.QWidget):
-    """The window. entries: the photos to show ({"path", "twin", "outputs", "rating"}, as in
-    the Library). more: the photos Left / Right step through when one is shown.
+class Panes(QtWidgets.QWidget):
+    """Photos side by side that zoom together: what the window (Viewer) and the Library's own view (culling.py) share.
     rate(entries, n): saves a rating (None: no ratings here)."""
 
-    openInDevelop = QtCore.Signal(str)
     _loaded = QtCore.Signal(object, int, str, object, object)
-    keys_place = "viewer"                            # its shortcuts, in shortcuts.py
+    KEEP = 1                                 # pictures kept for photos that aren't shown now
 
-    def __init__(self, entries, more=(), rate=None, parent=None):
-        super().__init__(parent, Qt.Window)
-        self.setAttribute(Qt.WA_DeleteOnClose, True)
-        self.setObjectName("panel")
-        self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setWindowTitle("Compare photos" if len(entries) > 1 else "Photo")
-        self.more, self._rate = list(more), rate
+    def __init__(self, rate=None, parent=None, flags=Qt.WindowFlags()):
+        super().__init__(parent, flags)
+        self._rate = rate
         self.cards, self.active = [], None
         self.shift = {}                      # card -> how far its view is from the others' (0..1 of the photo)
         self.closed = False
         self.q = queue.PriorityQueue()
         self.count = 0
-        self.ahead = {}                      # path -> (picture, size) of the next photo, loaded early
+        self.ahead = OrderedDict()           # path -> (picture, size) of the next photos, loaded early
+        self.looks = 0                       # goes up when photos look different
+        self.soon = set()                    # the paths that are worth loading early
+        self.workers = []
         self._loaded.connect(self._on_loaded)
-        lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
-        self.bar = WrapBar((12, 8, 12, 8), 8)
-        self.fit_btn = button("Fit", self.fit, "Show the whole photo ({viewer.fit}, or double-click)")
-        self.full_btn = button("100%", lambda: self.zoom_to(1.0), "Actual size ({viewer.toggle_zoom}, or double-click a spot)")
         self.link_chk = QtWidgets.QCheckBox("Link zoom")
         self.link_chk.setChecked(True)
-        set_tip(self.link_chk, "Zoom and move all photos together ({viewer.link}). Switch it off to line one photo up with the "
-                                 "others, then on again: it keeps its place.")
         self.link_chk.toggled.connect(self._link_toggled)
-        self.note = ElideLabel("")
-        self.note.setProperty("hint", True)
-        self.screen_btn = button("Full screen", self.toggle_screen, "Full screen on or off ({viewer.full_screen})")
-        for w in (self.fit_btn, self.full_btn, self.link_chk):
-            self.bar.addWidget(w)
-        self.bar.addWidget(self.note, 1)
-        self.dev_btn = accent(button("Open in Develop", self._develop, "Edit the photo with the gold frame ({viewer.develop})"))
-        self.close_btn = button("Close", self.close, "Close (Esc)")
-        for w in (self.screen_btn, self.dev_btn, self.close_btn):
-            self.bar.addWidget(w)
-        for w in (self.fit_btn, self.full_btn, self.link_chk, self.screen_btn, self.dev_btn, self.close_btn):
-            w.setFocusPolicy(Qt.NoFocus)     # the keys belong to the photos
-        lay.addWidget(self.bar)
-        self.grid = QtWidgets.QGridLayout()
-        self.grid.setContentsMargins(6, 0, 6, 6)
-        self.grid.setSpacing(6)
-        lay.addLayout(self.grid, 1)
-        self.setFocusPolicy(Qt.StrongFocus)
-        for e in entries[:MOST]:
-            self._add(e)
-        self._arrange()
-        self._activate(self.cards[0])
         photo_hub().looksChanged.connect(self._changed)
-        self.workers = [in_background(functools.partial(self._work, i), self, f"viewer-{i}") for i in range(2)]
-        self.resize(1200, 800)
+
+    def start(self, name):
+        self.closed, self.q = False, queue.PriorityQueue()
+        self.workers = [in_background(functools.partial(self._work, i, self.q), self, f"{name}-{i}") for i in range(2)]
+
+    def stop(self):
+        self.closed = True
+        for _t in self.workers:
+            self.q.put((-1, 0, None, 0, "", "", ()))
+        self.workers = []
 
     # ---- the photos
     def _add(self, entry):
@@ -244,77 +232,27 @@ class Viewer(QtWidgets.QWidget):
         self.cards.append(c)
         self.shift[c] = (0.0, 0.0)
         c.asked = set()
-        c.version = 0
+        c.version, c.loaded = 0, None        # which version of its looks is wanted, and which is shown
         self._want(c, "small")
         return c
-
-    def _arrange(self):
-        while self.grid.count():
-            self.grid.takeAt(0)
-        for i in range(4):
-            self.grid.setRowStretch(i, 0)
-            self.grid.setColumnStretch(i, 0)
-        n = len(self.cards)
-        cols = {1: 1, 2: 2, 3: 3, 4: 2}.get(n, 3)
-        for i, c in enumerate(self.cards):
-            self.grid.addWidget(c, i // cols, i % cols)
-            self.grid.setRowStretch(i // cols, 1)
-            self.grid.setColumnStretch(i % cols, 1)
-            c.drop_btn.setVisible(n > 1)
-        self.link_chk.setVisible(n > 1)
-        self._say()
-
-    def _say(self):
-        if len(self.cards) > 1:
-            t = "Drag to move, Ctrl+wheel to zoom"
-        else:
-            i, n = self._place()
-            t = f"{i + 1} of {n}" + SC.fill("  ({viewer.previous} / {viewer.next} for the others)") if n > 1 and i >= 0 else ""
-        self.note.setText(t)
-
-    def _place(self):
-        path = str(self.cards[0].entry["path"])
-        return next((i for i, e in enumerate(self.more) if str(e["path"]) == path), -1), len(self.more)
 
     def _activate(self, card):
         self.active = card
         for c in self.cards:
             c.set_active(c is card and len(self.cards) > 1)
 
-    def drop(self, card=None):
-        card = card or self.active
-        if len(self.cards) < 2 or card not in self.cards:
-            return
-        i = self.cards.index(card)
-        self.cards.remove(card)
-        self.shift.pop(card, None)
-        self.grid.removeWidget(card)
-        card.hide()
-        card.deleteLater()
-        self._arrange()
-        self._activate(self.cards[min(i, len(self.cards) - 1)])
+    def load_ahead(self, entries):
+        """The photos that probably come next, the likeliest first."""
+        self.soon = {str(e["path"]) for e in entries}
+        for e in entries:
+            if str(e["path"]) not in self.ahead:
+                self.count += 1
+                self.q.put((2, self.count, None, 0, "ahead", str(e["path"]), self._others(e)))
 
-    def step(self, d):
-        """The next photo when one is shown; the next frame when several are."""
-        if len(self.cards) > 1:
-            i = self.cards.index(self.active)
-            self._activate(self.cards[(i + d) % len(self.cards)])
-            return
-        i, n = self._place()
-        if i < 0 or not 0 <= i + d < n:
-            return
-        old = self.cards.pop()
-        self.shift.clear()
-        self.grid.removeWidget(old)
-        old.hide()
-        old.deleteLater()
-        self._add(self.more[i + d])
-        self._arrange()
-        self._activate(self.cards[0])
-        if 0 <= i + 2 * d < n:
-            e = self.more[i + 2 * d]
-            self.count += 1
-            self.q.put((2, self.count, None, 0, "ahead", str(e["path"]), self._others(e)))
+    def _keep(self, path, got):
+        self.ahead[path] = got
+        while len(self.ahead) > self.KEEP:
+            self.ahead.popitem(last=False)
 
     # ---- loading: the small copies first, a full-size photo only when zoomed in
     def _want(self, card, what):
@@ -329,24 +267,26 @@ class Viewer(QtWidgets.QWidget):
     def _others(e):
         return [str(o) for o in (e.get("twin"), *(e.get("outputs") or [])) if o]
 
-    def _work(self, number):
+    def _work(self, number, q):
         while True:
-            job = self.q.get()
+            job = q.get()
             stage, _n, card, version, what, path, others = job
-            if self.closed or stage < 0:
+            if self.closed or stage < 0 or q is not self.q:
                 return
             if what == "ahead":
-                if len(self.cards) == 1 and path not in self.ahead:
+                if path in self.soon and path not in self.ahead:
+                    looks = self.looks
                     try:
                         rgb, size = IT.sized(path, others, FIRST)
-                        self.ahead = {path: (np_to_qimage(rgb), size)}
+                        if looks == self.looks:
+                            self._keep(path, (np_to_qimage(rgb), size))
                     except Exception:                # it will say so when it is opened
                         pass
                 continue
             if card not in self.cards or version != card.version:
                 continue
             if what == "full" and number:            # one at a time: a big RAW photo needs much memory
-                self.q.put(job)
+                q.put(job)
                 threading.Event().wait(0.05)
                 continue
             img = size = None
@@ -394,6 +334,7 @@ class Viewer(QtWidgets.QWidget):
                 p.update()
             return
         p.set_pictures(size=size, **{what: img})
+        card.loaded = version
         if what == "small" and self.link_chk.isChecked():
             lead = next((c for c in self.cards if c is not card and c.pane.size_img), None)
             if lead is not None:
@@ -403,7 +344,8 @@ class Viewer(QtWidgets.QWidget):
         """A photo was edited or tagged: show it the new way."""
         same = lambda p: os.path.normcase(os.path.abspath(str(p)))
         names = None if paths is None else {same(p) for p in paths}
-        self.ahead = {}
+        self.ahead.clear()
+        self.looks += 1
         for c in self.cards:
             e = c.entry
             if names is None or names & {same(f) for f in (e["path"], e.get("twin"), *(e.get("outputs") or [])) if f}:
@@ -454,12 +396,122 @@ class Viewer(QtWidgets.QWidget):
     def zoom_to(self, z):
         self.active.pane.set_zoom(z)
 
-    # ---- the rest
     def _rate_card(self, card, n):
         self._activate(card)
         self._rate([card.entry], n)
         card.show_rating()
 
+
+class Viewer(Panes):
+    """The window. entries: the photos to show ({"path", "twin", "outputs", "rating"}, as in
+    the Library). more: the photos Left / Right step through when one is shown."""
+
+    openInDevelop = QtCore.Signal(str)
+    keys_place = "viewer"                            # its shortcuts, in shortcuts.py
+
+    def __init__(self, entries, more=(), rate=None, parent=None):
+        super().__init__(rate, parent, Qt.Window)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.setObjectName("panel")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setWindowTitle("Compare photos" if len(entries) > 1 else "Photo")
+        self.more = list(more)
+        self.start("viewer")
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.bar = WrapBar((12, 8, 12, 8), 8)
+        self.fit_btn = button("Fit", self.fit, "Show the whole photo ({viewer.fit}, or double-click)")
+        self.full_btn = button("100%", lambda: self.zoom_to(1.0), "Actual size ({viewer.toggle_zoom}, or double-click a spot)")
+        set_tip(self.link_chk, "Zoom and move all photos together ({viewer.link}). Switch it off to line one photo up with the "
+                                 "others, then on again: it keeps its place.")
+        self.note = ElideLabel("")
+        self.note.setProperty("hint", True)
+        self.screen_btn = button("Full screen", self.toggle_screen, "Full screen on or off ({viewer.full_screen})")
+        for w in (self.fit_btn, self.full_btn, self.link_chk):
+            self.bar.addWidget(w)
+        self.bar.addWidget(self.note, 1)
+        self.dev_btn = accent(button("Open in Develop", self._develop, "Edit the photo with the gold frame ({viewer.develop})"))
+        self.close_btn = button("Close", self.close, "Close (Esc)")
+        for w in (self.screen_btn, self.dev_btn, self.close_btn):
+            self.bar.addWidget(w)
+        for w in (self.fit_btn, self.full_btn, self.link_chk, self.screen_btn, self.dev_btn, self.close_btn):
+            w.setFocusPolicy(Qt.NoFocus)     # the keys belong to the photos
+        lay.addWidget(self.bar)
+        self.grid = QtWidgets.QGridLayout()
+        self.grid.setContentsMargins(6, 0, 6, 6)
+        self.grid.setSpacing(6)
+        lay.addLayout(self.grid, 1)
+        self.setFocusPolicy(Qt.StrongFocus)
+        for e in entries[:MOST]:
+            self._add(e)
+        self._arrange()
+        self._activate(self.cards[0])
+        self.resize(1200, 800)
+
+    # ---- the photos
+    def _arrange(self):
+        while self.grid.count():
+            self.grid.takeAt(0)
+        for i in range(4):
+            self.grid.setRowStretch(i, 0)
+            self.grid.setColumnStretch(i, 0)
+        n = len(self.cards)
+        cols = {1: 1, 2: 2, 3: 3, 4: 2}.get(n, 3)
+        for i, c in enumerate(self.cards):
+            self.grid.addWidget(c, i // cols, i % cols)
+            self.grid.setRowStretch(i // cols, 1)
+            self.grid.setColumnStretch(i % cols, 1)
+            c.drop_btn.setVisible(n > 1)
+        self.link_chk.setVisible(n > 1)
+        self._say()
+
+    def _say(self):
+        if len(self.cards) > 1:
+            t = "Drag to move, Ctrl+wheel to zoom"
+        else:
+            i, n = self._place()
+            t = f"{i + 1} of {n}" + SC.fill("  ({viewer.previous} / {viewer.next} for the others)") if n > 1 and i >= 0 else ""
+        self.note.setText(t)
+
+    def _place(self):
+        path = str(self.cards[0].entry["path"])
+        return next((i for i, e in enumerate(self.more) if str(e["path"]) == path), -1), len(self.more)
+
+    def drop(self, card=None):
+        card = card or self.active
+        if len(self.cards) < 2 or card not in self.cards:
+            return
+        i = self.cards.index(card)
+        self.cards.remove(card)
+        self.shift.pop(card, None)
+        self.grid.removeWidget(card)
+        card.hide()
+        card.deleteLater()
+        self._arrange()
+        self._activate(self.cards[min(i, len(self.cards) - 1)])
+
+    def step(self, d):
+        """The next photo when one is shown; the next frame when several are."""
+        if len(self.cards) > 1:
+            i = self.cards.index(self.active)
+            self._activate(self.cards[(i + d) % len(self.cards)])
+            return
+        i, n = self._place()
+        if i < 0 or not 0 <= i + d < n:
+            return
+        old = self.cards.pop()
+        self.shift.clear()
+        self.grid.removeWidget(old)
+        old.hide()
+        old.deleteLater()
+        self._add(self.more[i + d])
+        self._arrange()
+        self._activate(self.cards[0])
+        if 0 <= i + 2 * d < n:
+            self.load_ahead([self.more[i + 2 * d]])
+
+    # ---- the rest
     def toggle_screen(self):
         self.setWindowState(self.windowState() ^ Qt.WindowFullScreen)
         on = bool(self.windowState() & Qt.WindowFullScreen)
@@ -506,9 +558,7 @@ class Viewer(QtWidgets.QWidget):
         return True
 
     def closeEvent(self, e):
-        self.closed = True
-        for _t in self.workers:
-            self.q.put((-1, 0, None, 0, "", "", ()))
+        self.stop()
         super().closeEvent(e)
 
 

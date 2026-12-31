@@ -12,7 +12,8 @@ from . import develop_tools as DTL
 from . import batch as BT
 from . import smart_masks as SM
 from .core import C
-from .develop_panels import Filmstrip, LookBrowser, ToolStrip
+from .develop_panels import LookBrowser, ToolStrip
+from .filmstrip import Filmstrip
 from .export_panel import ExportChoices
 from .widgets import (Section, SliderRow, FillSlider, ElideLabel, PhotoCanvas, Toast, WrapBar, accent, button, even,
                       hbox, hint, scroll_panel, set_style, set_tip, title, tool_button)
@@ -107,7 +108,7 @@ class LayoutPart:
         self.zoom_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         bar.addWidget(self.zoom_lbl)
         ll.addWidget(bar)
-        self.film = Filmstrip()
+        self.film = Filmstrip(getattr(self.main, "library", None))
         self.film.picked.connect(self._open_from_film)
         ll.addWidget(self.film)
 
