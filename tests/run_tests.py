@@ -13706,6 +13706,79 @@ def _():
         w.deleteLater()
 
 
+@check("every name the program uses exists (a button whose code misses one does nothing)")
+def _():
+    import builtins
+    import symtable
+    missing, n = [], 0
+    for f in sorted([*(PROG / "unveil").glob("*.py"), *(PROG / "engine").glob("*.py")]):
+        top = symtable.symtable(f.read_text(encoding="utf-8"), str(f), "exec")
+        have = {x.get_name() for x in top.get_symbols() if x.is_assigned() or x.is_imported() or x.is_namespace()} \
+            | set(dir(builtins)) | {"__file__", "__path__"}
+        todo = [top]
+        used = set()
+        while todo:
+            t = todo.pop()
+            todo += t.get_children()
+            for x in t.get_symbols():
+                if x.is_declared_global() and x.is_assigned():
+                    have.add(x.get_name())
+                if x.is_global() and x.is_referenced() or t is top and x.is_referenced():
+                    used.add((x.get_name(), t.get_name(), t.get_lineno()))
+        n += 1
+        missing += [f"{f.name}: {name} in {where}, line {line}" for name, where, line in used if name not in have]
+    assert n > 50 and not missing, missing
+
+
+@check("library: Import from card opens its window, and copies the photos that are new (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtWidgets
+    except ImportError as e:
+        raise _Skip(f"not installed here: {e}")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import core, library as LB
+    from unveil.app import MainWindow
+    card, dest = TMP / "card" / "DCIM", TMP / "card_into"
+    (card / "100NCD90").mkdir(parents=True)
+    dest.mkdir()
+    for i in range(2):
+        cv2.imwrite(str(card / "100NCD90" / f"C{i}.jpg"), scene(300, 200, 40 + i))
+    old = LB.card_folders, QtWidgets.QMessageBox.question
+    before = core.load_state().get("import_dest")
+    LB.card_folders = lambda: [card / "100NCD90"]
+    QtWidgets.QMessageBox.question = lambda *_a, **_k: QtWidgets.QMessageBox.Yes
+    w = MainWindow()
+    seen = []
+
+    def answer():
+        d = app.activeModalWidget()
+        if d is None:
+            return
+        seen.append(d.windowTitle())
+        edit = next(e for e in d.findChildren(QtWidgets.QLineEdit) if e.isEnabled())
+        edit.setText(str(dest))
+        next(c for c in d.findChildren(QtWidgets.QCheckBox) if "Clean queue" in c.text()).setChecked(False)
+        d.accept()
+    try:
+        w.show()
+        w.tabs.setCurrentWidget(w.library)
+        QtCore.QTimer.singleShot(200, answer)
+        next(b for b in w.library.findChildren(QtWidgets.QPushButton) if b.text().startswith("Import from card")).click()
+        assert seen == ["Import from memory card"], seen
+        t0 = time.time()
+        while len(list(dest.rglob("C*.jpg"))) < 2 or w.library.importing:
+            app.processEvents()
+            time.sleep(0.01)
+            assert time.time() - t0 < 30, "not copied"
+    finally:
+        LB.card_folders, QtWidgets.QMessageBox.question = old
+        core.save_state({"import_dest": before})
+        w.server.close()
+        w.close()
+        w.deleteLater()
+
+
 @check("library window: lens and filter buttons, sorting, and both with the search, albums and after a crash")
 def _():
     try:

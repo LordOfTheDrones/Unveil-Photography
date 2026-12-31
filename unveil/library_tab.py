@@ -51,7 +51,7 @@ from .rename_dialog import RenameDialog, Working
 from .map_view import MapPage
 from .people_window import PeopleDialog, PeopleWork
 from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, bind_key,
-                      button, even, flat, hint, np_to_qimage, photo_hub, scroll_panel,
+                      button, even, flat, hbox, hint, np_to_qimage, photo_hub, scroll_panel,
                       set_icon, set_style, set_tip, splitter, tool_button)
 from .skins import readable
 

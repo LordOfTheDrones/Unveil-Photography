@@ -23,6 +23,9 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.45.1
+  - Import from card opens its window again. In 1.44 and 1.45 the button did nothing.
+
 New in 1.45
   Look at photos large in the Library, and choose the best of a series
   - Three buttons at the bottom left: thumbnails (G), one large photo (E), and culling (X), which shows 2 to 6 photos side
