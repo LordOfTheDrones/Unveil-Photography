@@ -160,6 +160,15 @@ def _boxes(d, start, end):
 CANON_UUID = bytes.fromhex("85c0b687820f11e08111f4ce462b6a48")
 
 
+def _cr3_head(fh):
+    """The start of a CR3 file up to the end of its camera data, which is a small part of it."""
+    d = fh.read(64 * 1024)
+    for typ, _a, end in _boxes(d, 0, len(d)):
+        if typ == "moov":
+            return d + fh.read(max(0, min(end, 8 * 1024 * 1024) - len(d)))
+    return d + fh.read(8 * 1024 * 1024 - len(d))
+
+
 def _from_cr3(d, meta):
     for typ, a, b in _boxes(d, 0, len(d)):
         if typ != "moov":
@@ -193,7 +202,7 @@ def read(path):
             head = fh.read(16)
             fh.seek(0)
             if head[4:8] == b"ftyp" and head[8:12] in (b"crx ", b"CRX "):
-                _from_cr3(fh.read(8 * 1024 * 1024), meta)
+                _from_cr3(_cr3_head(fh), meta)
             elif head[:2] in (b"II", b"MM") and head[2:4] in (b"\x2a\x00", b"\x00\x2a", b"RO", b"U\x00",
                                                                  b"\x00U", b"OR", b"\x52\x4f"):
                 d = fh.read(4 * 1024 * 1024)

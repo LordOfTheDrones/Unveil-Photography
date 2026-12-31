@@ -214,6 +214,7 @@ class Unveil:
             self.ready.add("library")
             lib.open_folder(self.photos[0].parent)
             self.settle(until=lambda: len(getattr(lib, "entries", [])) >= len(self.photos))
+            lib.show_lens_bar(True)
             lib.grid.setCurrentRow(1)
             self.settle(0.4)
 

@@ -198,6 +198,8 @@ def _library(d):
     said = [f"{_n(len(d['selected']))} selected"] if d.get("selected") else []
     if d.get("search"):
         said.append(f"search for \u201c{_short(d['search'], 40)}\u201d")
+    if isinstance(d.get("choice"), dict) and d["choice"]:
+        said.append("lens and filter buttons")
     if d.get("gone"):
         return f"{_short(d.get('folder'))} can't be found now", None
     if d.get("folder"):

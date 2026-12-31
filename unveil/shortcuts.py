@@ -44,6 +44,7 @@ ACTIONS = [
     Action("library.copy", "library", "Copy edit", ("Ctrl+Shift+C",)),
     Action("library.paste", "library", "Paste edit", ("Ctrl+Shift+V",)),
     Action("library.search", "library", "Search", ("Ctrl+F",)),
+    Action("library.lens_filter", "library", "Lens and filter buttons", ("Ctrl+Shift+F",)),
     Action("library.keywords", "library", "Add keywords", ("Ctrl+K",)),
     Action("library.album", "library", "Add to album", ("Ctrl+B",)),
     Action("library.unalbum", "library", "Remove from the open album", ("Del",)),

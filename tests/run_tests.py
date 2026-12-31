@@ -13297,6 +13297,202 @@ def _():
             s.delete(x["id"])
 
 
+@check("library view: which lenses and filters are shown or hidden, the numbers on the buttons, and every order")
+def _():
+    from unveil import keywords as KW, lenses as LN, library_view as LV, my_lenses as ML
+    row = lambda n, tag, lens, taken="", rating=0: {  # noqa: E731
+        "path": Path(f"/x/{n}.jpg"), "twin": None, "tag": tag, "lens": lens.lower(), "lens_name": lens, "taken": taken, "rating": rating}
+    es = [row("a", "720", "Big 100mm", "2026:01:03 10:00:00", 2), row("b", "", "Big 50mm", "2026:01:01 10:00:00", -1),
+          row("c", "590", "", "", 5), row("d", "720", "Big 50mm", "2026:01:02 10:00:00")]
+    names = lambda got: "".join(e["path"].stem for e in got)  # noqa: E731
+    order = lambda *a: names(LV.arrange(es, *a))  # noqa: E731
+    assert order(LV.OWN) == "abcd" and order(LV.OWN, True) == "dcba" and order(LV.NAME, True) == "dcba"
+    assert order(LV.TAKEN) == "bdac" and order(LV.TAKEN, True) == "adbc", "without a date comes last, both ways"
+    assert order(LV.FILTER) == "cdab" and order(LV.FILTER, True) == "dacb", "by lens within a filter; not tagged last"
+    assert order(LV.LENS) == "dbac" and order(LV.LENS, True) == "adbc", "50mm before 100mm; by filter within a lens"
+    assert order(LV.RATING) == "cadb" and order(LV.RATING, True) == "bdac" and names(es) == "abcd"
+    assert [k for k, _n in LV.sorts(True)][:2] == [LV.OWN, LV.NAME] and LV.NAME not in dict(LV.sorts(False))
+    c, shown = LV.Choice(), lambda: names(e for e in es if c.allows(e))
+    assert shown() == "abcd" and c.saved() is None and not c
+    c.on["filter"] = {"720"}
+    assert shown() == "ad"
+    assert LV.toggles(es, c, "lens", {}) == [("big 50mm", 1), ("big 100mm", 1), ("", 0)]
+    assert LV.toggles(es, c, "filter", {}) == [("590", 1), ("720", 2), ("", 1)], "a filter's own buttons aren't counted down"
+    c.on["lens"], c.hide["lens"] = {"big 100mm"}, True
+    assert shown() == "d"
+    c.hide["filter"] = True
+    assert shown() == "bc"
+    new = LV.Choice()
+    new.restore(json.loads(json.dumps(c.saved())))
+    assert new.on == c.on and new.hide == c.hide
+    for bad in (None, [], {"lens": 3, "filter": {"on": ["nonsense", 4]}}):
+        new.restore(bad)
+        assert not new
+    c.clear()
+    c.on["lens"], c.hide["lens"] = {""}, False
+    assert shown() == "c"
+    c.hide["lens"] = True
+    assert not c.allows({"tag": ""}), "a photo whose lens isn't read yet"
+    # what is read from a photo
+    d = TMP / "about"
+    d.mkdir()
+    s, meta = ML.store(), {"camera": "Cam", "lens": None, "lens_range": None, "taken": None}
+    fs = [d / f"A{i}.nef" for i in range(4)]
+    for f, m in zip(fs, ({"lens_range": (18.0, 200.0, 3.5, 5.6), "taken": "2026:12:04 10:50:02"}, {"lens": "Unknown lens"},
+                         {"lens_range": (0.0,) * 4, "taken": "0000:00:00 00:00:00"}, {"lens": "  EF  50mm f/1.8 II "})):
+        f.write_bytes(str(f).encode())
+        os.utime(f, (1.7e9, 1.7e9))
+        LN._META[(str(f), f.stat().st_mtime)] = dict(meta, **m)
+    try:
+        a = [LV.about(f) for f in fs]
+        assert a[0] == {"lens": "18-200-3.5-5.6", "lens_name": "18-200 mm, f/3.5-5.6", "taken": "2026:12:04 10:50:02"}, a[0]
+        assert not a[1]["lens"] and not a[2]["lens"] and a[2]["taken"] == time.strftime("%Y:%m:%d %H:%M:%S", time.localtime(1.7e9))
+        assert a[3]["lens_name"] == "EF 50mm f/1.8 II" and LV.about(fs[1], fs[3])["lens"] == a[3]["lens"], "its JPEG says it"
+        assert LV.day(a[0]["taken"]) == "2026-12-04 10:50"
+        s.set([fs[2]], s.put("Soligor 35mm", (35, 35), (2.8, 2.8))["id"])
+        s.put("My Zoom", (18, 200), (3.5, 5.6))
+        assert LV.about(fs[2])["lens_name"] == "Soligor 35mm" and LV.about(fs[0]) == dict(a[0], lens="my zoom", lens_name="My Zoom")
+    finally:
+        for x in list(s.lenses):
+            s.delete(x["id"])
+    e = dict(es[0], keywords=[])
+    assert KW.matches(e, KW.terms("100MM 720")) and not KW.matches(e, KW.terms("50mm"))
+    e.update(lens="x", lens_name="Soligor")
+    assert KW.matches(e, KW.terms("soligor")), "searched in what it was before"
+
+
+@check("library window: lens and filter buttons, sorting, and both with the search, albums and after a crash")
+def _():
+    try:
+        from PySide6 import QtCore, QtTest, QtWidgets
+    except ImportError as e:
+        raise _Skip(f"not installed here: {e}")
+    QTest = QtTest.QTest
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import albums as AL, core, lenses as LN, library as LB, my_lenses as ML
+    from unveil.app import MainWindow
+    d = TMP / "lensbar"
+    d.mkdir()
+    fs = [d / f"{n}.jpg" for n in "abcdef"]
+    lens = ["Wide 20mm", "Tele 200mm", "", "Wide 20mm", "Tele 200mm", "Wide 20mm"]
+    for i, f in enumerate(fs):
+        cv2.imwrite(str(f), scene(300, 200, 700 + i))
+        LN._META[(str(f), f.stat().st_mtime)] = {"camera": "Cam", "lens": lens[i], "taken": f"2026:01:0{9 - i} 10:00:00"}
+    LB.tags().set([fs[0], fs[1]], "720")
+    LB.tags().set([fs[3], fs[4]], "590")
+    w = MainWindow()
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    try:
+        lib = w.library
+        bar_ = lib.lens_bar
+        w.resize(1100, 760)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        w.activateWindow()
+        lib.show_box.setCurrentIndex(0)
+        lib.sort_by("")
+        shown = lambda: "".join(e["path"].stem for e in lib.view)  # noqa: E731
+        read = lambda: len(getattr(lib, "entries", [])) == 6 and all("lens" in e for e in lib.entries)  # noqa: E731
+        lib.open_folder(d)
+        wait(read, "read")
+        lib.show_lens_bar(False)
+        QTest.keyClick(lib, QtCore.Qt.Key_F, QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier)
+        assert bar_.isVisible() and lib.lens_btn.isChecked()
+        flt, lns = bar_.buttons["filter"], bar_.buttons["lens"]
+        assert [b.text() for b in flt.values()] == ["590nm  2", "720nm  2", "Not tagged  2"], [b.text() for b in flt.values()]
+        assert [b.text() for b in lns.values()] == ["Tele 200mm  2", "Wide 20mm  3", "No lens recorded  1"]
+        app.processEvents()
+        assert all(bar_.rect().contains(b.mapTo(bar_, b.rect().bottomRight())) for b in (*flt.values(), *lns.values())), "out of sight"
+        same = lns["wide 20mm"]
+        QTest.mouseClick(same, QtCore.Qt.LeftButton)
+        assert shown() == "adf" and flt["720"].text() == "720nm  1" and lib.lens_btn.text() == "Lens and filter (1)"
+        assert bar_.buttons["lens"]["wide 20mm"] is same, "the button that was clicked was made again"
+        flt["720"].click()
+        flt["590"].click()
+        assert shown() == "ad"
+        bar_.modes["filter"].setCurrentIndex(1)
+        bar_.modes["filter"].activated.emit(1)
+        assert shown() == "f" and flt["720"].font().strikeOut() and not flt[""].font().strikeOut()
+        flt[""].click()
+        assert not lib.view and "lens and filter buttons" in lib.count_lbl.text(), lib.count_lbl.text()
+        bar_.clears["filter"].click()
+        assert shown() == "adf" and not bar_.clears["filter"].isVisible()
+        bar_.modes["filter"].setCurrentIndex(0)
+        bar_.modes["filter"].activated.emit(0)
+        lib.search.setText("720")                                 # together with the search
+        lib.refresh()
+        assert shown() == "a"
+        kept = lib.open_work()
+        # the order
+        lib.search.setText("")
+        bar_.clears["lens"].click()
+        assert shown() == "abcdef" and lib.open_work() is None
+        lib.sort_box.setCurrentIndex(lib.sort_box.findData("taken"))
+        lib.sort_box.activated.emit(lib.sort_box.currentIndex())
+        assert shown() == "fedcba" and "2026-01-04 10:00" in lib.grid.item(0).text()
+        lib.sort_btn.click()
+        assert shown() == "abcdef" and core.load_state()["library_sort"] == "taken" and core.load_state()["library_sort_backwards"]
+        lib._select_rows([1])
+        lib.sort_by("lens")
+        assert shown() == "ebdafc" and [e["path"].stem for e in lib._selected()] == ["b"]
+        assert "Tele 200mm" in lib.grid.item(0).text() and "No lens recorded" in lib.grid.item(5).text()
+        lib.sort_by("filter")
+        assert shown() == "edbafc", shown()
+        # opening it again: in order at once, and what is chosen stays chosen
+        flt["720"].click()
+        old = lib.entries
+        lib.load_folder()
+        wait(lambda: lib.entries is not old, "again")
+        assert all("lens" in e for e in lib.entries) and shown() == "ba", shown()
+        # tagging leaves the photos where they are, and the numbers follow
+        lib._select_rows([0])
+        lib.set_tag("590")
+        assert shown() == "ba" and bar_.buttons["filter"]["590"].text() == "590nm  3"
+        # a lens set by hand
+        s = ML.store()
+        s.set([fs[2]], s.put("Soligor 35mm", (35, 35))["id"])
+        lib._on_message("lenses_set", [str(fs[2])])
+        wait(lambda: "soligor 35mm" in bar_.buttons["lens"], "the lens that was set")
+        assert "" not in bar_.buttons["lens"]
+        lib.find_keyword("soligor")
+        assert shown() == "c" and not bar_.choice, "a search for a keyword looks through all photos"
+        lib.search.setText("")
+        # an album in its own order, or by name
+        id_ = AL.store().create("lens bar", [str(fs[i]) for i in (3, 0, 5)])
+        lib.sort_by("")
+        lib.open_album(id_)
+        wait(lambda: len(lib.entries) == 3 and shown() == "daf", "album")
+        assert lib.sort_box.currentText() == "Album order"
+        lib.sort_by("name")
+        assert shown() == "adf"
+        lib.open_folder(d)
+        wait(lambda: read() and shown() == "abcdef", "folder")
+        assert lib.sort_box.currentText() == "Name"
+        # after a crash
+        lib.show_lens_bar(False)
+        lib.restore_work(json.loads(json.dumps(kept)))
+        old = lib.entries
+        wait(lambda: lib.entries is not old and read(), "restored")
+        wait(lambda: shown() == "a", "restored: " + shown())
+        assert bar_.isVisible() and bar_.buttons["lens"]["wide 20mm"].isChecked()
+        lib.restore_work({"folder": str(d), "show": "Filter: Super Color 590nm"})        # kept by an older Unveil
+        old = lib.entries
+        wait(lambda: lib.entries is not old and shown() == "bde", "older: " + shown())
+    finally:
+        for x in list(ML.store().lenses):
+            ML.store().delete(x["id"])
+        core.save_state({"library_sort": "", "library_sort_backwards": False, "library_lens_bar": False})
+        w.server.close()
+        w.close()
+        w.deleteLater()
+
+
 def main():
     lines = [f"Unveil self-test {time.strftime('%Y-%m-%d %H:%M:%S')}  (Python {sys.version.split()[0]}, "
              f"numpy {np.__version__}, OpenCV {cv2.__version__})", ""]

@@ -37,6 +37,7 @@ ICONS = {
     "redo": "m16 5 5 5-5 5M21 10H10a5 5 0 0 0 0 10h3",
     "prev": "m15 5-7 7 7 7", "next": "m9 5 7 7-7 7",
     "close": "M6 6l12 12M18 6 6 18",
+    "sort_up": "M12 20V4M6 10l6-6 6 6", "sort_down": "M12 4v16M6 14l6 6 6-6",
     "chev_right": "m9 5 7 7-7 7", "chev_down": "m5 9 7 7 7-7",
 }
 

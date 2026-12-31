@@ -1,7 +1,7 @@
 """Library tab: browse folders of photos, see each photo's status (cleaned,
 flagged, developed, sent to GIMP), tag the filter it was shot with, rate and
 colour-label photos and give them keywords (in XMP sidecars Darktable reads too),
-search and rename them, collect them in albums, see them on a map, import from a memory card, and hand photos on to Clean, Develop or GIMP.
+search, sort and rename them, show only some lenses or filters, collect them in albums, see them on a map, import from a memory card, and hand photos on to Clean, Develop or GIMP.
 
 Original photos are only read, or renamed when asked to. Ratings/labels/keywords/places are written to sidecar files
 next to them ("DSC_0001.NEF.xmp"); filter tags live in Unveil's data folder.
@@ -29,6 +29,7 @@ from . import ir_thumbs as IT
 from . import keywords as KW
 from . import my_lenses as ML
 from . import library as LB
+from . import library_view as LV
 from . import rename as RN
 from . import people as PP
 from . import places as PL
@@ -38,6 +39,7 @@ from . import slideshow as SS
 from .core import F, H
 from ir_files import plain_reason
 from .keyword_panel import KeywordPanel
+from .lens_filter_bar import LensFilterBar
 from .hotspot_window import HotspotDialog, LearnDialog
 from .lens_window import LensDialog, MyLensesDialog
 from .rename_dialog import RenameDialog, Working
@@ -45,7 +47,7 @@ from .map_view import MapPage
 from .people_window import PeopleDialog, PeopleWork
 from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, bind_key,
                       button, even, flat, hbox, hint, np_to_qimage, photo_grid, photo_hub, scroll_panel,
-                      set_style, set_tip, splitter)
+                      set_icon, set_style, set_tip, splitter, tool_button)
 from .skins import readable
 
 Qt = QtCore.Qt
@@ -113,7 +115,7 @@ class LibraryTab(QtWidgets.QWidget):
         lay.setSpacing(0)
         self.roots_lbl = ElideLabel()                 # (the whole text is its tooltip)
         self.show_box = QtWidgets.QComboBox()
-        self.show_box.addItems(list(SHOW) + [f"Filter: {v[0]}" for k, v in LB.FILTERS.items() if k])
+        self.show_box.addItems(list(SHOW))
         self.show_box.setMaxVisibleItems(20)
         self.pair_chk = QtWidgets.QCheckBox("RAW+JPEG as one")
         self.pair_chk.setChecked(bool(core.load_state().get("library_pairs", True)))
@@ -129,9 +131,9 @@ class LibraryTab(QtWidgets.QWidget):
         self.show_box.activated.connect(lambda _=0: self.refresh())
         self.search = QtWidgets.QLineEdit()
         self.search.setObjectName("search")
-        self.search.setPlaceholderText("Search names and keywords")
+        self.search.setPlaceholderText("Search names, keywords, lenses")
         self.search.setAccessibleName("Search photos")
-        set_tip(self.search, "Finds photos in the open folder or album by file name, keyword, person, filter or subfolder ({library.search}). Several "
+        set_tip(self.search, "Finds photos in the open folder or album by file name, keyword, person, filter, lens or subfolder ({library.search}). Several "
                                "words must all be there; \"quotes\" keep words together. Esc clears it.")
         self.search.setClearButtonEnabled(True)
         self.search.setFixedWidth(230)
@@ -145,6 +147,22 @@ class LibraryTab(QtWidgets.QWidget):
         self.pair_chk.toggled.connect(lambda on: (core.save_state({"library_pairs": on}), self._show_albums(),
                                                   self.load_folder()))
         self.sub_chk.toggled.connect(lambda _: self.load_folder())
+        st = core.load_state()
+        self.sort_box = QtWidgets.QComboBox()
+        self.sort_box.setAccessibleName("Sort")
+        self.sort_box.setMinimumWidth(0)
+        self.sort_box.setFixedWidth(136)
+        self.sort_box.setToolTip("The order of the photos here, on the map, in Compare and the slideshow, and for numbers given by "
+                                 "Rename. Photos without a filter tag or a lens come last.")
+        self._sort, self._backwards = st.get("library_sort") or LV.OWN, bool(st.get("library_sort_backwards"))
+        self.sort_box.activated.connect(lambda _=0: self.sort_by(self.sort_box.currentData()))
+        self.sort_btn = tool_button("sort_down", "Turn the order round", lambda: self.sort_by(self._sort, not self._backwards))
+        self._fill_sorts()
+        self.lens_bar = LensFilterBar()
+        self.lens_bar.changed.connect(self.refresh)
+        self.lens_btn = button("Lens and filter", self.show_lens_bar, "Buttons for every lens and filter tag of these photos: show only "
+                               "those, or hide them ({library.lens_filter})")
+        self.lens_btn.setCheckable(True)
         self.map_btn = button("Map", self.show_map, "The photos where they were taken, in place of the thumbnails ({library.map})")
         self.map_btn.setCheckable(True)
         self.people_btn = button("People...", self.show_people, "Find the faces in these photos, and give people a name you can "
@@ -160,7 +178,9 @@ class LibraryTab(QtWidgets.QWidget):
              button("Refresh", self._refresh_now, "Read the folders and photos again from disk ({library.refresh})"),
              accent(button("Import from card...", self.import_dialog,
                            "Copy new photos from a memory card into your photo folder"))],
-            [hint("Show", wrap=False), self.show_box, 6, self.search, 6, self.map_btn, self.people_btn, 6, self.pair_chk, 6, self.sub_chk, 6, self.ir_chk, 10, self.count_lbl]))
+            [hint("Show", wrap=False), self.show_box, 6, self.search, 6, self.lens_btn, 6, hint("Sort", wrap=False), hbox(self.sort_box, self.sort_btn, spacing=2), 6, self.map_btn, self.people_btn, 6, self.pair_chk, 6, self.sub_chk, 6, self.ir_chk, 10, self.count_lbl]))
+        lay.addWidget(self.lens_bar)
+        self.show_lens_bar(bool(st.get("library_lens_bar")))
 
         split = QtWidgets.QSplitter(Qt.Horizontal)
         from .foldertree import FolderTree
@@ -377,7 +397,7 @@ class LibraryTab(QtWidgets.QWidget):
                  ("slideshow", self.slideshow),
                  ("copy", self.copy_edit), ("paste", self.paste_edit), ("refresh", self._refresh_now),
                  ("rename", self.rename_photos), ("print", self.print_photos),
-                 ("search", self.focus_search), ("keywords", self.focus_keywords),
+                 ("search", self.focus_search), ("lens_filter", lambda: self.show_lens_bar(self.lens_bar.isHidden())), ("keywords", self.focus_keywords),
                  ("album", self.album_menu), ("unalbum", self.remove_from_album),
                  ("people", self.show_people), ("map", lambda: self.show_map(not self.mapped()))]
         for key, fn in keys:
@@ -385,12 +405,13 @@ class LibraryTab(QtWidgets.QWidget):
 
     # ---- for restoring after a crash (restore_window.py)
     def open_work(self):
-        """The photos selected and the search. (The open folder or album comes back anyway.)"""
+        """The photos selected, the search, and the lenses and filters chosen. (The open folder or album comes back anyway.)"""
         items, search = self.grid.selectedItems(), self.search.text().strip()
-        if len(items) < 2 and not search:
+        choice = self.lens_bar.choice.saved()
+        if len(items) < 2 and not search and not choice:
             return None
         return {"folder": str(self.folder or ""), "album": self.album or "", "sub": self.sub_chk.isChecked(),
-                "show": self.show_box.currentText(), "search": search,
+                "show": self.show_box.currentText(), "search": search, "choice": choice,
                 "selected": sorted(str(self._entry(it)["path"]) for it in items)}
 
     def restore_work(self, d):
@@ -400,6 +421,12 @@ class LibraryTab(QtWidgets.QWidget):
         show = d.get("show", "")
         if self.show_box.findText(show) >= 0 and not show.startswith("Similar photos"):    # (that search is gone)
             self.show_box.setCurrentText(show)
+        self.lens_bar.choice.restore(d.get("choice"))
+        tag = next((k for k, v in LB.FILTERS.items() if k and show == f"Filter: {v[0]}"), None)     # (before 1.42 it was under Show)
+        if tag:
+            self.lens_bar.choice.restore({"filter": {"on": [tag]}})
+        if len(self.lens_bar.choice):
+            self.show_lens_bar(True)
         self.search.setText(d.get("search", ""))
         self._select_next = set(d.get("selected") or ())
         if d.get("album") and AL.store().name(d["album"]):
@@ -570,6 +597,7 @@ class LibraryTab(QtWidgets.QWidget):
         out_root = core.load_settings().get("output") or ""
         self.count_lbl.setText(f"Reading {name}...")
         self._kw_now = {}
+        about = self._needs_lenses()                        # read first, or the photos would change places
 
         def work():
             try:
@@ -578,6 +606,11 @@ class LibraryTab(QtWidgets.QWidget):
                 else:
                     groups, missing = self._album_groups(album, pairs)
                 entries = self._read_entries(groups, out_root, token)
+                if about and entries:
+                    for e in entries:
+                        if token != self.load_token:
+                            return
+                        e.update(self._about(e))
                 if entries is not None:
                     if album is not None:                   # in the album's order, not folder by folder
                         order = {f: i for i, f in enumerate(map(Path, album))}
@@ -663,10 +696,6 @@ class LibraryTab(QtWidgets.QWidget):
 
     # ================================================================ view
     def _belongs(self, e):
-        show = self.show_box.currentText()
-        if show.startswith("Filter: "):
-            lab = show[8:]
-            return LB.FILTERS.get(e["tag"], ("",))[0] == lab
         return {
             "Not tagged": not e["tag"],
             "Not cleaned yet": not e["outputs"],
@@ -678,16 +707,105 @@ class LibraryTab(QtWidgets.QWidget):
             "Rejected": e["rating"] < 0,
             "Colour label set": bool(e["labels"]),
             "Similar photos (last search)": str(e["path"]) in self.sim,
-        }.get(show, True)
+        }.get(self.show_box.currentText(), True)
+
+    # ---- lenses, filters and the order
+    def _fill_sorts(self):
+        have = LV.sorts(bool(self.album))
+        if self._sort not in dict(have):                    # by name, chosen in an album
+            self._sort = LV.OWN
+        box = self.sort_box
+        box.clear()
+        for key, name in have:
+            box.addItem(name, key)
+        box.setCurrentIndex(box.findData(self._sort))
+        set_icon(self.sort_btn, "sort_up" if self._backwards else "sort_down")
+
+    def sort_by(self, key, backwards=False):
+        self._sort, self._backwards = key, backwards
+        core.save_state({"library_sort": key, "library_sort_backwards": backwards})
+        self._fill_sorts()
+        self.refresh()
+        sel = self.grid.selectedItems()
+        if sel:
+            self.grid.scrollToItem(sel[0], QtWidgets.QAbstractItemView.PositionAtCenter)
+
+    def show_lens_bar(self, on):
+        self.lens_bar.setVisible(on)
+        self.lens_btn.setChecked(on)
+        core.save_state({"library_lens_bar": on})
+        if on:
+            self._show_choice()
+
+    def _show_choice(self):
+        """The buttons for the photos that are open. (What is chosen stays chosen while they are out of sight.)"""
+        n = len(self.lens_bar.choice)
+        self.lens_btn.setText("Lens and filter" + (f" ({n})" if n else ""))
+        if not self.lens_bar.isHidden():
+            self.lens_bar.show_for(getattr(self, "entries", []))
+
+    def _needs_lenses(self):
+        """Does what is shown, or its order, depend on what is read from the photos?"""
+        return self._sort in (LV.LENS, LV.TAKEN, LV.FILTER) or bool(self.lens_bar.choice.on["lens"]) or bool(self.search.text().strip())
+
+    @staticmethod
+    def _about(e):
+        try:
+            return LV.about(e["path"], e["twin"])
+        except Exception as ex:                              # one odd file must not hide the others
+            core.alog(f"Library: couldn't read the lens of {e['path']}: {ex}", "warning")
+            return {"lens": "", "lens_name": "", "taken": ""}
+
+    def _read_about(self, entries, new):
+        """Read the lens and time of photos in the background. new: they were just opened; else their lens may
+        have been changed, and the photos stay where they are until the next look."""
+        if not entries:
+            return
+        token = getattr(self, "load_token", 0)
+
+        def work():
+            found, t0 = {}, time.time()
+            for e in entries:
+                if token != self.load_token:
+                    return                                    # another folder was opened
+                found[str(e["path"])] = self._about(e)
+                if time.time() - t0 > 1:
+                    self.bridge.message.emit("about", (token, found, False, new))
+                    found, t0 = {}, time.time()
+            self.bridge.message.emit("about", (token, found, True, new))
+        threading.Thread(target=work, daemon=True, name="library-about").start()
+
+    def _about_read(self, token, found, last, new):
+        if token != self.load_token:
+            return
+        for e in self.entries:
+            e.update(found.get(str(e["path"]), {}))
+        if last and new and self._needs_lenses():
+            y = self.grid.verticalScrollBar().value()
+            self.refresh()
+            self.grid.doItemsLayout()
+            self.grid.verticalScrollBar().setValue(y)
+        else:
+            self._show_choice()
+            for e in self.entries:
+                it = self.items.get(str(e["path"])) if str(e["path"]) in found else None
+                if it is not None:
+                    self._look(it, e)
 
     def refresh(self):
         self._search_timer.stop()
         sel = {str(e["path"]) for e in self._selected()}
         wanted = KW.terms(self.search.text())
-        self.view = [e for e in getattr(self, "entries", []) if self._belongs(e) and KW.matches(e, wanted, self.folder)]
+        self.view = [e for e in getattr(self, "entries", []) if self._belongs(e) and KW.matches(e, wanted, self.folder)
+                     and self.lens_bar.choice.allows(e)]
         if self.show_box.currentText().startswith("Similar photos"):
             self.view.sort(key=lambda e: (self.sim[str(e["path"])][0], not self.sim[str(e["path"])][1]))
+        else:
+            self.view = LV.arrange(self.view, self._sort, self._backwards)
+        self._show_choice()
         g = self.grid
+        third = self._sort in (LV.LENS, LV.TAKEN)           # a line more, for what they are sorted by
+        g.setGridSize(QtCore.QSize(TW + 20, TH + 54 + (g.fontMetrics().height() if third else 0)))
         g.blockSignals(True)
         g.clear()
         self.items = {}
@@ -708,6 +826,9 @@ class LibraryTab(QtWidgets.QWidget):
         if wanted and n and not self.view:
             text = f"Nothing found among {n} photos." + (
                 "" if self.album or self.sub_chk.isChecked() else " Tick 'Include subfolders' to search further.")
+        elif len(self.lens_bar.choice) and n and not self.view:
+            text = f"Reading the lenses of {n} photos..." if self.lens_bar.choice.on["lens"] and "lens" not in self.entries[-1] else \
+                f"None of these {n} photos fit the lens and filter buttons."
         elif self.album and not n and not self._missing:
             text = "This album is empty. Select photos in a folder and click 'Add to album...'."
         if self.album and self._missing:
@@ -764,11 +885,17 @@ class LibraryTab(QtWidgets.QWidget):
         if str(e["path"]) in self.sim:
             gi, best = self.sim[str(e["path"])]
             st.insert(0, f"set {gi + 1}" + (" sharpest" if best else ""))
-        it.setText(f"{name}\n{'  '.join(bits) or ' '}  {', '.join(st)}")
+        text = f"{name}\n{'  '.join(bits) or ' '}  {', '.join(st)}"
+        if self._sort in (LV.LENS, LV.TAKEN):
+            by = e.get("lens_name") or "No lens recorded" if self._sort == LV.LENS else LV.day(e.get("taken") or "") or "No date"
+            text += "\n" + self.grid.fontMetrics().elidedText(by, Qt.ElideRight, TW)
+        it.setText(text)
         it.setForeground(QtGui.QColor(self._colour(e)))
         tip = [str(e["path"])]
         if e["twin"]:
             tip.append(f"with {e['twin'].name}")
+        if e.get("lens_name"):
+            tip.append(f"lens: {e['lens_name']}")
         tip += [f"cleaned: {o.name}" for o in e["outputs"][:4]] + [f"edited: {o.name}" for o in e["edited"][:4]]
         albums = AL.store().names_of(self._all_files([e]))
         if albums:
@@ -965,10 +1092,13 @@ class LibraryTab(QtWidgets.QWidget):
                 self.entries = entries
                 self.keywords.learn(w for w, _n in KW.count(entries))
                 self.refresh()
+                self._read_about([e for e in entries if "lens" not in e], True)
                 if self._select_next:                          # restored after a crash
                     rows = [i for i, e in enumerate(self.view) if str(e["path"]) in self._select_next]
                     self._select_next = set()
                     self._select_rows(rows)
+        elif kind == "about":
+            self._about_read(*payload)
         elif kind == "exif":
             path, ex = payload
             self._exif[path] = ex
@@ -1018,6 +1148,7 @@ class LibraryTab(QtWidgets.QWidget):
             self._lenses_found(*payload)
         elif kind == "lenses_set":
             photo_hub().looksChanged.emit(payload)
+            self._read_about([e for e in getattr(self, "entries", []) if str(e["path"]) in set(payload)], False)
             self._show_selected()
         elif kind == "import_failed":
             self.importing = 0
@@ -1098,6 +1229,7 @@ class LibraryTab(QtWidgets.QWidget):
         d = MyLensesDialog(self, self.main)
         d.exec()
         d.deleteLater()
+        self._read_about(getattr(self, "entries", []), False)      # (one may have another name now)
         self._show_selected()
 
     def tag_selected(self):
@@ -1159,6 +1291,7 @@ class LibraryTab(QtWidgets.QWidget):
         for e in sel:
             e["tag"] = tag
         self._update_items(sel)
+        self._show_choice()
         core.alog(f"Library: tagged {len(sel)} photos as {tag or 'untagged'}")
         self.status.emit(f"Tagged {len(sel)} photo{'s' if len(sel) != 1 else ''}: {LB.FILTERS[tag][0]}.")
 
@@ -1170,6 +1303,7 @@ class LibraryTab(QtWidgets.QWidget):
         for e in hit:
             e["tag"] = tag
         self._update_items(hit)
+        self._show_choice()
 
     def rate(self, n):
         self.rate_entries(self._selected(), n)
@@ -1223,6 +1357,7 @@ class LibraryTab(QtWidgets.QWidget):
 
     def find_keyword(self, word):
         self.show_box.setCurrentIndex(0)
+        self.lens_bar.choice.clear()
         self.search.setText(f'"{word}"' if " " in word else word)
         self.refresh()
 
@@ -1297,6 +1432,7 @@ class LibraryTab(QtWidgets.QWidget):
 
     def _album_opened(self):
         """The controls for what is open now: a folder or an album."""
+        self._fill_sorts()
         self.albums.select(self.album)
         self.unalbum_btn.setEnabled(bool(self.album))
         self.sub_chk.setEnabled(not self.album)
@@ -1830,6 +1966,7 @@ class LibraryTab(QtWidgets.QWidget):
                                  f"different keeper by selecting it before 'Reject all but...'.")
             self.show_box.setCurrentText("Similar photos (last search)")
             self.search.clear()
+            self.lens_bar.choice.clear()
         else:
             self.sim_lbl.setText(f"No similar photos among {n} ({secs:.0f} s).")
         core.alog(f"Library: similar-photo search found {len(groups)} sets in {n} photos")
@@ -2368,6 +2505,7 @@ class LibraryTab(QtWidgets.QWidget):
             self.add_root(str(dest))
         self.refresh_folders(select=folders[0] if folders else None)
         if folders:
+            self.lens_bar.choice.clear()                   # the new photos are to be seen
             self.open_folder(folders[0])
         else:
             self.load_folder()
