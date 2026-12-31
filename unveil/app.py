@@ -132,6 +132,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.review.openInDevelop.connect(self.open_in_develop)
         self.library.openInDevelop.connect(self.open_in_develop)
         self.library.prefetchPhoto.connect(self.develop.prefetch)
+        self.library.viewChanged.connect(self.develop.film.library_changed)
         self.library.sendToGimp.connect(self.send_to_gimp)
         if hasattr(self.review, "sendToGimp"):
             self.review.sendToGimp.connect(self.send_to_gimp)

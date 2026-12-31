@@ -68,13 +68,19 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [x] Customisable shortcuts (S-M)
 - [x] After a crash of Unveil or the computer, offer to restore the open work in the tabs (M, 1.26)
 - [ ] Restore, later: windows that were open on top of the tabs (Print, Rename, People), the zoom, and going on by itself with cleaning or developing that was cut off (M)
-- [ ] Filter the Library by lens and filter tag: a search that finds them, and toggles to show or hide each lens and filter, also combined. (M, asked for by Nemo for a future pass)
+- [x] Filter the Library by lens and filter tag: a search that finds them, and toggles to show or hide each lens and filter, also combined; sorting by date, filter, lens and rating. (M, asked for by Nemo, 1.42)
+- [x] The Library works like Darktable's and Lightcraft's: adjustable thumbnails with clickable stars and marks, headings, a bar with rating, order and size, browsing by date, buttons for camera, stars, label, aperture, focal length and ISO, a second order, going on after a rating, and side panels that hide. (L, asked for by Nemo, 1.44)
+- [ ] Library, later, as in Darktable and Lightcraft: albums that fill themselves from saved filters (smart albums), and saved sets of filter buttons (M)
+- [ ] Library, later: stacks of photos that belong together, such as bursts, opened and closed with a click (M)
+- [x] The Library shows one large photo or, for culling, 2 to 6 side by side in place of the thumbnails; the arrow keys, ratings and linked zoom go along to the next photo (M, asked for by Nemo, 1.45)
+- [ ] Library, later: search by value, such as iso:>800 or rating:3; undo for ratings and labels; Darktable's keys for the photo under the mouse (M)
 
 ## Optional extras
 
 Not part of the parity goal. Kept here so they aren't lost; no order or date.
 
-- [ ] Albums: step through the open album in Develop's filmstrip, which shows the photo's folder now, and put an album's photos in your own order
+- [x] Develop's filmstrip follows the Library: its order, filters, search and albums; stars, filter tags, adjustable size, and the next photo decoded ahead (M, asked for by Nemo, 1.43)
+- [ ] Albums: put an album's photos in your own order by dragging
 - [x] MIDI controller support
 - [x] Slideshow
 - [x] Maps: photos where they were taken, and placing photos by hand (M)

@@ -37,6 +37,9 @@ ICONS = {
     "redo": "m16 5 5 5-5 5M21 10H10a5 5 0 0 0 0 10h3",
     "prev": "m15 5-7 7 7 7", "next": "m9 5 7 7-7 7",
     "close": "M6 6l12 12M18 6 6 18",
+    "sort_up": "M12 20V4M6 10l6-6 6 6", "sort_down": "M12 4v16M6 14l6 6 6-6",
+    "panel_left": "M3 5h18v14H3zM9 5v14", "panel_right": "M3 5h18v14H3zM15 5v14",
+    "small": "M8 8h8v8H8z", "large": "M4 4h16v16H4z", "few": "M3 5h5v14H3zM9.5 5h5v14h-5zM16 5h5v14h-5z",
     "chev_right": "m9 5 7 7-7 7", "chev_down": "m5 9 7 7 7-7",
 }
 
@@ -1612,6 +1615,7 @@ class ThumbLoader(QtCore.QObject):
     def __init__(self, cache, workers=2, newest_first=True, name="thumbs"):
         super().__init__()
         self.cache, self.name, self.n = cache, name, workers
+        self.scale = 1                 # how many times the usual size
         self.order = -1 if newest_first else 1
         self.q = queue.PriorityQueue()
         self.count = 0
@@ -1645,6 +1649,14 @@ class ThumbLoader(QtCore.QObject):
             self.threads.append(t)
             t.start()
 
+    def set_scale(self, scale):
+        """Make them this many times the usual size from now on."""
+        if scale != self.scale:
+            self.scale = scale
+            self.cache.clear()
+            for p in self.pending:                     # those are made again after this
+                self.version[p] = self.version.get(p, 0) + 1
+
     def _put(self, stage, path, v):
         self.count += 1
         self.q.put((stage, self.order * self.count, path, v))
@@ -1671,15 +1683,16 @@ class ThumbLoader(QtCore.QObject):
                 return
             try:
                 got = IT.recipe(path, self.others.get(path, ()))
+                more = () if self.scale == 1 else (self.scale,)
                 rgb, last = None, True
                 if got is not None:
                     try:
-                        rgb = IT.cached(got, self.dir) if stage == 0 else IT.thumbnail(got, self.dir)
+                        rgb = IT.cached(got, self.dir, *more) if stage == 0 else IT.thumbnail(got, self.dir, *more)
                         last = rgb is not None
                     except Exception as e:                    # the camera's picture is better than none
                         core.alog(f"No infrared thumbnail of {path}: {e}", "warning")
                 if rgb is None:
-                    rgb = RU.thumbnail(path, self.dir)
+                    rgb = RU.thumbnail(path, self.dir, *more)
                 img = np_to_qimage(rgb)
             except Exception as e:
                 core.alog(f"Thumbnail failed for {path}: {e}", "warning")

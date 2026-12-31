@@ -326,8 +326,8 @@ def terms(query):
 
 
 def text_of(entry, folder=None):
-    """What a search looks through: file names, keywords, people, filter, and the subfolder of the open folder."""
-    key = (entry["tag"], tuple(entry.get("keywords") or ()), tuple(entry.get("people") or ()), str(folder))
+    """What a search looks through: file names, keywords, people, filter, lens, and the subfolder of the open folder."""
+    key = (entry["tag"], tuple(entry.get("keywords") or ()), tuple(entry.get("people") or ()), entry.get("lens_name"), str(folder))
     old = entry.get("_find")
     if old and old[0] == key:
         return old[1]
@@ -337,6 +337,8 @@ def text_of(entry, folder=None):
         bits.append(Path(entry["twin"]).name)
     if entry["tag"]:
         bits.append(LB.FILTERS.get(entry["tag"], ("",))[0])
+    if entry.get("lens_name"):
+        bits.append(entry["lens_name"])
     if folder is not None:
         try:
             bits += path.parent.relative_to(folder).parts

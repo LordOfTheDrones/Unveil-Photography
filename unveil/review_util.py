@@ -14,6 +14,7 @@ from .core import F, H
 VIDEO_EXTS = H.VIDEO_EXTS
 
 TW, TH, PAD = 168, 112, 10                 # thumbnail size and spacing
+SCALES = (1, 2, 3, 4)                      # how many times that the Library's larger thumbnails are
 STATUS_TEXT = {"blurry": "Out of focus", "motion": "Motion blur", "soft": "Slightly soft",
                "ok": "Sharp", "night": "Night / astro", "dark": "Too dark", "blank": "No detail",
                "missed": "Focus missed face", "burst_soft": "Softer than burst",
@@ -102,9 +103,10 @@ def fit(rgb, w, h):
     return rgb
 
 
-def thumb_path(src, thumb_dir, name=None):
+def thumb_path(src, thumb_dir, name=None, scale=1):
     """Where a photo's thumbnail is kept (None: nowhere). The Library, Review and Develop
-    tabs use the same files, so each thumbnail is made once. name: the path the photo had before."""
+    tabs use the same files, so each thumbnail is made once. name: the path the photo had before. scale: how many times
+    TW x TH (the Library's larger thumbnails)."""
     if thumb_dir is None:
         return None
     try:
@@ -112,7 +114,7 @@ def thumb_path(src, thumb_dir, name=None):
     except OSError:
         return None
     # CR3 thumbnails were grey before 1.7.2
-    key = (f"{os.path.normcase(os.path.abspath(name or src))}|{st.st_size}|{int(st.st_mtime)}|{TW}x{TH}|upright"
+    key = (f"{os.path.normcase(os.path.abspath(name or src))}|{st.st_size}|{int(st.st_mtime)}|{TW * scale}x{TH * scale}|upright"
            + ("|colour" if str(src).lower().endswith(".cr3") else ""))
     return Path(thumb_dir) / (hashlib.md5(key.encode("utf-8")).hexdigest() + ".jpg")
 
@@ -159,12 +161,21 @@ def put_thumb(f, data):
         f.unlink(missing_ok=True)
 
 
-def thumbnail(src, thumb_dir):
-    """The camera's own picture of a photo or video (uint8 RGB), from the disk cache when it's there."""
-    cp = thumb_path(src, thumb_dir)
-    rgb = read_thumb(cp) if cp is not None else None
+def make_thumb(draw, where, scale=1):
+    """A thumbnail from the disk cache, or made and kept there. draw(long side) gives the picture, where(scale) its file or
+    None. With a larger one the usual one is made too: it is little work once the photo is read."""
+    f = where(scale)
+    rgb = read_thumb(f) if f is not None else None
     if rgb is None:
-        rgb = fit(load_rgb(src, max(TW, TH) * 2), TW, TH)
-        if cp is not None:
-            write_thumb(cp, rgb)
+        full = draw(max(TW, TH) * (2 if scale == 1 else scale))
+        for n in {1, scale}:
+            got, f = fit(full, TW * n, TH * n), where(n)
+            if f is not None and (n == scale or not f.exists()):
+                write_thumb(f, got)
+            rgb = got if n == scale else rgb
     return rgb
+
+
+def thumbnail(src, thumb_dir, scale=1):
+    """The camera's own picture of a photo or video (uint8 RGB), from the disk cache when it's there."""
+    return make_thumb(lambda long: load_rgb(src, long), lambda n: thumb_path(src, thumb_dir, scale=n), scale)
