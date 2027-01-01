@@ -52,7 +52,7 @@ RUNNER = None                              # a program with a runtime of its own
 PACKS = OrderedDict()                      # name -> Pack, in the order they were described
 _downloading = threading.Lock()            # one download at a time
 _lock = threading.RLock()                  # one model loading at a time
-_loaded = OrderedDict()                    # file name -> (session, its lock)
+_loaded = OrderedDict()                    # (file name, extra output) -> (session, its lock)
 
 
 class Stopped(Exception):
@@ -134,7 +134,8 @@ class Pack:
         with _lock:
             for f in self.files:
                 if f.url and f.name not in others:
-                    _loaded.pop(f.name, None)
+                    for k in [k for k in _loaded if k[0] == f.name]:
+                        del _loaded[k]
                     (folder() / f.name).unlink(missing_ok=True)
             (folder() / f"{self.name}-licence.txt").unlink(missing_ok=True)
 
@@ -300,6 +301,11 @@ def _runtime():
     return ort
 
 
+def gives_scores():
+    """Whether run() can give what a model works out on the way (also=...). Not on a phone, so far."""
+    return RUNNER is None or bool(getattr(RUNNER, "also", False))
+
+
 def runtime_ready():
     """Whether ONNX Runtime is installed. (Quick: it is only loaded with the first model.)"""
     if RUNTIME in sys.modules:
@@ -391,31 +397,41 @@ def checked(name):
     return path_of(f)
 
 
-def session(name):
-    """(session, lock) of a model file. Loading is slow the first time; the last few stay in memory."""
+def session(name, also=""):
+    """(session, lock) of a model file. Loading is slow the first time; the last few stay in memory.
+    also: something the model works out on the way, as an extra output."""
     with _lock:
-        hit = _loaded.pop(name, None)
+        hit = _loaded.pop((name, also), None)
         if hit is None:
             path = checked(name)
-            make = RUNNER or _onnx_session
             while len(_loaded) >= MAX_LOADED:
                 _loaded.popitem(last=False)
-            hit = (make(path), threading.Lock())
-        _loaded[name] = hit
+            hit = (RUNNER(path) if RUNNER else _onnx_session(path, also), threading.Lock())
+        _loaded[name, also] = hit
         return hit
 
 
-def _onnx_session(path):
+def _with_output(data, name):
+    """An ONNX model with one more output. Protobuf reads two messages behind each other as one, so a
+    second "graph" (field 7) that holds only an "output" (12), a value with its "name" (1), does it.
+    Its "type" (2) is a tensor (1) of half floats: element type (1) 10."""
+    def field(number, value):
+        return bytes([number << 3 | 2, len(value)]) + value
+    return data + field(7, field(12, field(1, name.encode()) + field(2, field(1, b"\x08\x0a"))))
+
+
+def _onnx_session(path, also=""):
     ort = _runtime()
     o = ort.SessionOptions()
     o.log_severity_level = 3
     o.intra_op_num_threads = max(1, (os.cpu_count() or 2) - 1)             # one left for the window
-    return ort.InferenceSession(str(path), o, providers=["CPUExecutionProvider"])
+    return ort.InferenceSession(_with_output(Path(path).read_bytes(), also) if also else str(path), o, providers=["CPUExecutionProvider"])
 
 
-def run(name, inputs, outputs=None):
-    """The model's outputs for these inputs ({name: array}). Safe from several threads."""
-    s, lock = session(name)
+def run(name, inputs, outputs=None, also=""):
+    """The model's outputs for these inputs ({name: array}). Safe from several threads.
+    also: as in session(); it comes last."""
+    s, lock = session(name, also)
     with lock:
         return s.run(outputs, inputs)
 

@@ -10629,14 +10629,15 @@ def _():
     import ir_smart as S
     import ir_tone as T
     from unveil import batch as BT, edit_copy as EC, models as MD, smart_masks as SM
-    real = S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready
+    real = S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready, MD.gives_scores
+    MD.gives_scores = lambda: False                        # the sky by itself, as on a phone
     half = np.zeros((400, 600), np.float32)
     half[:200] = 1
     calls = []
     S.find_sky = lambda x, run: calls.append("sky") or half
-    S.find_subject = lambda x, run: calls.append("subject") or half[::-1].copy()
+    S.find_subject = lambda x, run, *_: calls.append("subject") or half[::-1].copy()
     S.look_at = lambda x, run: calls.append("look") or "seen"
-    S.find_object = lambda x, seen, run, box, points: half * (0.5 if points else 1.0)
+    S.find_object = lambda x, seen, run, box, points, *_: half * (0.5 if points else 1.0)
     MD.Pack.ready = lambda self: True
     try:
         # brush strokes and drawn shapes without a smart mask come out as they always did
@@ -10696,7 +10697,7 @@ def _():
         BT.render(img, C.merge_params(look), [], TMP / "x.png")          # (switched off: not needed)
         assert SM._read("../../settings") is None
     finally:
-        S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready = real
+        S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready, MD.gives_scores = real
 
 
 @check("Smart masks: the sky models that come with Unveil are whole, and find a sky by day and at night (needs ONNX Runtime)")
@@ -10729,6 +10730,289 @@ def _():
     assert m[yy < ridge].mean() > 0.9 and m[yy > ridge].mean() < 0.1, (m[yy < ridge].mean(), m[yy > ridge].mean())
 
 
+@check("Masks: those that may be wrong are marked, until somebody says they are right")
+def _():
+    import ir_parts as P
+    from unveil import smart_masks as SM
+    # a model that is sure of the left and not of the right, where it says 55% wall and 45% plant
+    h, w = 400, 600
+    p = np.zeros((len(P.PARTS), h, w), np.float32)
+    sky, plants, walls = (P.PARTS.index(k) for k in ("sky", "plants", "walls"))
+    p[sky, :200], p[plants, 200:, :300], p[walls, 200:, 300:], p[plants, 200:, 300:] = 1, 1, 0.55, 0.45
+    out = {k: (p.argmax(0) == P.PARTS.index("other" if k == "rest" else k)).astype(np.float32) for k in ("sky", "plants", "walls", "rest")}
+    where, about = P._doubts(p, out, np.zeros((h, w), np.float32))
+    assert about["walls"][0] > 0.95 and about["walls"][1] == "plants" and about["sky"][0] < 0.05 and about["plants"][0] < 0.05, about
+    assert where[300, 450] == 1 and where[100, 300] == 0 and where[300, 100] == 0
+    # what was traced in the photo itself isn't the model's doubt
+    line = np.zeros((h, w), np.float32)
+    line[300:] = 1
+    assert P._doubts(p, out, line)[0][380, 450] == 0
+    sh = SM.took(SM.new_shape("walls"), {"mask": "x", "unsure": about["walls"][0], "maybe": "plants", "doubts": "y"})
+    a, sure = {"on": True, "shapes": [sh]}, {"on": True, "shapes": [dict(SM.new_shape("sky"), mask="z", unsure=0.1)]}
+    assert SM.doubtful(a) == [sh] and "may be plants" in SM.why(a) and not SM.why(sure) and not SM.doubtful(None)
+    assert [m[0]["mask"] for m in SM.places([a, sure])[0]] == ["x", "y"] and len(SM.places([a, sure])) == 1
+    # another photo's mask starts anew; an edit from before this has nothing to say
+    there = SM.for_another_photo({"local": [a]})["local"][0]["shapes"][0]
+    assert there == SM.new_shape("walls") and sh["mask"] == "x"
+    # an edit file takes along what is said about it, and the phone doesn't take it for something newer
+    from unveil import edit_file as EF
+    where, walls = SM.keep(where), SM.keep(out["walls"])
+    edit = EF.outgoing({"params": dict(C.default_params(), local=[
+        {"name": "Walls", "on": True, "soften": 0.2, "grow": 0.1, "color": 50, "color_hue": 20, "shapes": [dict(sh, mask=walls, doubts=where)]}])})
+    assert EF._mask_names(edit) == {where, walls} and EF.differs(edit, True) == ([], []), EF.differs(edit, True)
+    SM.say_right(a)
+    assert not SM.why(a) and not SM.places([a])
+    assert SM.why({"shapes": [SM.took(sh, {"mask": "x", "unsure": 0.9})]}), "found again: not looked at yet"
+    assert not SM.why({"shapes": [dict(SM.new_shape("walls"), mask="x")]})
+
+
+@check("Masks: the parts of a photo add up, with wires, clouds and borders found in the photo itself")
+def _():
+    import ir_parts as P
+    import ir_smart as S
+    rng = np.random.default_rng(3)
+    h, w = 600, 900
+    yy, xx = np.mgrid[:h, :w].astype(np.float32)
+    ground, tree = yy > 450 + 10 * np.sin(xx / 60), (xx < 260) & (yy > 180 + 12 * np.sin(xx / 9))
+    wire = np.abs(yy - 120 - 0.1 * xx) < 1.5
+    cloud = np.clip(1.5 - np.hypot(xx - 620, yy - 250) / 110, 0, 1)
+    g = 0.3 + 0.5 * cloud + rng.normal(0, 0.004, (h, w))
+    g[wire] = 0.06
+    g = np.where(tree, 0.55 + 0.35 * cv2.GaussianBlur(rng.normal(0, 3, (h, w)), (0, 0), 2), g)
+    g = np.where(ground, 0.15 + rng.normal(0, 0.01, (h, w)), g)
+    x = np.repeat(np.clip(g, 0, 1)[..., None], 3, 2).astype(np.float32)
+    truth = np.where(ground, 6, np.where(tree, 4, 2)).astype(np.uint8)           # road, tree, sky
+    asked = []
+
+    def run(name, page, also=""):
+        """A model that is right, but rough, and doesn't know the wire; it sees the part of the photo it is given."""
+        pic = page["images"][0, 0]
+        asked.append(also)
+        nh = 427
+        full = cv2.resize(x[..., 0], (640, nh), interpolation=cv2.INTER_AREA)
+        whole = np.abs(pic[:nh] - S.balanced(np.repeat(full[..., None], 3, 2))[..., 0]).mean() < 0.05
+        crops = [(0, 0, h, w)] if whole else [(y, a, round(h * .58), round(w * .58)) for y in (0, h - round(h * .58)) for a in (0, w - round(w * .58))]
+        bal = cv2.cvtColor(S.balanced(x), cv2.COLOR_RGB2GRAY)
+        y, a, ch, cw = min(crops, key=lambda c: np.abs(cv2.resize(bal[c[0]:c[0] + c[2], c[1]:c[1] + c[3]], (160, 107), interpolation=cv2.INTER_AREA)
+                                                       - cv2.resize(pic[:nh], (160, 107), interpolation=cv2.INTER_AREA)).mean())
+        t = cv2.resize(truth[y:y + ch, a:a + cw], (80, 54), interpolation=cv2.INTER_NEAREST)
+        o = np.zeros((1, 150, 80, 80), np.float16)
+        for k in (2, 4, 6):
+            o[0, k, :54] = (t == k) * 8
+        o[0, :, 53:], o[0, 2, 53:] = 0, 12          # the real one calls the grey under the photo sky
+        m = np.zeros((1, 640, 640), np.int64)
+        m[0, :nh] = cv2.resize(t, (640, nh), interpolation=cv2.INTER_NEAREST)
+        return [m, o] if also else [m]
+    got = P.find_parts(x, run)
+    assert P.SCORES in asked and set(got) == {"clearsky", "clouds", "plants", "ground", "walls", "poles", "water", "people", "rest"}, set(got)
+    assert np.allclose(sum(got.values()), 1, atol=1e-3) and min(m.min() for m in got.values()) >= -1e-4
+    inside = cv2.erode((~ground & ~tree).astype(np.uint8), np.ones((25, 25), np.uint8)) > 0
+    assert got["poles"][wire & inside].mean() > 0.6 and got["poles"][~cv2.dilate(wire.astype(np.uint8), np.ones((9, 9))).astype(bool)].mean() < 0.01
+    assert got["ground"][-12:].min() > 0.9, "the last rows must not be sky"
+    assert got["clouds"][250, 620] > 0.95 and got["clearsky"][300, 420] > 0.9 and got["clearsky"][250, 620] < 0.05
+    for part, where in (("ground", ground), ("plants", tree & ~ground)):
+        both = (got[part] > 0.5) & where
+        assert both.sum() / ((got[part] > 0.5) | where).sum() > 0.93, part
+    assert P.cloudiness(0.3 + 0.0003 * yy, np.ones((h, w), np.float32)) is None, "the light of the horizon isn't cloud"
+
+
+@check("Masks: a look for each mask, blended without the photo's own look between them; old edits keep their steps")
+def _():
+    import ir_areas as A
+    import ir_tone as T
+    from unveil import mask_presets as MP
+    presets = {p["name"]: {"name": p["name"], "params": p.get("params", {}), "steps": p.get("steps", [])} for p in C.BUILTIN_PRESETS}
+    bw = next(v for k, v in presets.items() if k.startswith("Infrared black & white"))
+    swap = next(v for k, v in presets.items() if k.startswith("Aerochrome-style (LifePixel)"))
+    img = cv2.cvtColor(scene(900, 600, 7), cv2.COLOR_BGR2RGB)
+    h, w = img.shape[:2]
+    small = C.to_float(img)
+
+    def made(p, steps=(), **kw):
+        st = C.build_steps(p, steps)
+        return C.render_full(img, st, C.measure(st, small, w, C.mask_context(p, w, h)), **kw)
+
+    def alone(look):
+        return made(*C.look_params(look, C.default_params()))
+    left = {"name": "l", "on": True, "shapes": [{"type": "gradient", "x1": -60, "y1": 0, "x2": 60, "y2": 0}], "look": bw}
+    right = {"name": "r", "on": True, "shapes": [{"type": "gradient", "x1": 60, "y1": 0, "x2": -60, "y2": 0}], "look": swap}
+    p = C.default_params()
+    p.update(local=[left, right], spots_ref=[w, h], exposure=0.2)
+    st = C.build_steps(p)
+    assert [s["op"] for s in st] == ["areas"]
+    p["exposure"] = 0.0
+    out, one, two = made(p), alone(bw), alone(swap)
+    assert np.abs(out[:, :350] - one[:, :350]).max() < 2e-3 and np.abs(out[:, 560:] - two[:, 560:]).max() < 2e-3
+    k = ((out - two) * (one - two)).sum((0, 2)) / np.maximum(((one - two) ** 2).sum((0, 2)), 1e-6)       # share of the left look
+    mix = one * k[None, :, None] + two * (1 - k[None, :, None])
+    assert np.abs(out - mix)[:, 380:520].max() < 0.02 and np.all(np.diff(k[395:505]) < 0.005), "one look fades into the other"
+    assert np.abs(out - made(p, rows=100)).max() < 1e-4
+    full = np.ones((1, 1), np.float32)
+    assert np.allclose(A.weights([full, full])[:, 0, 0], [0, 1]) and np.allclose(A.weights([full / 2, full / 2]).sum(0), 1)
+    # switched off, or without a look: the steps every edit had before
+    for a in (left, right):
+        a["on"] = False
+    assert C.build_steps(p) == C.build_steps(dict(p, local=[]))
+    plain = {"name": "x", "on": True, "shapes": left["shapes"], "exposure": -1.0, "look": None}
+    assert C.build_steps(dict(p, local=[plain])) == [{"op": "local", "adjustments": [plain]}]
+    # a softer and a moved edge: the same in a crop as on the whole photo
+    box = {"type": "ellipse", "x": 0, "y": 0, "rx": 150, "ry": 150, "angle": 0, "feather": 0.0}
+    ctx = {"base_wh": (w, h), "ref": (w, h)}
+    area = lambda **kw: T.adjustment_mask(dict(shapes=[box], **kw), small, ctx)
+    plain, grown, shrunk, soft = area(), area(grow=2), area(grow=-2), area(soften=3)
+    assert shrunk.sum() < 0.9 * plain.sum() < 0.9 * 0.95 * grown.sum() and np.abs(soft - soft[::-1]).max() < 0.05
+    assert soft.sum() == soft.sum() and abs(soft.sum() / plain.sum() - 1) < 0.05 and np.abs(np.diff(soft, axis=1)).max() < 0.05
+    part = T.adjustment_mask(dict(shapes=[box], soften=3), small[200:400, 300:500], dict(ctx, origin=(300, 200)))
+    assert np.abs(part - soft[200:400, 300:500]).max() < 1e-3
+    # a colour on grey, its light kept
+    grey = np.repeat(np.linspace(0.1, 0.9, 200, dtype=np.float32)[None, :, None], 3, 2).repeat(20, 0)
+    blue = T.apply_adjust(grey, {"color": 80, "color_hue": 214}, {})
+    lum = lambda v: v @ np.float32([0.3, 0.59, 0.11])
+    assert np.abs(lum(blue) - lum(grey)).max() < 0.01 and (blue[..., 2] - blue[..., 0])[:, 60:140].min() > 0.15
+    # presets
+    a = {"shapes": [], "exposure": 2.0, "tint": 9.0}
+    first, more = MP.order(["clouds"])
+    assert "Stormy clouds" in first and "Brighter" in first and "Golden leaves" in more and len(first + more) == len(MP.PRESETS)
+    assert MP.apply(a, "Deep blue sky") and a["tint"] == 0 and a["color"] == 75
+    assert all(set(v) <= set(MP.KEYS) and set(k) <= set(__import__("ir_smart").KINDS) for _, k, v in MP.PRESETS)
+    try:
+        MP.save("Mine", dict(a, look=bw))
+        b = {}
+        assert MP.apply(b, "Mine", True) and b["look"]["name"] == bw["name"] and b["color"] == 75
+        MP.delete("Mine")
+        assert not MP.own() and not MP.apply(b, "Mine", True)
+    finally:
+        MP._file().unlink(missing_ok=True)
+
+
+@check("Masks: the sky model's scores can be read with ONNX Runtime, and find sky and ground (needs ONNX Runtime)")
+def _():
+    import ir_parts as P
+    from unveil import models as MD, smart_masks as SM
+    if not MD.runtime_ready():
+        raise _Skip("ONNX Runtime not installed here")
+    page = {"images": np.full((1, 3, 640, 640), 0.4, np.float32)}
+    one, two = MD.run(SM.S.SKY_MODELS[0], page, also=P.SCORES), MD.run(SM.S.SKY_MODELS[0], page)
+    assert len(one) == 2 and len(two) == 1 and one[1].shape == (1, 150, 80, 80) and np.array_equal(one[0], two[0])
+    MD.unload()
+
+
+@check("Develop: all parts at once, a look and a preset for a mask, trying looks, pasting, undo (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    import ir_parts as P
+    from unveil import mask_presets as MP, models as MD, smart_masks as SM
+    from unveil.app import MainWindow
+    real = P.find_parts, MD.Pack.ready, MD.RUNNER
+
+    def parts(x, run, doubts=None):
+        h, w = x.shape[:2]
+        where = np.zeros((h, w), np.float32)
+        where[h // 2:] = 1
+        doubts.update(map=where, about={"clearsky": (0.1, "plants"), "clouds": (0.1, "plants"), "ground": (0.8, "walls")})
+        out = {k: np.zeros((h, w), np.float32) for k in ("clearsky", "clouds", "plants", "ground", "walls", "poles", "water", "people", "rest")}
+        out["clearsky"][:h // 2, :w // 2] = out["clouds"][:h // 2, w // 2:] = out["ground"][h // 2:] = 1
+        return out
+    P.find_parts, MD.Pack.ready, MD.RUNNER = parts, lambda self: True, None
+    fs = [TMP / f"parts_{i}.png" for i in (1, 2)]
+    for i, f in enumerate(fs):
+        cv2.imwrite(str(f), scene(600, 400, 190 + i))
+    w = MainWindow()
+    w.resize(1100, 760)
+    w.show()
+    w.tabs.setCurrentWidget(w.develop)
+    dv = w.develop
+
+    def wait(cond, secs=20):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            if cond():
+                return
+            time.sleep(0.01)
+        raise AssertionError("timed out")
+
+    def load(f):
+        dv.load(str(f))
+        wait(lambda: not dv.loading and dv.src is not None and dv.src_info.get("name") == f.name)
+    try:
+        load(fs[0])
+        dv.show_tool("masks")
+        dv.parts_btn.click()
+        wait(lambda: dv._adjs())
+        assert [a["name"] for a in dv._adjs()] == ["Clear sky", "Clouds", "Ground"] and dv.parts_btn.isEnabled()
+        assert dv.show_all_chk.isChecked() and len(dv._all_shown()) == 3 and dv._adjs()[0]["soften"] == SM.SOFT_USUAL
+        wait(lambda: dv.req is None)
+        dv.parts_btn.click()                                # a second time: nothing twice
+        wait(lambda: "already" in w.status_text())
+        assert len(dv._adjs()) == 3
+        # the ground may be wrong: a sign in the list, why, and stripes on that half of the photo
+        assert not dv.adj_list.item(2).icon().isNull() and dv.adj_list.item(0).icon().isNull() and dv.doubt_box.isHidden()
+        dv.adj_list.setCurrentRow(2)
+        assert not dv.doubt_box.isHidden() and "about 80%" in dv.doubt_lbl.text() and "walls" in dv.doubt_lbl.text()
+        assert dv.doubts_chk.isChecked()
+        flat, ctx = np.full((40, 60, 3), 0.5, np.float32), {"origin": (0, 0), "scale": 0.1, "full_width": 600, "full_height": 400}
+        marked = np.abs(dv._stripes_over(flat, dv._doubts_shown(), dict(ctx, **dv._mask_ctx()), (40, 60)) - flat).max(2) > 0.2
+        assert marked[22:].mean() > 0.1 and not marked[:18].any()
+        dv._commit_edit()
+        dv.mask_is_right()
+        assert dv.doubt_box.isHidden() and dv.adj_list.item(2).icon().isNull() and len(dv._doubts_shown()) == 2
+        dv._commit_edit()
+        dv.undo()
+        dv.adj_list.setCurrentRow(2)
+        assert not dv.doubt_box.isHidden()
+        name = next(p["name"] for p in C.BUILTIN_PRESETS if p["name"].startswith("Infrared black & white"))
+        dv.mask_look_btn.click()
+        assert dv.mask_looks.isVisible() and len(dv.mask_looks.looks) == len(dv.looks.looks)
+        dv._mask_look_hovered(name)
+        wait(lambda: dv._trying is not None)
+        assert dv._trying[1]["local"][2]["look"]["name"] == name and not dv._cur_adj().get("look"), "only tried"
+        dv._mask_look_hovered("")
+        wait(lambda: dv._trying is None)
+        dv._commit_edit()
+        n = len(dv._undo)
+        dv.mask_looks.picked.emit(name)
+        assert dv._cur_adj()["look"]["name"] == name and "&&" in dv.mask_look_btn.text() and not dv.show_all_chk.isChecked()
+        assert dv.adj_rows["look_amount"].slider.isEnabled() and dv.preset_box.currentText() != name, "the photo keeps its look"
+        dv._commit_edit()
+        assert len(dv._undo) == n + 1
+        dv.undo()
+        assert not dv._adjs()[2].get("look")
+        dv.redo()
+        assert dv._adjs()[2]["look"]["name"] == name
+        wait(lambda: dv.canvas.img is not None)
+        dv.adj_list.setCurrentRow(0)
+        assert dv.mask_look_btn.text() == "Same as the photo" and not dv.mask_look_del.isEnabled()
+        names = [x.text() for x in dv._preset_menu().actions()]
+        assert names[0] == "Deep blue sky" and "More presets" in names
+        dv.use_mask_preset("Deep blue sky")
+        assert dv.adj_rows["color"].value() == 75 and dv._cur_adj()["exposure"] == -0.45
+        dv._adj_slider("color", 0.0, False)
+        dv._adj_slider("color_hue", 120.0, False)
+        assert dv._cur_adj()["color"] == 50, "a colour picked at strength 0 shows"
+        dv.use_mask_preset("Deep blue sky")
+        dv.copy_settings()
+        load(fs[1])
+        dv.paste_settings()
+        wait(lambda: dv._adjs() and not SM.waiting(dv.params))
+        assert [s["shapes"][0]["kind"] for s in dv._adjs()] == ["clearsky", "clouds", "ground"] and dv._adjs()[2]["look"]["name"] == name
+        assert SM.doubtful(dv._adjs()[2]) and "Check Ground" in w.status_text(), "said on the other photo too"
+        dv.adj_list.setCurrentRow(2)
+        dv.clear_mask_look()
+        assert not dv._cur_adj()["look"]
+    finally:
+        P.find_parts, MD.Pack.ready, MD.RUNNER = real
+        dv.flush_settings()
+        w.server.close()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
 @check("Develop: smart mask buttons, picking an object, pasting to another photo, undo (needs Qt)")
 def _():
     try:
@@ -10740,7 +11024,8 @@ def _():
     from unveil import models as MD, smart_masks as SM
     from unveil.app import MainWindow
     Qt = QtCore.Qt
-    real = S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready
+    real = S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready, MD.gives_scores
+    MD.gives_scores = lambda: False                        # the sky by itself, as on a phone
     here, asked, hold = [], [], [False]
 
     def find(share):
@@ -10753,7 +11038,7 @@ def _():
             return m
         return f
 
-    def obj(x, seen, run, box, points):
+    def obj(x, seen, run, box, points, *_):
         asked.append((box, [tuple(p) for p in points]))
         return find(0.2 + 0.1 * len(points))(x)
     import threading
@@ -10860,7 +11145,7 @@ def _():
         assert len(dv._adjs()) == 2 and dv.params["local"][0]["shapes"][0]["mask"] == a["shapes"][0]["mask"]
     finally:
         hold[0] = False
-        S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready = real
+        S.find_sky, S.find_subject, S.look_at, S.find_object, MD.Pack.ready, MD.gives_scores = real
         dv.flush_settings()
         w.server.close()
         w.close()
@@ -11991,6 +12276,7 @@ def _together_ai():
     load, C.load_photo = C.load_photo, fake
     sky, S.find_sky = S.find_sky, upper_half
     ready, MD.Pack.ready = MD.Pack.ready, lambda self: True
+    scores, MD.gives_scores = MD.gives_scores, lambda: False
     with _FakeNoiseModel() as m:
         try:
             p = C.default_params()
@@ -12012,7 +12298,7 @@ def _together_ai():
             BT.developed(g, dict(edit, params=other))
             assert calls.count(False) == 2
         finally:
-            C.load_photo, S.find_sky, MD.Pack.ready = load, sky, ready
+            C.load_photo, S.find_sky, MD.Pack.ready, MD.gives_scores = load, sky, ready, scores
 
 
 @check("together: the AI's photo waits for a mask or blemishes being found; Stop printing stops the AI (needs Qt)")
@@ -12042,6 +12328,9 @@ def _together_waits():
         def find(self, *_a):
             slow.wait(20)
             return SM.keep(np.eye(self.size[1], self.size[0], dtype=np.float32)), 0.5
+
+        def doubt(self, _kind):
+            return {}
 
     def until(what, why):
         t0 = time.time()

@@ -39,15 +39,16 @@ ICONS = {
     "close": "M6 6l12 12M18 6 6 18",
     "sort_up": "M12 20V4M6 10l6-6 6 6", "sort_down": "M12 4v16M6 14l6 6 6-6",
     "panel_left": "M3 5h18v14H3zM9 5v14", "panel_right": "M3 5h18v14H3zM15 5v14",
+    "warn": "M12 4 2.5 20h19zM12 10v5M12 17.6v.2",
     "small": "M8 8h8v8H8z", "large": "M4 4h16v16H4z", "few": "M3 5h5v14H3zM9.5 5h5v14h-5zM16 5h5v14h-5z",
     "chev_right": "m9 5 7 7-7 7", "chev_down": "m5 9 7 7 7-7",
 }
 
 
-def icon(name, size=20, width=1.8, on="soft"):
-    """One of ICONS as a QIcon, sharp on high-resolution screens. on: the name of the colour
+def icon(name, size=20, width=1.8, on="soft", usual="soft"):
+    """One of ICONS as a QIcon, sharp on high-resolution screens. usual: the name of its colour, on: that
     while the button is checked. Use set_icon for a button, so that it follows the skin."""
-    return _icon(name, size, width, COLORS["soft"], COLORS[on], COLORS["off"])
+    return _icon(name, size, width, COLORS[usual], COLORS[on], COLORS["off"])
 
 
 @functools.lru_cache(maxsize=None)
@@ -356,6 +357,7 @@ def apply_theme(app, change=None):
         QToolButton#plain:focus {{ border-color: {c['gold']}; }}
 
         QLabel[hint="true"] {{ color: {c['muted']}; }}
+        QLabel[warn="true"] {{ color: {c['warn']}; }}
         QLabel[mark="true"] {{ color: {c['gold']}; font-size: 9pt; }}
         QLabel[title="true"] {{ font-size: 14pt; font-weight: 600; }}
         QLabel[strong="true"] {{ font-weight: 600; }}

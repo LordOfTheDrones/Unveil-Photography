@@ -1,5 +1,7 @@
 """Smart masks for Unveil (no GUI): find the sky, the subject or one object in a photo.
 
+Skies, and the other parts of an outdoor photo, are found with ir_parts.py.
+
 The finding is done by three small AI models, run by a function the caller gives
 (run(file name, {input: array}) -> [arrays], see unveil/models.py). What is done to the photo
 before and to the mask after is not AI:
@@ -25,8 +27,9 @@ import numpy as np
 SKY_MODELS = ("sky_yolo26s_ade20k_fp16.onnx", "sky_night_yolo26s_fp16.onnx")   # as it was made, and trained further on starry nights
 SUBJECT_MODEL = "silueta.onnx"
 OBJECT_MODELS = ("sam2.1_tiny_image.onnx", "sam2.1_tiny_prompt.onnx", "sam2.1_tiny_mask.onnx")
-KINDS = ("sky", "subject", "background", "object")
-AUTO = ("sky", "subject", "background")       # found again by itself on another photo
+PARTS = ("sky", "clearsky", "clouds", "plants", "ground", "walls", "poles", "water", "people")     # see ir_parts.py
+KINDS = PARTS + ("subject", "background", "object")
+AUTO = PARTS + ("subject", "background")       # found again by itself on another photo
 FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Models")
 MASK_SIZE = 2000                              # long side of a finished mask
 _MEAN, _STD = np.float32([.485, .456, .406]), np.float32([.229, .224, .225])
@@ -91,13 +94,17 @@ def find_sky(x, run):
     return redraw_edge(x, _up(cv2.GaussianBlur(m, (0, 0), 0.8), x))
 
 
-def find_subject(x, run):
-    """0..1 mask of what the photo is of."""
+def find_subject(x, run, doubts=None):
+    """0..1 mask of what the photo is of. doubts: a dict that gets "map" and "about", as in ir_parts."""
     y = run(SUBJECT_MODEL, {"input.1": _blob(balanced(x), 320)})[0].squeeze()
     lo, hi = float(y.min()), float(y.max())
     if hi < 0.3:                                           # nothing stands out
         return np.zeros(x.shape[:2], np.float32)
-    return snap_edge(x, _up((y - lo) / max(hi - lo, 1e-6), x))
+    y = (y - lo) / max(hi - lo, 1e-6)
+    if doubts is not None:                                 # neither on it nor beside it, and compared with its size
+        half = ((y > 0.15) & (y < 0.85)).astype(np.float32)
+        doubts["map"], doubts["about"] = half, {"subject": (min(1.0, float(half.sum() / max((y > 0.5).sum(), 1))), "")}
+    return snap_edge(x, _up(y, x))
 
 
 def look_at(x, run):
@@ -106,9 +113,10 @@ def look_at(x, run):
     return o[6] + _no_memory(), o[4], o[5]
 
 
-def find_object(x, seen, run, box=None, points=()):
+def find_object(x, seen, run, box=None, points=(), doubts=None):
     """0..1 mask of one thing. seen: look_at()'s answer. box: (x0, y0, x1, y1) around it, points:
-    [(x, y, 1 on it / 0 not part of it)], all as fractions of the photo."""
+    [(x, y, 1 on it / 0 not part of it)], all as fractions of the photo. doubts: as in find_subject,
+    from the mark that the model gives its own answer."""
     at, label = [], []
     if box is not None:
         at += [box[:2], box[2:]]
@@ -126,6 +134,8 @@ def find_object(x, seen, run, box=None, points=()):
         "dense_prompt_embeddings": dense, "high_res_features1": seen[1], "high_res_features2": seen[2]})
     # one answer when several clicks say what is meant, otherwise the likeliest of three
     best = 0 if box is None and len(at) > 1 else 1 + int(score[0, 1:].argmax())
+    if doubts is not None:
+        doubts["about"] = {"object": (min(max(1 - float(score[0, best]), 0.0), 1.0), "")}
     logits = cv2.resize(m[0, best], (x.shape[1], x.shape[0]), interpolation=cv2.INTER_CUBIC)
     return snap_edge(x, _sigmoid(logits))
 
@@ -223,7 +233,7 @@ def layer(name):
     if m is not None:
         with _masks_lock:
             _masks[name] = m
-            while len(_masks) > 8:
+            while len(_masks) > 16:
                 _masks.popitem(last=False)
     return m
 

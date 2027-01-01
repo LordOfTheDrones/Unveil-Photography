@@ -33,7 +33,7 @@ from . import video as V
 from . import develop_tools as DTL
 from . import dustmap as DM
 from . import lenses as LN
-from . import batch as BT
+from . import batch as BT, smart_masks as SM
 from .core import C, F, H, R
 from .widgets import Bridge, choose_wb, key_text, np_to_qimage, photo_hub
 from .develop_adjust import AdjustPart
@@ -49,7 +49,7 @@ from .develop_masks import MasksPart
 from .develop_noise import NoisePart
 from .develop_raw import RawPart
 from .develop_retouch import RetouchPart
-from .develop_smart import SmartPart
+from .develop_smart import PART_COLOURS, SmartPart
 from .develop_video import VideoPart
 import ir_hdr as HD
 from ir_files import plain_reason
@@ -589,6 +589,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             self._settings_path = str(info.get("path"))
             self._smart_failed.clear()
             self._smart_finder = self._object = None
+            self.parts_btn.setEnabled(SM.PACK.works_here)
             self._mask_seen()
             if self.canvas.tool is self.object_tool:
                 self.canvas.set_tool(None)
@@ -1012,7 +1013,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                         "visualize": self.vis_chk.isChecked(), "an": self.analysis,
                         "hdr_show": self.hdr_show_chk.isChecked(),
                         "headroom": self.headroom, "nlf": self.nlf, "maskctx": self._mask_ctx(),
-                        "mask_show": self._mask_shown(), "mask_index": self.selected_adj or 0,
+                        "mask_show": self._mask_shown(), "masks_all": self._all_shown(), "doubts": self._doubts_shown(), "mask_index": self.selected_adj or 0,
                         "skin_show": self.skin_show_chk.isChecked()}
         self.req_event.set()
         if not full:
@@ -1101,18 +1102,31 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             out = out.copy()
             out[hi] = (1.0, 0.15, 0.15)
             out[lo] = (0.15, 0.35, 1.0)
-        if r.get("mask_show") and not r.get("visualize"):
+
+        def mask_of(a, index):
+            """Where a mask works on what is in view."""
+            import ir_areas
             import ir_tone as T
-            li = next((i for i, st in enumerate(steps) if st.get("op") == "local"), len(steps))
-            pre = self._run_range(C.to_float(lv[b0:b1, a0:a1]), steps, ctx, 0, li) if not r["original"] \
-                else C.to_float(lv[b0:b1, a0:a1])
-            before_adj = [a for a in (r["params"].get("local") or [])[:max(0, r.get("mask_index", 0))]
-                          if a.get("on", True)]
-            if before_adj:
-                pre = T.op_local(pre, before_adj, ctx)
-            reg = pre[sy0 - b0:sy0 - b0 + (sy1 - sy0), sx0 - a0:sx0 - a0 + (sx1 - sx0)]
             mctx = dict(ctx, origin=(sx0, sy0))
-            out = self._red_over(out, T.mask_preview(r["mask_show"], reg, mctx))
+            if (a.get("range") or {}).get("channel", "none") in (None, "none"):       # it doesn't depend on the colours
+                return T.mask_preview(a, np.zeros((sy1 - sy0, sx1 - sx0, 3), np.float32), mctx)
+            pre = C.to_float(lv[b0:b1, a0:a1])
+            own = (a.get("look") or {}).get("name")
+            at = next((i for i, st in enumerate(steps) if st.get("op") == ("areas" if own else "local")), len(steps))
+            if not r["original"]:
+                pre = self._run_range(pre, steps, ctx, 0, at)
+            if own and at < len(steps):
+                pre = ir_areas.base(pre, steps[at], ctx, at)
+            elif index and not own:
+                pre = T.op_local(pre, [b for b in (r["params"].get("local") or [])[:index] if b.get("on", True)], ctx)
+            return T.mask_preview(a, pre[sy0 - b0:sy1 - b0, sx0 - a0:sx1 - a0], mctx)
+
+        if r.get("masks_all") and not r.get("visualize"):
+            out = self._masks_over(out, [(a, mask_of(a, i)) for i, a in r["masks_all"]])
+        elif r.get("mask_show") and not r.get("visualize"):
+            out = self._red_over(out, mask_of(r["mask_show"], r.get("mask_index", 0)))
+        if r.get("doubts") and not r.get("visualize"):
+            out = self._stripes_over(out, r["doubts"], dict(ctx, origin=(sx0, sy0)), (sy1 - sy0, sx1 - sx0))
         fi = next((i for i, st in enumerate(steps) if st.get("op") == "foliage"), None)
         if r.get("skin_show") and fi is not None and not r.get("visualize"):
             pre = self._run_range(C.to_float(lv[b0:b1, a0:a1]), steps, ctx, 0, fi)
@@ -1138,6 +1152,35 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             r["before"] = self._before_cache[1]
         dx, dy = max(0, (cw - dw) // 2), max(0, (ch - dh) // 2)
         return rgb, dx, dy
+
+    @staticmethod
+    def _masks_over(out, masks):
+        """The view with every mask in a colour of its own."""
+        import colorsys
+        h, w = out.shape[:2]
+        grey = out @ np.float32([0.299, 0.587, 0.114])
+        for i, (a, m) in enumerate(masks):
+            kind = next((s.get("kind") for s in a.get("shapes") or [] if s.get("type") == "smart"), None)
+            col = PART_COLOURS.get(kind) or colorsys.hsv_to_rgb((0.08 + 0.381966 * i) % 1, 0.7, 0.95)
+            if m.shape != (h, w):
+                m = cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR)
+            tinted = np.float32(col) * (0.3 + 0.7 * grey[..., None])
+            out = out + (tinted - out) * (0.8 * m[..., None])
+        return out.astype(np.float32)
+
+    @staticmethod
+    def _stripes_over(out, places, ctx, size):
+        """The view with orange stripes on the doubtful places of the masks (see smart_masks.places)."""
+        import ir_tone as T
+        h, w = out.shape[:2]
+        empty, m = np.zeros((*size, 3), np.float32), np.zeros(size, np.float32)
+        for pair in places:
+            m = np.maximum(m, np.minimum(*(T.mask_preview({"shapes": s}, empty, ctx) for s in pair)))
+        if m.shape != (h, w):
+            m = cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR)
+        y, x = np.ogrid[:h, :w]
+        m = (m > 0.5) * np.clip(2.5 - np.abs((x + y) % 14 - 7.0), 0, 1).astype(np.float32)
+        return out + (np.float32([1, 0.55, 0.05]) - out) * (0.9 * m[..., None])
 
     @staticmethod
     def _red_over(out, m):
@@ -1263,6 +1306,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             token, name, img = payload
             if token == self._looks_token:
                 self.looks.set_thumb(name, img)
+                self.mask_looks.set_thumb(name, img)
         elif kind == "hist":
             self.hist.set_data(*payload)
         elif kind == "dust_progress":

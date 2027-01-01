@@ -37,7 +37,7 @@ MOST_JSON, MOST_MASK, MOST_MASKS, MOST_SIDE = 100_000_000, 20_000_000, 400_000_0
 _ID, _MASK = re.compile(r"[0-9a-f]{32}"), re.compile(r"[0-9a-f]{20}")
 _MASK_KEYS = {"name", "on", "shapes", "range", "invert", "opacity", "mask_blur"} | {s[1] for s in OP.ADJ_SLIDERS}
 if importlib.util.find_spec("ir_areas"):                   # masks with a look of their own
-    _MASK_KEYS |= {"look", "look_amount"}
+    _MASK_KEYS |= {"look", "look_amount", "soften", "grow", "color", "color_hue"}
 
 
 def photo_id(path):
@@ -130,6 +130,8 @@ def _checked(e):
             raise ValueError("white balance")
     if any(s.get("type") is None for a in edit["params"].get("local") or [] for s in a.get("shapes") or []):
         raise ValueError("mask")
+    if any(not _same_kind(s.get("unsure", 0), 0) for a in edit["params"].get("local") or [] for s in a.get("shapes") or []):
+        raise ValueError("unsure")
     C.build_steps(C.merge_params({k: v for k, v in edit["params"].items() if k in usual}), edit.get("steps") or [])
     size = photo.get("size")
     return {"photo": {"id": photo["id"], "name": re.split(r"[\\/]", photo["name"])[-1][:200],
@@ -186,7 +188,7 @@ def in_words(things):
 def _mask_names(x):
     """The finished masks anywhere in an edit."""
     if isinstance(x, dict):
-        return {n for k, v in x.items() for n in ([v] if k == "mask" and isinstance(v, str) and _MASK.fullmatch(v) else _mask_names(v))}
+        return {n for k, v in x.items() for n in ([v] if k in ("mask", "doubts") and isinstance(v, str) and _MASK.fullmatch(v) else _mask_names(v))}
     return {n for v in x for n in _mask_names(v)} if isinstance(x, list) else set()
 
 

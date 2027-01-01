@@ -929,6 +929,15 @@ def build_steps(params, action_steps=(), headroom=1.0):
     photo's values reach (RAW photos are developed with room above white, values / headroom)."""
     p = merge_params(params)
     steps = []
+    import ir_areas
+    blend = ir_areas.steps_for(p, action_steps, headroom)        # masks that have a look of their own
+    if blend:
+        rest = dict(default_params(), **{k: p[k] for k in ("nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "vignette",
+                                                           "vignette_size", "vignette_feather", "grain", "grain_size", "grain_color")})
+        rest["local"] = [a for a in p["local"] if not (a.get("look") or {}).get("name")]
+        steps = build_steps(rest)
+        steps.insert(1 if steps and steps[0]["op"] == "noise_reduction" else 0, blend)
+        return steps
     if p["nr_lum"] or p["nr_color"]:
         steps.append({"op": "noise_reduction", "luminance": p["nr_lum"], "color": p["nr_color"]})
     g = wb_gains(p)
@@ -1017,6 +1026,28 @@ def build_steps(params, action_steps=(), headroom=1.0):
         steps.append({"op": "grain", "amount": p["grain"] / 100, "size": p["grain_size"],
                       "color": p["grain_color"] / 100})
     return steps
+
+
+RETOUCH = ("spots", "spots_ref", "angle", "crop", "aspect", "persp_v", "persp_h", "local",
+           "skin", "skin_amount", "skin_size", "skin_area")          # this photo's own
+PER_PHOTO = ("wb", "wb_axes", "temp", "tint", "exposure") + RETOUCH          # kept when a look is applied
+LOOK_DETAIL = ("defringe", "defringe_radius", "nr_lum", "nr_color", "sharpen", "sharpen_radius", "sharpen_mask", "clarity", "texture", "dehaze",
+               "tone_curve", "tm_contrast", "tm_white_ev", "tm_preserve", "teq", "teq_smooth", "teq_detail",
+               "hdr", "hdr_peak", "hdr_boost")
+CAMERA = ("auto_dust", "lens_on", "lens_name", "lens_dist", "lens_tca", "lens_vig", "flat", "flat_auto", "flat_strength",
+          "hot_size", "hot_bright", "hot_blue", "hot_green", "mono_raw", "gamut", "nr_method")
+
+
+def look_params(look, params):
+    """(params, steps) of a photo with the settings `params` after this look is applied to it."""
+    own = look.get("params") or {}
+    keep = {k: copy.deepcopy(params[k]) for k in PER_PHOTO + CAMERA}
+    keep.update({k: copy.deepcopy(params[k]) for k in LOOK_DETAIL if k not in own})
+    steps = copy.deepcopy(look.get("steps") or [])
+    steps = [dict(s, supported=s.get("supported", True), enabled=s.get("enabled", True)) for s in steps]
+    out, steps, _lifted = lift_to_params(steps, look.get("params"))
+    out.update(keep)
+    return out, steps
 
 
 def _faded(steps, share):
@@ -1341,6 +1372,9 @@ def step_margin(steps, full_width, scale):
         elif s.get("op") == "halation":
             import ir_film as FM
             m += FM.halation_margin(full_width, scale, s.get("radius", 1.0))
+        elif s.get("op") == "areas":
+            import ir_areas
+            m += ir_areas.margin(s, full_width, scale)
         elif s.get("op") == "group":
             m += step_margin(s.get("steps") or [], full_width, scale)
         elif s.get("op") == "foliage":
@@ -1456,6 +1490,9 @@ def run_step(img, s, ctx, i):
         import ir_film as FM
         out = FM.op_halation(img, ctx.get("full_width", img.shape[1]), ctx.get("scale", 1.0), s.get("amount", 0.5),
                              s.get("radius", 1.0), s.get("threshold", 0.75), s.get("tint", (1.0, 0.32, 0.12)))
+    elif op == "areas":
+        import ir_areas
+        return ir_areas.op_areas(img, s, ctx, i)
     elif op == "group":
         # several steps faded together; more than 100% goes past them
         subs = s.get("steps") or []
@@ -1639,7 +1676,7 @@ def measure(steps, analysis_img, full_width, extra=None):
 
 
 AUTO_OPS = ("auto_levels", "eir", "aero", "astro_bg", "astro_stretch", "star_reduce", "nb_extract", "ndvi",
-            "dehaze", "local")      # steps whose values are measured on the whole photo
+            "dehaze", "local", "areas")      # steps whose values are measured on the whole photo
 
 
 def is_auto(s):
@@ -1653,6 +1690,9 @@ def measured_part(steps):
     out = list(steps[:last + 1])
     if out and out[-1].get("op") == "foliage":            # measured before its own sliders do anything
         out[-1] = {"op": "foliage", "steps": out[-1]["steps"]}
+    if out and out[-1].get("op") == "areas":              # the looks are measured on the whole photo, wherever the masks are
+        out[-1] = {"op": "areas", "steps": out[-1]["steps"],
+                   "areas": [[a["steps"], bool(a["mask"].get("dehaze"))] for a in out[-1]["areas"]]}
     return out
 
 
@@ -1694,7 +1734,7 @@ def run_steps_banded(img, steps, ctx, lo=0, hi=None, workers=None):
 def _has_glow(s):
     """Glow's blur is worked out on a smaller copy of each band, so other bands change its last
     decimals: saved edits keep the bands they were made with."""
-    return s.get("op") == "glow" or any(_has_glow(t) for t in s.get("steps") or [])
+    return s.get("op") == "glow" or any(_has_glow(t) for t in (s.get("steps") or []) + (s.get("areas") or []))
 
 
 def _run_banded(cur, steps, c, lo_all, hi_all, rows, progress, workers):

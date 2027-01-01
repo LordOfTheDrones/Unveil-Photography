@@ -24,6 +24,16 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.54
+  Unveil tells you which masks may be wrong (Develop > Masks)
+  - After finding masks, those Unveil isn't sure about get a warning sign in the list. Pick one to
+    read why, such as "about 65% of this mask is doubtful and may be plants".
+  - "Show doubtful places" puts orange stripes on the places it isn't sure about. Take what is wrong
+    out with the brush, and its stripes go too. "This mask is right" takes the warning away.
+  - Subject, Background and Object masks are checked too, and masks found again on other photos.
+    "Develop selected" in the Library says how many photos have masks to check; the log has their names.
+  - It is an estimate: some marked masks are right, and a mask without a sign can still be wrong.
+
 New in 1.53
   Update Unveil from inside Unveil, and try other versions
   - Settings > Updates checks GitHub for a newer version and changes to it. You don't have to download or unpack a zip
@@ -79,6 +89,23 @@ New in 1.51
   - The phone can't do everything the PC can, such as Darktable's RAW development, lens correction, flat fields and HDR.
     The app says what looks different. Those settings stay with the edit and are still there when it comes back.
   - An edit file from a newer Unveil works too: what this one doesn't know is kept and said.
+
+New in 1.48
+  Masks that separate the whole photo (Develop > Masks)
+  - "Find all parts of the photo" makes a mask each for clear sky, clouds, plants, ground, walls,
+    poles and wires, water and people, as far as they are in the photo. It takes some seconds.
+    Each part also has a button of its own. "Show all masks in colours" shows what is covered.
+  - Wires, poles and bare branches against the sky are traced in the photo, so the sky mask now
+    leaves them out. Sky masks you made before stay as they are.
+  - Copy such an edit to other photos and the parts are found again on each one.
+  Every mask can have its own look
+  - "Look inside the mask" gives a mask any look of the Look tool, or one of your own. Point at a
+    look to try it. Where two masks meet, one look fades gently into the other.
+  - Presets sets the sliders for what the mask is of: deep blue sky, stormy clouds, golden leaves,
+    warm stone and more. "Save as preset..." keeps your own, with the mask's look.
+  - Colour strength and Colour give a mask a colour while its light and dark stay. They also work on
+    grey infrared, such as from an R72 filter, where Saturation has nothing to strengthen.
+  - Soft edge sets how wide the fade is, Grow or shrink moves the edge.
 
 New in 1.46
   Clean takes the hotspot out of dark parts too
@@ -902,7 +929,8 @@ Local adjustments (Develop)
   + Gradient / + Ellipse: drag on the photo; + Range only: by brightness, a channel
   (e.g. blue for an IR sky), hue or saturation. Each has exposure, contrast,
   highlights, shadows, saturation, hue, temperature, tint, clarity, dehaze and
-  sharpness. Masks follow crop and perspective. Show mask paints them red.
+  sharpness, and a colour and a look of its own. Masks follow crop and perspective. Show mask
+  paints them red. "Find all parts of the photo" makes the masks for you.
 
 Spots, dust and crop (Develop)
   Spots and dust: click "Remove spots", then click each spot (Heal, Clone, or Dust

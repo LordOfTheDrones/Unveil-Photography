@@ -8,7 +8,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
-from . import on_photo as OP, shortcuts as SC, smart_masks as SM
+from . import mask_presets as MP, on_photo as OP, shortcuts as SC, smart_masks as SM
 from .develop_common import RANGE_CHANNELS, ADJ_SLIDERS
 
 Qt = QtCore.Qt
@@ -46,8 +46,10 @@ class MasksPart:
         for row in self.adj_rows.values():
             for wdg in row.widgets():
                 wdg.setEnabled(enabled)
-        for wdg in (self.inv_chk, self.range_ch_box, self.show_mask_chk):
+        for wdg in (self.inv_chk, self.range_ch_box, self.show_mask_chk, self.mask_look_btn, self.mask_preset_btn):
             wdg.setEnabled(enabled)
+        self._show_mask_look(a)
+        self._mark_doubtful(a)
         if a is None:
             self.adj_lbl.setText("Add an adjustment, then draw its shape on the photo and move its sliders. "
                                  "Several can be combined." if not self._adjs() else "Pick an adjustment above.")
@@ -62,6 +64,8 @@ class MasksPart:
         self.adj_rows["range.feather"].set_value(float(rng.get("feather", 36 if hue else 0.1)) * k)
         self.adj_rows["opacity"].set_value(float(a.get("opacity", 100)))
         self.adj_rows["mask_blur"].set_value(float(a.get("mask_blur", 0)))
+        for key in ("soften", "grow"):
+            self.adj_rows[key].set_value(float(a.get(key, 0)))
         for _, key, *_ in ADJ_SLIDERS:
             self.adj_rows[key].set_value(float(a.get(key, 0)))
         self.inv_chk.blockSignals(True)
@@ -285,9 +289,125 @@ class MasksPart:
             rng[key[6:]] = float(v) * k
         else:
             a[key] = float(v)
-            if key not in ("opacity", "mask_blur"):
+            if key == "color_hue" and not a.get("color"):        # a colour picked without any strength: show it
+                a["color"] = 50.0
+                self.adj_rows["color"].set_value(50.0)
+            if key not in ("opacity", "mask_blur", "soften", "grow"):
                 self._mask_seen()
         self.request(not quick)
+
+    # ---- a look of its own
+    def _show_mask_look(self, a):
+        name = ((a or {}).get("look") or {}).get("name", "")
+        self.mask_look_btn.setText(name.replace("My look: ", "").replace("&", "&&") or "Same as the photo")
+        self.mask_look_btn.setToolTip((name + "\n\n" if name else "") + "Give this mask a look of its own. Point at a look to try "
+                                      "it, click it to use it")
+        self.mask_look_del.setEnabled(bool(name))
+        self.adj_rows["look_amount"].set_value(float((a or {}).get("look_amount", 100)))
+        for wdg in self.adj_rows["look_amount"].widgets():
+            wdg.setEnabled(bool(name))
+        self.mask_looks.set_current(name)
+        if a is None and self.mask_looks.isVisibleTo(self):
+            self.mask_look_btn.setChecked(False)
+            self.mask_looks.hide()
+
+    def toggle_mask_looks(self, *_):
+        on = self.mask_look_btn.isChecked() and self._cur_adj() is not None
+        self.mask_look_btn.setChecked(on)
+        self.mask_looks.setVisible(on)
+        if on:
+            self._looks_key = None
+            self.looks_timer.start()
+
+    def _with_mask_look(self, name):
+        """The look as a mask keeps it, or None when there is no such look."""
+        look = self._find_preset(name)[0]
+        return None if look is None else {"name": name, "params": copy.deepcopy(look.get("params") or {}),
+                                          "steps": copy.deepcopy(look.get("steps") or [])}
+
+    def set_mask_look(self, name):
+        a = self._cur_adj()
+        look = self._with_mask_look(name)
+        if a is None or look is None:
+            return
+        core.alog(f"Develop: look '{name}' for the mask '{a.get('name')}'")
+        self._stop_trying()
+        a["look"] = look
+        a.setdefault("look_amount", 100)
+        self._mask_seen()
+        self._show_mask_look(a)
+        self.request(True)
+
+    def clear_mask_look(self, *_):
+        a = self._cur_adj()
+        if a is not None and a.get("look"):
+            a["look"] = None
+            self._show_mask_look(a)
+            self.request(True)
+
+    def _mask_look_hovered(self, name):
+        """Try a look in the selected mask, as the Look tool does on the whole photo."""
+        self._look_hovered(name)
+
+    def _trying_in_mask(self, name):
+        """(params, steps) of the photo with this look in the selected mask, or None."""
+        look = self._with_mask_look(name) if self._cur_adj() is not None else None
+        if look is None:
+            return None
+        params = copy.deepcopy(self.params)
+        params["local"][self.selected_adj]["look"] = look
+        return params, self.action_steps
+
+    # ---- presets for the sliders
+    def _mask_kinds(self):
+        return [s.get("kind") for s in (self._cur_adj() or {}).get("shapes") or [] if s.get("type") == "smart"]
+
+    def mask_preset_menu(self, *_):
+        if self._cur_adj() is None:
+            return
+        m = self._preset_menu()
+        m.exec(self.mask_preset_btn.mapToGlobal(QtCore.QPoint(0, self.mask_preset_btn.height())))
+
+    def _preset_menu(self):
+        m = QtWidgets.QMenu(self)
+        mine = list(MP.own())
+        for n in mine:
+            m.addAction(n, lambda n=n: self.use_mask_preset(n, True))
+        if mine:
+            m.addSeparator()
+        first, more = MP.order(self._mask_kinds())
+        for n in first:
+            m.addAction(n, lambda n=n: self.use_mask_preset(n))
+        sub = m.addMenu("More presets")
+        for n in more:
+            sub.addAction(n, lambda n=n: self.use_mask_preset(n))
+        if mine:
+            sub = m.addMenu("Delete a preset")
+            for n in mine:
+                sub.addAction(n, lambda n=n: MP.delete(n))
+        return m
+
+    def use_mask_preset(self, name, mine=False):
+        a = self._cur_adj()
+        if a is not None and MP.apply(a, name, mine):
+            self._mask_seen()
+            self._show_adj()
+            self.request(True)
+
+    def save_mask_preset(self, *_):
+        a = self._cur_adj()
+        if a is None:
+            self.status.emit("Pick or add an adjustment first.")
+            return
+        name, ok = QtWidgets.QInputDialog.getText(self, "Save preset", "Name for this preset:")
+        name = name.strip()
+        if not ok or not name:
+            return
+        if name in MP.own() and QtWidgets.QMessageBox.question(self, "Save preset", f"Replace the preset '{name}'?") \
+                != QtWidgets.QMessageBox.Yes:
+            return
+        MP.save(name, a)
+        self.status.emit(f"Preset '{name}' saved.")
 
     # mask tool callbacks (shapes stored in photo pixels from the centre, like spots)
     def mask_shapes(self):
@@ -349,3 +469,7 @@ class MasksPart:
     def _mask_shown(self):
         a = self._cur_adj()
         return copy.deepcopy(a) if (a is not None and self.show_mask_chk.isChecked()) else None
+
+    def _all_shown(self):
+        on = self.show_all_chk.isChecked() and self.tool == "masks"
+        return [(i, copy.deepcopy(a)) for i, a in enumerate(self._adjs()) if a.get("on", True)] if on else None
