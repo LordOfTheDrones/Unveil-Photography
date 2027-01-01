@@ -101,6 +101,23 @@ New in 1.50
   - This needs one more library, pillow-heif. Run Install_Unveil.bat again (on Linux: install.sh) to add it. Without
     it, Unveil works as before and says what is missing when you open such a photo.
 
+New in 1.49
+  Smart albums: albums that fill themselves
+  - Choose filters in the Library as usual (Lens and filter, the search, Show, a date), then click "Save as smart album..."
+    under the buttons, or "New smart..." beside Albums. It looks in every folder in the Library, or in one folder and the
+    folders inside it.
+  - Each time you open it, it shows the photos that fit now: tag or rate a photo and it joins or leaves by itself.
+  - Its filters appear on the buttons. Change them to look further, or keep them with "Save changes". When you go back to a
+    folder, the filters you had there come back.
+  - Right-click a smart album to change its name or folder, to delete it, or to use its filters on the folder that is open.
+  Stacks: a burst shows as one photo
+  - Right panel, Stacks: "Stack bursts" stacks photos taken right after one another with the same camera. "Stack selected"
+    (Ctrl+G) makes a stack of any photos, and "Stack these sets" under Similar photos uses the last search.
+  - Click the number on a stack to open or close it (S; Shift+S for all). The top photo shows while it is closed: open the
+    stack, select another and click "Put on top" to change it. Unstack (Ctrl+Shift+G) takes it apart, Undo takes that back.
+  - What you do with a closed stack is done to its top photo only. Right-click > "Select all photos of the stack" for all.
+  - View > "Stacks as one photo" switches them off. No photo is moved or changed.
+
 New in 1.48
   Masks that separate the whole photo (Develop > Masks)
   - "Find all parts of the photo" makes a mask each for clear sky, clouds, plants, ground, walls,

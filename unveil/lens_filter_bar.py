@@ -14,6 +14,8 @@ MOST_HIGH = 200                   # taller than this, it scrolls
 
 class LensFilterBar(QtWidgets.QWidget):
     changed = QtCore.Signal()
+    save = QtCore.Signal()                        # the filters as a new smart album
+    saveChanges = QtCore.Signal()                 # to the smart album that is open
 
     def __init__(self):
         super().__init__()
@@ -57,7 +59,12 @@ class LensFilterBar(QtWidgets.QWidget):
         self.off_btn = button("Show all for now", lambda: self.switch(), "Show every photo without losing what is chosen here. Click again to "
                               "go back to it ({library.filters_off})")
         self.off_btn.setCheckable(True)
-        foot = wrap(self.more_btn, self.off_btn)
+        self.save_btn = flat(button("Save as smart album...", self.save.emit, "An album that always shows the photos these filters fit, with "
+                                    "the search and what is chosen under Show"))
+        self.keep_btn = button("Save changes", self.saveChanges.emit, "Keep these filters for the smart album that is open")
+        self.save_btn.hide()
+        self.keep_btn.hide()
+        foot = wrap(self.more_btn, self.off_btn, self.save_btn, self.keep_btn)
         grid.addWidget(foot, len(LV.GROUPS), 2)
         self.area = scrolled(self.inside, horizontal=False)
         lay = QtWidgets.QVBoxLayout(self)
@@ -124,6 +131,13 @@ class LensFilterBar(QtWidgets.QWidget):
             f = QtGui.QFont(b.font())
             f.setStrikeOut(self.choice.hide[group] and v in self.choice.on[group])
             b.setFont(f)
+
+    def can_save(self, filters, changed):
+        """filters: is there anything to save? changed: the name of the open smart album if these aren't its filters, else ""."""
+        self.save_btn.setVisible(filters)
+        self.keep_btn.setVisible(bool(changed))
+        name = self.keep_btn.fontMetrics().elidedText(changed, Qt.ElideRight, 200).replace("&", "&&")
+        self.keep_btn.setText(f"Save changes to {name}")
 
     # ---- the buttons
     def show_for(self, entries):

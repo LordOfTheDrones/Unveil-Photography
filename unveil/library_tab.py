@@ -1,7 +1,8 @@
 """Library tab: browse folders of photos, see each photo's status (cleaned,
 flagged, developed, sent to GIMP), tag the filter it was shot with, rate and
 colour-label photos and give them keywords (in XMP sidecars Darktable reads too),
-search, sort and rename them, show only some lenses, filters or dates, collect them in albums, see them on a map, import from a memory card, and hand photos on to Clean, Develop or GIMP.
+search, sort and rename them, show only some lenses, filters or dates, collect them in albums, also ones that fill
+themselves, stack bursts, see them on a map, import from a memory card, and hand photos on to Clean, Develop or GIMP.
 
 Original photos are only read, or renamed when asked to. Ratings/labels/keywords/places are written to sidecar files
 next to them ("DSC_0001.NEF.xmp"); filter tags live in Unveil's data folder.
@@ -36,6 +37,8 @@ from . import places as PL
 from . import review_util as RU
 from . import shortcuts as SC
 from . import slideshow as SS
+from . import smart_albums as SA
+from . import stacks as ST
 from .core import F, H
 from ir_files import plain_reason
 from .culling import LookPage
@@ -49,6 +52,7 @@ from .library_grid import LibraryGrid, USUAL, WORDS, scale_for
 from .hotspot_window import HotspotDialog, LearnDialog
 from .lens_window import LensDialog, MyLensesDialog
 from .rename_dialog import RenameDialog, Working
+from .smart_dialog import SmartDialog
 from .map_view import MapPage
 from .people_window import PeopleDialog, PeopleWork
 from .widgets import (Bridge, COLORS, ElideLabel, ScaledImage, Section, ThumbCache, ThumbLoader, accent, bar, bind_key,
@@ -61,7 +65,7 @@ TW, TH = RU.TW, RU.TH
 SHOW = ("All photos", "Not tagged", "Not cleaned yet", "Cleaned", "Flagged as blurry", "Developed or edited",
         "Rated 1+ stars", "Rated 3+ stars", "Rejected", "Colour label set", "Similar photos (last search)")
 # how the photos are shown (the View menu): headings, dates in one group, the second order, names, marks, next one after a rating
-LOOK = {"heads": True, "step": "day", "then": "", "names": True, "marks": True, "next": False}
+LOOK = {"heads": True, "step": "day", "then": "", "names": True, "marks": True, "next": False, "stacks": True}
 
 
 class LibraryTab(QtWidgets.QWidget):
@@ -83,6 +87,12 @@ class LibraryTab(QtWidgets.QWidget):
         self._seen = None               # the folder or album and the order that were last shown
         self.folder = None              # the open folder, or
         self.album = None               # the open album's id: only one of the two is set
+        self._before = None             # the filters from before a smart album was opened: they come back after it
+        self._lost = []                 # folders a smart album couldn't find
+        self.open_stacks = set()        # the stacks that are open
+        self.hidden = 0                 # photos out of sight in closed stacks
+        self._stack_undo = []           # the stacks before the last changes
+        self.bursting = False           # looking for bursts
         self.import_stop = threading.Event()
         self.sim = {}                   # path -> (group number, sharpest?) from the last similar-photo search
         self.sim_groups = []
@@ -178,6 +188,8 @@ class LibraryTab(QtWidgets.QWidget):
         self._fill_sorts()
         self.lens_bar = LensFilterBar()
         self.lens_bar.changed.connect(self.refresh)
+        self.lens_bar.save.connect(self.new_smart)
+        self.lens_bar.saveChanges.connect(self.save_smart)
         self.lens_btn = button("Lens and filter", self.show_lens_bar, "Buttons for every lens and filter tag of these photos: show only "
                                "those, or hide them. For cameras, stars, labels and exposure too ({library.lens_filter})")
         self.lens_btn.setCheckable(True)
@@ -212,6 +224,10 @@ class LibraryTab(QtWidgets.QWidget):
         self.albums.rename.connect(self.rename_album)
         self.albums.delete.connect(self.delete_album)
         self.albums.removeMissing.connect(self.remove_missing)
+        self.albums.createSmart.connect(self.new_smart)
+        self.albums.change.connect(self.change_smart)
+        self.albums.saveChanges.connect(self.save_smart)
+        self.albums.useFilters.connect(self.use_filters)
         self.dates = DateList()
         self.dates.picked.connect(self.show_date)
         self.left = splitter(Qt.Vertical, "library_left_side", [400, 200, 220], self.tree, self.albums, self.dates)
@@ -226,6 +242,7 @@ class LibraryTab(QtWidgets.QWidget):
         self.grid.show_words(self.look["names"], self.look["marks"])
         self.grid.starClicked.connect(self._star_clicked)
         self.grid.headClicked.connect(self._select_rows)
+        self.grid.stackClicked.connect(lambda row: self.toggle_stack(self.view[row]))
         self.grid.opened.connect(lambda i: self.openInDevelop.emit(str(self.view[i]["path"])))
         self.grid.larger.connect(self.step_size)
         self._size_timer = QtCore.QTimer(self)      # not at every step of the slider
@@ -419,9 +436,39 @@ class LibraryTab(QtWidgets.QWidget):
         self.sim_lbl = hint("Finds bursts and near-duplicates and picks the sharpest of each set. Nothing is "
                             "deleted or moved.")
         s.row(self.sim_lbl)
+        self.sim_stack_btn = button("Stack these sets", self.stack_similar, "Make a stack of each set, with the sharpest on top (or the one "
+                                    "you've selected)")
+        self.sim_stack_btn.setEnabled(False)
+        s.row(even(1, self.sim_stack_btn))
+        rl.addWidget(s)
+
+        s = Section("Stacks", key="library:stacks", open_=False)
+        self.stack_btn = button("Stack selected", self.stack_selected, "The selected photos show as one, until you click the number on it "
+                                                                       "({library.stack})")
+        self.unstack_btn = button("Unstack", self.unstack, "Take the selected stacks apart. In an open stack: only the selected photos "
+                                                           "leave it, or all if the top one is among them ({library.unstack})")
+        self.top_btn = button("Put on top", self.stack_top, "The selected photo is the one that shows while its stack is closed "
+                                                            "({library.stack_top})")
+        self.stacks_btn = button("Open or close all", self.toggle_stacks, "Open all stacks here, or close them ({library.open_stacks})")
+        s.row(even(2, self.stack_btn, self.unstack_btn, self.top_btn, self.stacks_btn))
+        self.gap_box = QtWidgets.QComboBox()
+        for n in ST.GAPS:
+            self.gap_box.addItem(f"{n} second{'s' if n != 1 else ''} apart at most" if n < 60 else "1 minute apart at most", n)
+        gap = core.load_state().get("library_burst_gap")
+        self.gap_box.setCurrentIndex(ST.GAPS.index(gap if gap in ST.GAPS else ST.USUAL_GAP))
+        self.gap_box.setAccessibleName("Time between the photos of a burst")
+        self.gap_box.activated.connect(lambda _=0: core.save_state({"library_burst_gap": self.gap_box.currentData()}))
+        self.burst_btn = button("Stack bursts", self.stack_bursts, "Make a stack of the open photos that were taken right after one another "
+                                "with the same camera. Photos that are in a stack already stay in it")
+        s.row(self.gap_box, self.burst_btn)
+        self.unstack_undo_btn = button("Undo", self.undo_stacks, "Take back the last change to the stacks")
+        self.unstack_undo_btn.hide()
+        s.row(even(1, self.unstack_undo_btn))
+        self.stack_lbl = hint("What you do with a closed stack is done to its top photo only. Open it to reach the others.")
+        s.row(self.stack_lbl)
         rl.addWidget(s)
         rl.addStretch(1)
-        for cb in (self.tag_box, self.sim_box):       # a long name must not widen the panel
+        for cb in (self.tag_box, self.sim_box, self.gap_box):       # a long name must not widen the panel
             cb.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
             cb.setMinimumContentsLength(8)
             cb.setSizePolicy(QtWidgets.QSizePolicy.Expanding, cb.sizePolicy().verticalPolicy())
@@ -450,6 +497,8 @@ class LibraryTab(QtWidgets.QWidget):
                  ("rename", self.rename_photos), ("print", self.print_photos),
                  ("search", self.focus_search), ("lens_filter", lambda: self.show_lens_bar(self.lens_bar.isHidden())), ("keywords", self.focus_keywords),
                  ("album", self.album_menu), ("unalbum", self.remove_from_album),
+                 ("stack", self.stack_selected), ("unstack", self.unstack), ("open_stack", self.toggle_selected_stacks),
+                 ("open_stacks", self.toggle_stacks), ("stack_top", self.stack_top),
                  ("filters_off", self.lens_bar.switch), ("left", lambda: self.show_side("left")), ("right", lambda: self.show_side("right")),
                  ("larger", lambda: self.step_size(1)), ("smaller", lambda: self.step_size(-1)),
                  ("people", self.show_people), ("map", lambda: self.show_map(not self.mapped())), ("grid", lambda: self.show_view("grid")),
@@ -462,10 +511,10 @@ class LibraryTab(QtWidgets.QWidget):
         """The photos selected, the search, and the lenses and filters chosen. (The open folder or album comes back anyway.)"""
         items, search = self.grid.selectedItems(), self.search.text().strip()
         choice = self.lens_bar.choice.saved()
-        if len(items) < 2 and not search and not choice:
+        if len(items) < 2 and (not search and not choice or self.smart() and not self._changed()):
             return None
         return {"folder": str(self.folder or ""), "album": self.album or "", "sub": self.sub_chk.isChecked(),
-                "show": self.show_box.currentText(), "search": search, "choice": choice,
+                "show": self.show_box.currentText(), "search": search, "choice": choice, "stacks": sorted(self.open_stacks),
                 "selected": sorted(str(self._entry(it)["path"]) for it in items)}
 
     def restore_work(self, d):
@@ -483,8 +532,9 @@ class LibraryTab(QtWidgets.QWidget):
             self.show_lens_bar(True)
         self.search.setText(d.get("search", ""))
         self._select_next = set(d.get("selected") or ())
-        if d.get("album") and AL.store().name(d["album"]):
-            self.open_album(d["album"])
+        self.open_stacks |= {x for x in d.get("stacks") or () if isinstance(x, str)}
+        if d.get("album") and self._album_name(d["album"]):
+            self.open_album(d["album"], own=False)
         elif d.get("folder"):
             self.open_folder(d["folder"])
 
@@ -525,7 +575,7 @@ class LibraryTab(QtWidgets.QWidget):
         self.set_roots(roots)
         last, album = st.get("library_folder"), st.get("library_album")
         self._show_albums()
-        if album and AL.store().name(album):
+        if album and self._album_name(album):
             self.open_album(album)
         elif last and Path(last).is_dir():
             self.open_folder(last)
@@ -627,13 +677,25 @@ class LibraryTab(QtWidgets.QWidget):
         return self.album or self.folder
 
     def _place_name(self, place):
-        return AL.store().name(place) if isinstance(place, str) else Path(place).name
+        return self._album_name(place) if isinstance(place, str) else Path(place).name
+
+    @staticmethod
+    def _album_name(id_):
+        return SA.store().name(id_) or AL.store().name(id_)
+
+    def smart(self):
+        """The id of the open album if it is a smart one, else None."""
+        return self.album if self.album and SA.store().has(self.album) else None
 
     def _leave(self, new):
-        """Another folder or album is opened: a similar-photo search was for this one."""
+        """Another folder or album is opened: a smart album's filters go with it, and a similar-photo search was for this one."""
+        if self.smart() and not SA.store().has(new):
+            self._set_filters(self._before)
+            self._before = None
         if self._place() not in (None, new) and self.sim:
             self.sim, self.sim_groups = {}, []
             self.sim_keep_btn.setEnabled(False)
+            self.sim_stack_btn.setEnabled(False)
             self.sim_lbl.setText("Finds bursts and near-duplicates and picks the sharpest of each set. Nothing "
                                  "is deleted or moved.")
             if self.show_box.currentText().startswith("Similar photos"):
@@ -648,16 +710,24 @@ class LibraryTab(QtWidgets.QWidget):
             return
         self.load_token = getattr(self, "load_token", 0) + 1
         token, name = self.load_token, self._place_name(place)
-        album = AL.store().photos(self.album) if self.album else None
+        smart = SA.store().rules(self.album) if self.smart() else None
+        roots = [] if smart is None else list(map(Path, [smart["where"]] if smart["where"] else self.roots()))
+        album = AL.store().photos(self.album) if self.album and smart is None else None
         subs, pairs = self.sub_chk.isChecked(), self.pair_chk.isChecked()
         out_root = core.load_settings().get("output") or ""
         self.count_lbl.setText(f"Reading {name}...")
         self._kw_now = {}
         about = self._needs_lenses()                        # read first, or the photos would change places
+        choice = LV.Choice()
+        choice.restore(self.lens_bar.choice.saved())
+        plain = [g for g in LV.GROUPS if g not in LV.READ]
 
         def work():
             try:
-                if album is None:
+                if smart is not None:
+                    missing = [r for r in roots if not r.is_dir()]
+                    groups = ((fo, g) for r in roots for fo, g in self._folder_groups(r, True, pairs))
+                elif album is None:
                     groups, missing = self._folder_groups(place, subs, pairs), 0
                 else:
                     groups, missing = self._album_groups(album, pairs)
@@ -666,8 +736,12 @@ class LibraryTab(QtWidgets.QWidget):
                     for e in entries:
                         if token != self.load_token:
                             return
-                        e.update(self._about(e))
+                        if smart is None or choice.allows(e, plain, False):      # (it may look through thousands: the others later)
+                            e.update(self._about(e))
                 if entries is not None:
+                    if smart is not None:                   # for a search by subfolder
+                        for e in entries:
+                            e["root"] = next((r for r in roots if r in e["path"].parents), None)
                     if album is not None:                   # in the album's order, not folder by folder
                         order = {f: i for i, f in enumerate(map(Path, album))}
                         entries.sort(key=lambda e: min(order[f] for f in (e["path"], e["twin"]) if f))
@@ -707,10 +781,13 @@ class LibraryTab(QtWidgets.QWidget):
         edited = self._edited_stems(out_root)
         remembered = DS.all_paths()
         people = PP.store().names_in if PP.is_on() else lambda _files: []
-        entries = []
+        entries, t0 = [], time.time()
         for fo, groups in places:
             if token != self.load_token:
                 return None                               # another folder was picked meanwhile
+            if time.time() - t0 > 0.5:
+                t0 = time.time()
+                self.bridge.message.emit("reading", (token, len(entries)))
             cleaned = LB.cleaned_index(fo, out_root)
             for main, twin in groups:
                 rec = recs.get(os.path.normcase(str(main)))
@@ -767,7 +844,7 @@ class LibraryTab(QtWidgets.QWidget):
 
     # ---- lenses, filters and the order
     def _fill_sorts(self):
-        have = LV.sorts(bool(self.album))
+        have = LV.sorts(bool(self.album) and not self.smart())
         if self._sort not in dict(have):                    # by name, chosen in an album
             self._sort = LV.OWN
         box = self.sort_box
@@ -797,6 +874,11 @@ class LibraryTab(QtWidgets.QWidget):
         """The buttons for the photos that are open. (What is chosen stays chosen while they are out of sight.)"""
         n = len(self.lens_bar.choice)
         self.lens_btn.setText("Lens and filter" + (f" ({n})" if n else ""))
+        changed = self._changed()
+        self.lens_bar.can_save(bool(n or self._filters()["search"] or self._filters()["show"]),
+                               self._album_name(self.album) if changed else "")
+        if hasattr(self, "albums"):
+            self.albums.changed, self.albums.place = changed, bool(self._place()) and not self.smart()
         if not self.lens_bar.isHidden():
             self.lens_bar.show_for(getattr(self, "entries", []))
         if hasattr(self, "dates"):
@@ -901,15 +983,21 @@ class LibraryTab(QtWidgets.QWidget):
         self._search_timer.stop()
         sel = {str(e["path"]) for e in self._selected()}
         wanted = KW.terms(self.search.text())
-        self.view = [e for e in getattr(self, "entries", []) if self._belongs(e) and KW.matches(e, wanted, self.folder)
+        self.view = [e for e in getattr(self, "entries", []) if self._belongs(e) and KW.matches(e, wanted, self.folder or e.get("root"))
                      and self.lens_bar.choice.allows(e)]
+        found, self.hidden = len(self.view), 0
         if self.show_box.currentText().startswith("Similar photos"):
             self.view.sort(key=lambda e: (self.sim[str(e["path"])][0], not self.sim[str(e["path"])][1]))
             sets = [self.sim[str(e["path"])][0] for e in self.view]
             heads = [(i, f"Set {n + 1}") for i, n in enumerate(sets) if not i or sets[i - 1] != n]
+            for e in self.view:
+                e["stack"] = None
         else:
             self.view = LV.arrange(self.view, self._sort, self._backwards, self.look["then"], self.look["step"])
-            heads = LV.headings(self.view, self._sort, self.look["step"])
+            stacks = ST.store() if self.look["stacks"] else ()
+            self.view, self.hidden, starts, tops = ST.fold(
+                self.view, (lambda e: stacks.place(*filter(None, self._keys(e)))) if len(stacks) else lambda _e: None, self.open_stacks)
+            heads = [(starts[i], text) for i, text in LV.headings(tops, self._sort, self.look["step"])]     # (a stack is under one)
         self._show_choice()
         g = self.grid
         place = (str(self._place()), self._sort, self._backwards)
@@ -935,7 +1023,8 @@ class LibraryTab(QtWidgets.QWidget):
         n = len(getattr(self, "entries", []))
         cleaned = sum(1 for e in self.entries if e["outputs"]) if n else 0
         tagged = sum(1 for e in self.entries if e["tag"]) if n else 0
-        text = f"{len(self.view)} shown  |  {n} photo{'s' if n != 1 else ''}: {cleaned} cleaned, {tagged} tagged"
+        more = f", {self.hidden} more in closed stacks" if self.hidden else ""
+        text = f"{len(self.view)} shown{more}  |  {n} photo{'s' if n != 1 else ''}: {cleaned} cleaned, {tagged} tagged"
         if wanted and n and not self.view:
             text = f"Nothing found among {n} photos." + (
                 "" if self.album or self.sub_chk.isChecked() else " Tick 'Include subfolders' to search further.")
@@ -944,10 +1033,19 @@ class LibraryTab(QtWidgets.QWidget):
         elif len(self.lens_bar.choice) and n and not self.view:
             text = f"Reading {n} photos..." if self.lens_bar.choice.reads() and "lens" not in self.entries[-1] else \
                 f"None of these {n} photos fit the {'date' if len(self.lens_bar.choice) == 1 and self.lens_bar.choice.date else 'lens and filter buttons'}."
-        elif self.album and not n and not self._missing:
+        elif self.smart() and not n and not self._lost:
+            text = "There are no photos where this album looks."
+        elif self.album and not n and not self._missing and not self._lost:
             text = "This album is empty. Select photos in a folder and click 'Add to album...'."
         if self.album and self._missing:
             text += f"  |  {self._missing} can't be found"
+        if self.smart() and self._lost:
+            more = f" and {len(self._lost) - 1} more" if len(self._lost) > 1 else ""
+            text += f"  |  {self._lost[0]}{more} can't be found"
+        if self._changed():
+            text += "  |  not the album's own filters"
+        elif self.smart() and not self.lens_bar.choice.off and (not self._needs_lenses() or all("lens" in e for e in self.entries)):
+            self._count_smart(found)
         self.count_lbl.setText(text)
         self.want_timer.start()
         if self.looking():
@@ -990,6 +1088,7 @@ class LibraryTab(QtWidgets.QWidget):
             set_style(b, f"QPushButton {{ color: {readable(LB.LABEL_COLORS[lab], COLORS['field'])}; "
                          "font-size: 16px; padding: 0; }")
         self.bottom.skin()
+        self._show_albums()                           # (its little pictures)
         self.grid.viewport().update()
 
     @staticmethod
@@ -1027,9 +1126,12 @@ class LibraryTab(QtWidgets.QWidget):
         if str(e["path"]) in self.sim:
             gi, best = self.sim[str(e["path"])]
             st.insert(0, f"set {gi + 1}" + (" sharpest" if best else ""))
+        stack = e.get("stack")
+        if stack:
+            st.insert(0, f"{stack['at'] + 1} of {stack['n']}" if stack["open"] else f"{stack['n']} photos")
         text = f"{name}\n{'  '.join(bits) or ' '}  {', '.join(st)}"
         it.setText(text)
-        it.setData(WORDS, ", ".join(st))
+        it.setData(WORDS, ", ".join(st[1:] if stack and not stack["open"] else st))      # (its number is on the photo)
         tip = [str(e["path"])]
         if e["twin"]:
             tip.append(f"with {e['twin'].name}")
@@ -1115,6 +1217,8 @@ class LibraryTab(QtWidgets.QWidget):
             lines.append("Develop settings: " + DS.describe(DS.get(e["path"])))
         if e["edited"]:
             lines.append("Developed/edited: " + ", ".join(o.name for o in e["edited"][:5]))
+        if e.get("stack"):
+            lines.append("Stack: {} of {}".format(e["stack"]["at"] + 1, e["stack"]["n"]) + (", on top" if not e["stack"]["at"] else ""))
         albums = AL.store().names_of(self._all_files([e]))
         if albums:
             lines.append("Albums: " + html.escape(", ".join(albums)))
@@ -1233,13 +1337,22 @@ class LibraryTab(QtWidgets.QWidget):
             if token == self.load_token:
                 self.count_lbl.setText(text)
                 self.status.emit(text)
+        elif kind == "reading":
+            token, n = payload
+            if token == self.load_token and self._place():
+                self.count_lbl.setText(f"Reading {self._place_name(self._place())}: {n} photos so far...")
+        elif kind == "bursts":
+            self._bursts_found(*payload)
         elif kind == "entries":
             token, entries, missing = payload
             if token == getattr(self, "load_token", 0):
                 for e in entries if self._kw_now else ():      # saved after its sidecar was read
                     e["keywords"] = self._kw_now.get(str(e["path"]), e["keywords"])
                 self._kw_now = {}
-                if self.album:                                 # removed from it while it was being read
+                self._lost = missing if self.smart() else []
+                if self.smart():
+                    missing = 0
+                elif self.album:                               # removed from it while it was being read
                     entries = [e for e in entries if any(AL.store().has(self.album, f) for f in self._all_files([e]))]
                     self.albums.missing[self.album] = missing
                 self._missing = missing
@@ -1422,8 +1535,9 @@ class LibraryTab(QtWidgets.QWidget):
         menu.addAction("Set lens...", self.set_lens)
         menu.addAction("Add keywords...", self.focus_keywords)
         menu.addMenu(self._fill_album_menu(QtWidgets.QMenu("Add to album", menu)))
-        if self.album:
+        if self.album and not self.smart():
             menu.addAction("Remove from this album", self.remove_from_album)
+        self._fill_stack_menu(menu, sel)
         menu.addAction(f"Rename {n} photos..." if n > 1 else "Rename...", self.rename_photos)
         menu.addAction("Print...", self.print_photos)
         menu.addMenu(self._fill_send_menu(QtWidgets.QMenu("Send to", menu)))
@@ -1588,19 +1702,25 @@ class LibraryTab(QtWidgets.QWidget):
         return self.pair_chk.isChecked()
 
     def _show_albums(self):
-        self.albums.fill(self.album, self._pairs())
+        self.albums.fill(self.album, self._pairs(), core.load_state().get("library_smart_counts"))
 
     def _album_opened(self):
         """The controls for what is open now: a folder or an album."""
         self._fill_sorts()
         self.albums.select(self.album)
-        self.unalbum_btn.setEnabled(bool(self.album))
+        self.unalbum_btn.setEnabled(bool(self.album) and not self.smart())
         self.sub_chk.setEnabled(not self.album)
 
-    def open_album(self, id_):
-        if not AL.store().name(id_):
+    def open_album(self, id_, own=True):
+        """own: a smart album is shown with its own filters, else with the ones chosen now."""
+        if not self._album_name(id_):
             return
         self._leave(id_)
+        if SA.store().has(id_):
+            if not self.smart():
+                self._before = self._filters() if own else None
+            if own:
+                self._set_filters(SA.store().rules(id_))
         self.folder, self.album = None, id_
         core.save_state({"library_album": id_})
         self.tree.setCurrentItem(None)
@@ -1609,6 +1729,9 @@ class LibraryTab(QtWidgets.QWidget):
 
     def shows_in_album(self, path):
         """Whether the open album holds this photo."""
+        if self.smart():
+            k = norm(path)
+            return any(k in self._keys(e) for e in getattr(self, "entries", []))
         return bool(self.album) and AL.store().has(self.album, path)
 
     def _album_change(self, fn, *args):
@@ -1633,6 +1756,8 @@ class LibraryTab(QtWidgets.QWidget):
             if not ok:
                 return ""
             try:
+                if SA.store().find(name):
+                    raise ValueError(f"There is already a smart album called '{SA.store().name(SA.store().find(name))}'.")
                 return AL.store().free_name(name, own)
             except ValueError as e:
                 problem = str(e)
@@ -1653,11 +1778,14 @@ class LibraryTab(QtWidgets.QWidget):
             self._album_change(AL.store().rename, id_, name)
 
     def delete_album(self, id_):
-        name = AL.store().name(id_)
+        name = self._album_name(id_)
         if QtWidgets.QMessageBox.question(self, "Delete album", f"Delete the album '{name}'?\n\nOnly the album goes: "
                                           "its photos stay where they are.") != QtWidgets.QMessageBox.Yes:
             return
-        if not self._album_change(AL.store().delete, id_)[0]:
+        smart = SA.store().has(id_)
+        if self.album == id_:
+            self._leave(None)
+        if not self._album_change((SA if smart else AL).store().delete, id_)[0]:
             return
         if self.album == id_:
             self.load_token = getattr(self, "load_token", 0) + 1       # (it may still be being read)
@@ -1719,6 +1847,9 @@ class LibraryTab(QtWidgets.QWidget):
 
     def remove_from_album(self):
         """Take the selected photos out of the open album."""
+        if self.smart():
+            self.status.emit("A smart album fills itself: change its filters to leave photos out.")
+            return
         sel, name = self._selected(), AL.store().name(self.album)
         if not self.album or not sel:
             self.status.emit("Select photos in an album first. This only removes them from the album.")
@@ -1755,6 +1886,274 @@ class LibraryTab(QtWidgets.QWidget):
             self.albums.missing.pop(id_, None)
             if id_ == self.album:
                 self.load_folder()
+
+    # ================================================================ smart albums
+    def _filters(self):
+        """What decides which photos are shown, as the rules of a smart album."""
+        names, choice = self.lens_bar.names, self.lens_bar.choice
+        i = self.show_box.currentIndex()
+        return {"where": "", "show": SA.SHOW[i] if 0 <= i < len(SA.SHOW) else "", "search": self.search.text().strip(),
+                "choice": choice.saved(), "names": {v: names[v] for v in choice.on["lens"] if v in names}}
+
+    def _set_filters(self, rules):
+        """Show only what fits these rules. (The photos follow when the folder or album is read, or with refresh().)"""
+        r = SA.tidy(rules)
+        self.show_box.setCurrentIndex(SA.SHOW.index(r["show"]))
+        self.search.setText(r["search"])
+        self._search_timer.stop()
+        self.lens_bar.choice.restore(r["choice"])
+        self.lens_bar.names.update(r["names"])
+
+    def _changed(self):
+        """Is the open smart album shown with other filters than its own?"""
+        id_ = self.smart()
+        if not id_:
+            return False
+        rules = SA.store().rules(id_)
+        return self.show_box.currentIndex() >= len(SA.SHOW) or not SA.same(dict(self._filters(), where=rules["where"]), rules)
+
+    def _count_smart(self, n):
+        counts = core.load_state().get("library_smart_counts")
+        counts = {k: v for k, v in counts.items() if SA.store().has(k)} if isinstance(counts, dict) else {}
+        if counts.get(self.album) != n:
+            core.save_state({"library_smart_counts": {**counts, self.album: n}})
+        self.albums.set_count(self.album, n)
+
+    def new_smart(self):
+        """An album that fills itself from the filters as they are now."""
+        if self.show_box.currentIndex() >= len(SA.SHOW):
+            self.status.emit("A similar-photo search can't be kept in a smart album. Choose something else under Show first.")
+            return
+        rules = self._filters()
+        if self.smart():
+            rules["where"] = SA.store().rules(self.album)["where"]
+        words = SA.in_words(rules, SHOW)
+        d = SmartDialog(self, "New smart album", ", ".join(w.split(": ", 1)[-1] for w in words)[:40] if words else "All photos", rules,
+                        self.folder, SHOW)
+        done = d.exec() == QtWidgets.QDialog.Accepted
+        name, rules = d.name.text(), d.rules()
+        d.deleteLater()
+        if not done:
+            return
+        ok, id_ = self._album_change(SA.store().create, name, rules)
+        if ok:
+            self.open_album(id_)
+            self.status.emit(f"Made the smart album {name}. It fills itself every time you open it.")
+
+    def change_smart(self, id_):
+        """Another name, or another place to look."""
+        store = SA.store()
+        d = SmartDialog(self, "Smart album", store.name(id_), store.rules(id_), self.folder, SHOW, own=id_)
+        done = d.exec() == QtWidgets.QDialog.Accepted
+        name, rules = d.name.text(), d.rules()
+        d.deleteLater()
+        if done and self._album_change(store.change, id_, name, rules)[0] and id_ == self.album:
+            self.load_folder()
+
+    def save_smart(self):
+        """The open smart album keeps the filters as they are now."""
+        id_ = self.smart()
+        if not id_:
+            return
+        if self.show_box.currentIndex() >= len(SA.SHOW):
+            self.status.emit("A similar-photo search can't be kept in a smart album. Choose something else under Show first.")
+            return
+        rules = dict(self._filters(), where=SA.store().rules(id_)["where"])
+        if self._album_change(SA.store().change, id_, None, rules)[0]:
+            self.refresh()
+            self.status.emit(f"{SA.store().name(id_)} now has these filters.")
+
+    def use_filters(self, id_):
+        """A smart album's filters on the folder or album that is open."""
+        if self._place() and not self.smart():
+            self._set_filters(SA.store().rules(id_))
+            self.albums.select(self.album)
+            self.refresh()
+
+    # ================================================================ stacks
+    def _stack_change(self, fn, *args):
+        """Change the stacks. Returns (done, what fn returned); a problem is reported."""
+        kept = ST.store().kept()
+        try:
+            out = fn(*args)
+        except OSError as e:
+            core.alog(f"Library: stacks: {plain_reason(e)}", "error")
+            self.status.emit(f"Couldn't save the stacks: {plain_reason(e)}.")
+            return False, None
+        if fn != ST.store().put_back and ST.store().kept() != kept:
+            self._stack_undo.append(kept)
+            del self._stack_undo[:-20]
+        self.unstack_undo_btn.setVisible(bool(self._stack_undo))
+        return True, out
+
+    def _refold(self, entries=()):
+        """Show the photos again with their stacks; these are selected after it, or the top of the closed stack they are in."""
+        ids = {e["stack"]["id"] for e in entries if e.get("stack")} | {self._stack_of(e) for e in entries}
+        paths = {str(e["path"]) for e in entries}
+        self.refresh()
+        rows = [i for i, e in enumerate(self.view) if str(e["path"]) in paths
+                or (e.get("stack") and not e["stack"]["open"] and e["stack"]["id"] in ids)]
+        if entries and not self.looking():
+            self._select_rows(rows)
+            if rows:
+                self.grid.scrollToItem(self.grid.item(rows[0]))
+
+    def _stack_of(self, e):
+        got = ST.store().place(*filter(None, self._keys(e))) if len(ST.store()) else None
+        return got and got[0]
+
+    def stack_selected(self):
+        sel, files = self._in_view_order(self._selected()), []
+        for e in sel:
+            s = e.get("stack")
+            files += ST.store().files(s["id"]) if s and not s["open"] else self._all_files([e])      # a closed one comes along
+        if len(sel) < 2:
+            self.status.emit("Select the photos to stack first (Ctrl+click or Shift+click).")
+            return
+        ok, ids = self._stack_change(ST.store().make, [files])
+        if ok and ids:
+            self.look["stacks"] or self.set_look("stacks", True)
+            self.open_stacks -= set(ids)
+            self._refold(sel[:1])
+            self.status.emit(f"Stacked {len(AL.pairs(files))} photos. Click the number on the stack to open it.")
+
+    def unstack(self):
+        sel = self._selected()
+        ids = {self._stack_of(e) for e in sel if not (e.get("stack") and e["stack"]["open"] and e["stack"]["at"])} - {None}
+        out = [e for e in sel if self._stack_of(e) and self._stack_of(e) not in ids]
+        if not ids and not out:
+            self.status.emit("Select a stack first.")
+            return
+
+        def change():
+            files = [f for i in ids for f in ST.store().files(i)] + self._all_files(out)
+            ST.store().take_out(files)
+        if self._stack_change(change)[0]:
+            self._refold(sel)
+            self.status.emit(f"Took {len(ids)} stack{'s' if len(ids) != 1 else ''} apart." if ids else
+                             f"Took {len(out)} photo{'s' if len(out) != 1 else ''} out of {'their' if len(out) != 1 else 'its'} stack.")
+
+    def stack_top(self):
+        sel = self._selected()
+        if len(sel) != 1 or not self._stack_of(sel[0]):
+            self.status.emit("Open a stack and select the photo to put on top first.")
+        elif self._stack_change(ST.store().put_on_top, self._all_files(sel))[0]:
+            self._refold(sel)
+            self.status.emit(f"{Path(sel[0]['path']).name} is on top of its stack now.")
+
+    def toggle_stack(self, e):
+        """Open or close the stack of a photo."""
+        s = e.get("stack")
+        if s:
+            self.open_stacks ^= {s["id"]}
+            self._refold([e])
+
+    def toggle_selected_stacks(self):
+        sel = [e for e in self._selected() if e.get("stack")]
+        ids = {e["stack"]["id"] for e in sel}
+        if not ids:
+            self.status.emit("Select a stack first.")
+            return
+        self.open_stacks = self.open_stacks - ids if ids <= self.open_stacks else self.open_stacks | ids
+        self._refold(sel)
+
+    def toggle_stacks(self):
+        """Open all stacks that are shown here, or close them if they are all open."""
+        ids = {e["stack"]["id"] for e in self.view if e.get("stack")}
+        if not ids:
+            self.status.emit("There are no stacks here.")
+            return
+        self.open_stacks = self.open_stacks - ids if ids <= self.open_stacks else self.open_stacks | ids
+        self._refold(self._selected())
+
+    def select_stack(self):
+        """Open the selected stacks and select all their photos, for what is to be done to every one of them."""
+        ids = {e["stack"]["id"] for e in self._selected() if e.get("stack")}
+        self.open_stacks |= ids
+        self.refresh()
+        self._select_rows([i for i, e in enumerate(self.view) if e.get("stack") and e["stack"]["id"] in ids])
+
+    def _fill_stack_menu(self, menu, sel):
+        stacks = {e["stack"]["id"]: e["stack"] for e in sel if e.get("stack")}
+        if len(sel) > 1:
+            menu.addAction(f"Stack {len(sel)} photos", self.stack_selected)
+        if stacks:
+            one = len(stacks) == 1
+            if len(sel) == 1 and sel[0]["stack"]["at"]:
+                menu.addAction("Put on top of the stack", self.stack_top)
+            menu.addAction(("Close" if all(s["open"] for s in stacks.values()) else "Open") + (" the stack" if one else " the stacks"),
+                           self.toggle_selected_stacks)
+            menu.addAction(f"Select all photos of the stack{'' if one else 's'}", self.select_stack)
+            menu.addAction("Unstack", self.unstack)
+
+    def stack_bursts(self):
+        """Stack the open photos that were taken right after one another. Their times are read in the background."""
+        entries = [e for e in getattr(self, "entries", []) if Path(e["path"]).suffix.lower() not in H.VIDEO_EXTS]
+        if self.bursting or not entries:
+            self.stack_lbl.setText("Still looking for bursts." if self.bursting else "Open a folder or album with photos first.")
+            return
+        self.bursting = True
+        self.burst_btn.setEnabled(False)
+        self.stack_lbl.setText("Looking for bursts...")
+        gap, free = self.gap_box.currentData(), [(e, self._all_files([e])) for e in entries if not self._stack_of(e)]
+
+        def work():
+            groups, err = [], ""
+            try:
+                photos = []
+                for e, files in free:
+                    taken, camera = LV.taken_with(files)        # (not a file's own date: copies made together have the same)
+                    photos.append((files, taken, (files[0].parent, camera)))
+                groups = ST.bursts(photos, gap)
+            except Exception as ex:
+                core.alog(f"Library: looking for bursts failed: {ex}", "error", exc=True)
+                err = plain_reason(ex)
+            self.bridge.message.emit("bursts", (groups, len(free), err))
+        threading.Thread(target=work, daemon=True, name="library-bursts").start()
+
+    def _bursts_found(self, groups, n, err):
+        self.bursting = False
+        self.burst_btn.setEnabled(True)
+        if err or not groups:
+            self.stack_lbl.setText(f"Couldn't finish: {err}" if err else f"No bursts among {n} photo{'s' if n != 1 else ''}.")
+            return
+        # (one may have been stacked by hand meanwhile)
+        groups = [g for g in groups if not any(ST.store().of(f) for files in g for f in files)]
+        self._make_stacks([[f for files in g for f in files] for g in groups])
+
+    def _make_stacks(self, groups):
+        ok, ids = self._stack_change(ST.store().make, groups)
+        if not ok:
+            self.stack_lbl.setText("The stacks couldn't be saved.")
+            return
+        self.look["stacks"] or self.set_look("stacks", True)
+        n = sum(len(AL.pairs(ST.store().files(i))) for i in ids)
+        text = f"Made {len(ids)} stack{'s' if len(ids) != 1 else ''} of {n} photos."
+        self.stack_lbl.setText(text)
+        self.status.emit(text)
+        core.alog(f"Library: made {len(ids)} stacks of {n} photos")
+        self._refold(self._selected())
+
+    def stack_similar(self):
+        """Each set of the last similar-photo search becomes a stack."""
+        byname = {str(e["path"]): e for e in getattr(self, "entries", [])}
+        chosen, groups = {str(e["path"]) for e in self._selected()}, []
+        for g in self.sim_groups:
+            names = [str(d["path"]) for d in g if str(d["path"]) in byname]
+            names.sort(key=lambda p: p not in chosen)
+            groups.append(self._all_files([byname[p] for p in names]))
+        if groups:
+            if self.show_box.currentText().startswith("Similar photos"):
+                self.show_box.setCurrentIndex(0)
+            self._make_stacks(groups)
+            self.sim_lbl.setText(self.stack_lbl.text())
+
+    def undo_stacks(self):
+        if self._stack_undo and self._stack_change(ST.store().put_back, self._stack_undo[-1])[0]:
+            self._stack_undo.pop()
+            self.unstack_undo_btn.setVisible(bool(self._stack_undo))
+            self.stack_lbl.setText("The stacks are as they were before.")
+            self._refold(self._selected())
 
     # ================================================================ renaming
     def _can_rename(self):
@@ -1899,6 +2298,8 @@ class LibraryTab(QtWidgets.QWidget):
             e.update(path=new(e["path"]), twin=new(e["twin"]), outputs=[new(o) for o in e["outputs"]],
                      edited=[new(o) for o in e["edited"]])
             e.pop("_find", None)
+        self._stack_undo.clear()                        # (they know the old names)
+        self.unstack_undo_btn.hide()
         self.sim = {moved.get(p, p): v for p, v in self.sim.items()}
         for g in self.sim_groups:
             for d in g:
@@ -2159,6 +2560,7 @@ class LibraryTab(QtWidgets.QWidget):
         self.sim = {str(d["path"]): (gi, d["best"]) for gi, g in enumerate(groups) for d in g}
         extra = sum(len(g) - 1 for g in groups)
         self.sim_keep_btn.setEnabled(bool(groups))
+        self.sim_stack_btn.setEnabled(bool(groups))
         if groups:
             self.sim_lbl.setText(f"{len(groups)} set{'s' if len(groups) != 1 else ''} of similar photos among {n} "
                                  f"({extra} could go), {secs:.0f} s. Shown grouped, sharpest first; pick a "
@@ -2722,6 +3124,7 @@ class LibraryTab(QtWidgets.QWidget):
         self.refresh_folders(select=folders[0] if folders else None)
         if folders:
             self.lens_bar.choice.clear()                   # the new photos are to be seen
+            self._before = None
             self.open_folder(folders[0])
         else:
             self.load_folder()

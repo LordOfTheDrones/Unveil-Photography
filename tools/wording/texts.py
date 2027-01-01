@@ -24,7 +24,7 @@ GROUPS = [
      "unveil/open_work unveil/notify unveil/skin_menu unveil/skins unveil/core Unveil.pyw"),
     ("Library", "unveil/library_tab unveil/library_view unveil/lens_filter_bar unveil/library_grid unveil/library_bottom unveil/date_list unveil/culling unveil/my_lenses unveil/lens_window unveil/library unveil/foldertree unveil/ir_thumbs unveil/batch unveil/batch_dialog "
      "unveil/edit_copy"),
-    ("Library: albums and keywords", "unveil/album_list unveil/albums unveil/keyword_panel unveil/keywords"),
+    ("Library: albums and keywords", "unveil/album_list unveil/albums unveil/smart_albums unveil/smart_dialog unveil/stacks unveil/keyword_panel unveil/keywords"),
     ("Library: rename", "unveil/rename unveil/rename_dialog"),
     ("Library: people", "unveil/people unveil/people_window engine/ir_faces"),
     ("Library: map", "unveil/map_view unveil/places"),

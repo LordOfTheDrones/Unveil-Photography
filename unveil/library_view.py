@@ -84,6 +84,15 @@ def about(path, twin=None):
     return {"lens": lens[0], "lens_name": lens[1], "taken": taken, **more}
 
 
+def taken_with(files):
+    """(when a photo was taken, its camera) as the photo itself says, "" if it doesn't. files: a RAW and its JPEG."""
+    taken = camera = ""
+    for f in files:
+        m = LN.meta_for(f) or {}
+        taken, camera = taken or _time(m.get("taken")), camera or " ".join(str(m.get("camera") or "").split())
+    return taken, camera
+
+
 def _number(x):
     try:
         x = float(x or 0)

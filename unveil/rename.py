@@ -25,6 +25,7 @@ from . import keywords as KW
 from . import library as LB
 from . import my_lenses as ML
 from . import people as PP, places as PL
+from . import stacks as ST
 from .core import H
 from ir_files import plain_reason
 
@@ -450,6 +451,7 @@ def follow(moved, stay=()):
             ("the photos' lenses", lambda: ML.store().renamed(moved, stay)), ("the blur check", lambda: core.focus_service().renamed(moved)),
             ("the cleaning history", lambda: H.outputs_renamed(moved)),
             ("the thumbnails", lambda: _thumbnails(moved)), ("the albums", lambda: albums.store().renamed(moved)),
+            ("the stacks", lambda: ST.store().renamed(moved)),
             ("the keywords", lambda: KW.renamed(moved)), ("the places", PL.forget),
             ("the people", lambda: PP.store().renamed(moved) if PP.known() else None)]
     for what, job in jobs:

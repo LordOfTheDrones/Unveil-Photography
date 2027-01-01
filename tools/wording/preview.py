@@ -101,7 +101,7 @@ class Unveil:
     SCREENS = [("library", "Library"), ("clean", "Clean"), ("review", "Review"), ("look", "Develop: Look"),
                ("adjust", "Develop: Adjust"), ("crop", "Develop: Crop"), ("retouch", "Develop: Retouch"),
                ("masks", "Develop: Masks"), ("history", "Develop: History"), ("export", "Develop: Export"),
-               ("combine", "Combine"), ("settings", "Settings"), ("rename", "Library: Rename photos"),
+               ("combine", "Combine"), ("settings", "Settings"), ("rename", "Library: Rename photos"), ("smart", "Library: Smart album"),
                ("hotspot", "Check for a hotspot"),
                ("learn", "Learn from my photos"), ("lens", "Library: Set lens"),
                ("my_lenses", "My lenses"), ("edit_lens", "Add a lens"),
@@ -235,6 +235,8 @@ class Unveil:
         if name == "rename":
             from unveil.rename_dialog import RenameDialog
             return RenameDialog(lib, lib._selected())
+        if name == "smart":
+            return self._asked(lib.new_smart)
         if name == "hotspot":
             from unveil.hotspot_window import HotspotDialog
             return HotspotDialog(m)

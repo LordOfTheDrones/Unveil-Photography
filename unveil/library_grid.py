@@ -21,6 +21,7 @@ STAR = 15
 
 class LibraryGrid(QtWidgets.QListWidget):
     starClicked = QtCore.Signal(int, int)            # row, stars
+    stackClicked = QtCore.Signal(int)                # row: the number on a stack
     headClicked = QtCore.Signal(list, bool)          # the rows under it, and whether they join the selection
     larger = QtCore.Signal(int)                      # Ctrl+wheel: 1 or -1
     opened = QtCore.Signal(int)                      # Enter: a row
@@ -36,6 +37,7 @@ class LibraryGrid(QtWidgets.QListWidget):
         self._firsts = []
         self._parts, self._cols, self._cell, self._pic, self._high = [], 1, QtCore.QSize(1, 1), QtCore.QSize(1, 1), 0
         self._over = self._star = self._head_over = None
+        self._badge_over = False
         self._from = None                            # where a rubber band was started
         self.setObjectName("photoGrid")
         self.setStyleSheet("QListWidget#photoGrid { padding: 0; }")
@@ -267,13 +269,25 @@ class LibraryGrid(QtWidgets.QListWidget):
         n = (pos.x() - r.left() - 8) // STAR + 1
         return n if r.bottom() - LINE - 5 <= pos.y() <= r.bottom() - 4 and 1 <= n <= 5 else None
 
+    def _badge(self, r, e):
+        """Where the number of a stack is, on its top photo in the cell r. None: there is none."""
+        s = e.get("stack") if e else None
+        if not s or s["at"]:
+            return None
+        return QtCore.QRect(r.left() + 12, r.top() + 10 + LINE * self.names, 30 + 8 * len(str(s["n"])), 22)
+
+    def _badge_at(self, pos, row):
+        """Is the mouse on the number of a stack?"""
+        b = None if row is None else self._badge(self._rect(row).translated(0, -self.verticalOffset()), self.entry(row))
+        return b is not None and b.contains(pos)
+
     def _point(self, pos):
         inside = self.viewport().rect().contains(pos) and self.viewport().underMouse()
         row = self._row_at(pos.x(), pos.y() + self.verticalOffset()) if inside else None
-        now = (row, self._star_at(pos, row), self._head_at(pos) if inside and row is None else None)
-        if now != (self._over, self._star, self._head_over):
-            self._over, self._star, self._head_over = now
-            hand = self._star is not None or self._head_over is not None
+        now = (row, self._star_at(pos, row), self._head_at(pos) if inside and row is None else None, self._badge_at(pos, row))
+        if now != (self._over, self._star, self._head_over, self._badge_over):
+            self._over, self._star, self._head_over, self._badge_over = now
+            hand = self._star is not None or self._head_over is not None or self._badge_over
             self.viewport().setCursor(Qt.PointingHandCursor if hand else Qt.ArrowCursor)
             self.viewport().update()
 
@@ -291,6 +305,9 @@ class LibraryGrid(QtWidgets.QListWidget):
             if star is not None:
                 self.starClicked.emit(row, star)
                 return
+            if self._badge_at(pos, row if row >= 0 else None):
+                self.stackClicked.emit(row)
+                return
             if head is not None:
                 first, many = self._parts[head][:2]
                 self.headClicked.emit(list(range(first, first + many)), bool(e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier)))
@@ -306,7 +323,8 @@ class LibraryGrid(QtWidgets.QListWidget):
     def mouseDoubleClickEvent(self, e):
         pos = e.position().toPoint()
         row = self.indexAt(pos).row()
-        if self._head_at(pos) is not None or self._star_at(pos, row if row >= 0 else None) is not None:
+        at = row if row >= 0 else None
+        if self._head_at(pos) is not None or self._star_at(pos, at) is not None or self._badge_at(pos, at):
             self.mousePressEvent(e)                              # two quick clicks on the stars
         else:
             super().mouseDoubleClickEvent(e)
@@ -314,6 +332,7 @@ class LibraryGrid(QtWidgets.QListWidget):
     def leaveEvent(self, e):
         super().leaveEvent(e)
         self._over = self._star = self._head_over = None
+        self._badge_over = False
         self.viewport().update()
 
     def wheelEvent(self, e):
@@ -334,6 +353,10 @@ class LibraryGrid(QtWidgets.QListWidget):
     def viewportEvent(self, e):
         if e.type() == QtCore.QEvent.ToolTip and self._head_over is not None:
             QtWidgets.QToolTip.showText(e.globalPos(), "Click to select these photos; Ctrl+click adds them", self)
+            return True
+        s = (self.entry(self._over) or {}).get("stack") if self._badge_over and self._over is not None else None
+        if s and e.type() == QtCore.QEvent.ToolTip:          # (it may have been taken apart under the mouse)
+            QtWidgets.QToolTip.showText(e.globalPos(), f"A stack of {s['n']} photos: click to {'close' if s['open'] else 'open'} it", self)
             return True
         return super().viewportEvent(e)
 
@@ -375,7 +398,9 @@ class LibraryGrid(QtWidgets.QListWidget):
         e = self.entry(row)
         if e is None:
             return
-        over, away = row == self._over, e["rating"] < 0
+        over, away, stack = row == self._over, e["rating"] < 0, e.get("stack")
+        if stack:
+            self._behind(p, r, stack)
         box = QtCore.QRectF(r).adjusted(3, 3, -3, -3)
         ground = QtGui.QColor(COLORS["field"] if picked else COLORS["panel"])
         if e["labels"]:                                          # a hint of its colour
@@ -410,6 +435,8 @@ class LibraryGrid(QtWidgets.QListWidget):
             p.setOpacity(1)
         else:
             p.fillRect(pic, QtGui.QColor(COLORS["bg"]))
+        if stack and not stack["at"]:
+            self._number(p, self._badge(r, e), stack, over and self._badge_over, font)
         if not self.marks:
             return
         y = r.bottom() - LINE - 3
@@ -439,6 +466,41 @@ class LibraryGrid(QtWidgets.QListWidget):
         if words and fm.horizontalAdvance(words) <= room:
             p.setPen(text(COLORS["muted"]))
             p.drawText(QtCore.QRect(x, y, left + wide - x, LINE), int(Qt.AlignVCenter | Qt.AlignRight), words)
+
+
+    def _behind(self, p, r, stack):
+        """What shows that photos are a stack: a band that joins an open one, more photos peeping out behind a closed one."""
+        p.setPen(Qt.NoPen)
+        if stack["open"]:
+            p.setBrush(QtGui.QColor(COLORS["line"]))
+            first, last = not stack["at"], stack["at"] == stack["n"] - 1
+            p.save()
+            p.setClipRect(r)
+            p.drawRoundedRect(QtCore.QRectF(r).adjusted(0 if first else -9, 0, 0 if last else 9, 0), 7, 7)
+            p.restore()
+        else:
+            p.setPen(QtGui.QPen(QtGui.QColor(COLORS["muted"]), 1))
+            p.setBrush(QtGui.QColor(COLORS["line"]))
+            p.drawRoundedRect(QtCore.QRectF(r).adjusted(9, 0.5, -0.5, -9), 5, 5)
+            p.drawRoundedRect(QtCore.QRectF(r).adjusted(6, 2, -2, -6), 5, 5)
+
+    def _number(self, p, b, stack, over, font):
+        """How many photos a stack has, with an arrow: click it to open or close the stack."""
+        p.setPen(QtGui.QPen(QtGui.QColor(COLORS["accent" if over else "line"]), 1.5))
+        p.setBrush(QtGui.QColor(COLORS["panel"]))
+        p.drawRoundedRect(QtCore.QRectF(b), 5, 5)
+        c = QtGui.QColor(readable(COLORS["fg"], COLORS["panel"]))
+        bold = QtGui.QFont(font)
+        bold.setWeight(QtGui.QFont.DemiBold)
+        p.setFont(bold)
+        p.setPen(c)
+        p.drawText(b.adjusted(8, 0, 0, 0), int(Qt.AlignVCenter | Qt.AlignLeft), str(stack["n"]))
+        p.setFont(font)
+        x, y = b.right() - 11, b.center().y() + 0.5
+        p.setPen(QtGui.QPen(c, 1.6))
+        p.setBrush(Qt.NoBrush)
+        p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x - 4, y - 2), QtCore.QPointF(x, y + 2), QtCore.QPointF(x + 4, y - 2)] if stack["open"]
+                                       else [QtCore.QPointF(x - 2, y - 4), QtCore.QPointF(x + 2, y), QtCore.QPointF(x - 2, y + 4)]))
 
 
 def scale_for(size, ratio):
