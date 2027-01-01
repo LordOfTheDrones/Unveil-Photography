@@ -263,6 +263,22 @@ class FilterWB:
             self._offer(e)
         return name
 
+    def take(self, name, gains, camera="", tag=""):
+        """One measured elsewhere, for an edit from a file: it works, but new photos don't start with it.
+        Returns its name here."""
+        with self.lock:
+            text = ",".join(f"{float(x):.5f}" for x in gains)
+            base, n = name, 1
+            while core.RAW_WB_CHOICES.get(name, text) != text:
+                n += 1
+                name = f"{base} ({n})"
+            if name not in core.RAW_WB_CHOICES:
+                e = {"name": name, "camera": camera or "another camera", "filter": tag if tag in FILTERS and tag else "none",
+                     "gains": [float(x) for x in gains], "retired": True}
+                self._save(self.saved + [e])
+                self._offer(e)
+        return name
+
     def forget(self, camera, tag):
         """Photos opened from now on use the built-in choice again. Edits keep their colours."""
         with self.lock:

@@ -38,14 +38,14 @@ class MainActivity : ComponentActivity() {
         model.uri?.let { out.putString("photo", it.toString()) }
     }
 
-    /** A photo from another app: "Open with" or "Share". */
+    /** A photo or an edit file from another app: "Open with" or "Share". */
     private fun take(intent: Intent?) {
         val uri = when (intent?.action) {
             Intent.ACTION_VIEW, Intent.ACTION_EDIT -> intent.data
             Intent.ACTION_SEND -> @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
             else -> null
         }
-        uri?.let(model::open)
+        uri?.let(model::openFile)
     }
 }
 

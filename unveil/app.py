@@ -10,6 +10,7 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtNetwork, QtWidgets
 
 from . import core
+from .edit_file import ENDING as EDIT_FILE
 
 Qt = QtCore.Qt
 
@@ -319,6 +320,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if not paths:
             return
         cur = self.tabs.currentWidget()
+        edits = next((p for p in paths if p.suffix.lower() == EDIT_FILE), None)
+        if edits:
+            self.library.edit_files.open(edits)
+            return
         if cur is self.develop:
             photo = next((p for p in paths if self.develop.accepts(p)), None)
             if photo:
