@@ -37,7 +37,9 @@ Needs: a folder of mixed infrared RAWs, some edited.
 - [x] Cleaning takes out hot pixels, hotspot and light leak in one go, for the photos that need it, and says which photos can train the maps. (L, beyond, 1.39)
 - [x] Your own lenses, for those a camera doesn't recognise: asked for after an import, with a search for a profile, and each learned by itself. (M, beyond, 1.40)
 - [x] Cleaning takes off a hotspot without a flat field for the exact zoom position and aperture, by measuring how much of the nearest one is in the photo. (M, beyond, 1.41)
-- [ ] Take the hotspot out of DNGs too when cleaning. (M, beyond)
+- [ ] Take the hotspot out of DNGs too when cleaning. A trial in the RAW data came close to what TIFFs get. (M, beyond)
+- [ ] Hot-pixel maps that know the exposure time, so that weak hot pixels in long exposures are taken off instead of guessed. (M-L, beyond)
+- [ ] Without a map: find hot pixels from 1% too bright instead of 3% in long exposures, and fill them in from all neighbours. (S, beyond)
 - [x] Hotspot cleaning checked on ordinary outdoor photos (f/3.5 to f/22), and changed so that dark things in the middle don't stay blue. (M, asked for by Nemo, 1.46)
 - [ ] The same for the automatic flat field in Develop, as a choice: it still divides, so that saved edits keep their look. (M)
 
@@ -66,6 +68,7 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [x] Clean: Stop works at once, and only finished photos are saved and counted. (S, asked for by Nemo, 1.51.1)
 - [x] Clean: a log with pictures that shows what is being cleaned, how far it is and what was done to each photo. (M, asked for by Nemo, 1.51.1)
 - [x] Clean: a choice to keep the computer awake while it works. (S, asked for by Nemo, 1.51.1)
+- [x] Clean: fine detail stays in photos with little noise. (S, asked for by Nemo, 1.52)
 - [ ] Open HEIC and HIF photos: Unveil reads their keywords and stars, but can't show or develop them yet (M)
 - [x] Export: colour space, sharpening, watermark and metadata choices (M)
 - [x] Customisable shortcuts (S-M)
@@ -140,6 +143,9 @@ One pass over what feels slow in the whole program, measured on Windows before a
 
 - [x] Less memory and time for cleaning, opening and saving RAW photos, with the same results (1.27, M)
   - Measured on 4 cores, Linux: cleaning six RAW photos one at a time to TIFF took 23 s and 2.3 GB, now 15 s and 1.0 GB. Developing and saving a 24-megapixel RAW took 2.5 GB, now 1.7 GB. Not measured on Windows.
+- [x] Faster cleaning with the same picture: saving TIFFs, the hotspot and the search for hot pixels (1.52, S)
+  - Measured on 4 cores, Linux: 12 CR3s to TIFF took 44 s, now 25 s; without a hotspot 31 s, now 20 s. Not measured on Windows.
+- [ ] Camera data in cleaned photos without ExifTool, which takes about 0.7 s for each photo (M)
 - [ ] Changing the skin (M)
   - 1.23.1 colours what is on screen first: 0.31 s became 0.13 s on Linux. On Windows 1.23.0 felt slow, and 1.23.1 has not been measured there.
   - Nearly all that is left is Qt going over all of the window's 2,255 parts twice. Fewer parts would help, such as making a tab or a Develop panel only when it is first opened, which would also make Unveil start sooner.
@@ -174,6 +180,7 @@ Lightcraft IR does these with AI models. To be decided separately: model size, l
 - [x] Update those masks when an edit is copied to another photo
 - [x] Model-based noise reduction: NIND as an optional download, and High quality without AI, for RAW files in Develop (1.20.0)
 - [ ] AI noise reduction: use the graphics card when there is one, and offer it for JPEG and TIFF photos
+- [ ] AI noise reduction on the RAW data (Okeinla, GPLv3, 109 MB): in a trial it kept far more detail than Normal, at about 25 s a photo (L)
 - [ ] AI defringe
 - [x] Face detection and recognition, including the blemish finder: Find blemishes in Retouch, People in the Library (P)
 - [ ] People, later: names in the .xmp file and in exported files, and faces marked on the photo

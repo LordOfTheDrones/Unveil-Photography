@@ -20,6 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent            # the Unveil folder
 REQ = HERE / "requirements.txt"
+EXTRA = "isal"                     # saves TIFFs quicker; Unveil works without it where it doesn't exist
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 OPTIONAL = [   # (name, winget id, why, how to tell it's there)
@@ -201,7 +202,13 @@ def install_libraries():
               "   don't support yet: install Python 3.13 (winget install -e --id Python.Python.3.13),\n"
               "   then run Install_Unveil.bat again.")
         return False
+    run(extra_library())
     return True
+
+
+def extra_library():
+    """Installs EXTRA, ready-made only. It may fail: then TIFFs are saved as before."""
+    return [sys.executable, "-m", "pip", "install", "--upgrade", "--quiet", "--only-binary=:all:", "--disable-pip-version-check", EXTRA]
 
 
 def libraries_for_window():
@@ -215,6 +222,8 @@ def libraries_for_window():
                         PipProgress(lambda text, at: tell("libraries", "now", text, at)))
     if code:
         tell("libraries", "fail", why_not(text))
+    else:
+        follow(extra_library())
     return code == 0
 
 

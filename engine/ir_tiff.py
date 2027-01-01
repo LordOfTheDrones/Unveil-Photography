@@ -4,6 +4,8 @@ OpenCV's TIFF writer uses LZW, which on 16-bit photos makes files *bigger* than
 no compression at all (about 84 MB for a D90 photo vs 74 MB raw) and takes over
 a second. This writes Deflate with the horizontal-difference predictor instead
 (about 63 MB), compressing strips on several threads (zlib releases the GIL).
+With the optional library isal (Intel's ISA-L) that takes about a fifth of the
+time, for a file 1 to 2% bigger; without it the strips go through zlib.
 Deflate + predictor 2 is baseline-compatible: Photoshop, GIMP, Darktable,
 Lightroom, Affinity, libtiff and OpenCV all read it.
 """
@@ -14,11 +16,21 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+try:
+    from isal import isal_zlib
+except Exception:                    # not installed, or not made for this computer
+    isal_zlib = None
+
 ROWS_PER_STRIP = 32
 
 
 def _workers():
     return max(1, min(8, os.cpu_count() or 2))
+
+
+def squeeze(data, level):
+    """Deflate (zlib) data, as quickly as this computer can."""
+    return zlib.compress(data, level) if isal_zlib is None else isal_zlib.compress(data, 1)
 
 
 def pack_ifd(entries, start):
@@ -53,7 +65,7 @@ def write_rgb16(path, rgb, level=2, workers=None, main_tags=(), exif_tags=()):
         d = np.empty(s.shape, "<u2")
         d[:, 0] = s[:, 0]
         np.subtract(s[:, 1:], s[:, :-1], out=d[:, 1:], dtype=np.uint16, casting="unsafe")
-        return zlib.compress(d.tobytes(), level)
+        return squeeze(d.tobytes(), level)
 
     starts = list(range(0, h, rows))
     n = workers or _workers()

@@ -40,6 +40,17 @@ New in 1.53
     downloaded until you say so, and you can turn it off. GitHub sees your internet address, but nothing about you,
     your computer or your photos is sent.
 
+New in 1.52
+  Clean is quicker, and keeps fine detail
+  - Twelve RAW photos that took 44 seconds now take 25, and 20 instead of 31 when no hotspot has to be taken
+    out (4 cores, Linux). Saving TIFFs, taking out a hotspot and finding hot pixels are what got quicker.
+  - Run Install_Unveil.bat once more (install.sh on Linux) for the quicker saving: it adds a small library.
+    Without it everything works, and TIFFs are saved as quickly as before. Cleaned TIFFs are about 3% bigger than in 1.51.
+  - Noise reduction no longer takes twigs, grass and other fine detail for noise in photos with little noise,
+    so cleaned photos look crisper. The noisier a photo is, the closer it stays to how it was done before.
+  - Photos you cleaned before keep their look. Clean them again if you want the difference. Edits in Develop
+    look the same as before.
+
 New in 1.51.1
   Clean: Stop works at once, a log with pictures, and no sleep while it works
   - Stop ends the photos in progress straight away. Before, it could go on for as long as two whole

@@ -117,6 +117,8 @@ if [[ "$OFFLINE" != 1 ]]; then
         exit 1
     fi
     "$VPY" -m pip uninstall -y opencv-python >/dev/null 2>&1 || true
+    # isal saves TIFFs quicker; Unveil works without it
+    "$VPY" -m pip install --quiet --upgrade --only-binary=:all: isal || echo "Note: isal has no build for this computer. Saving TIFFs takes a little longer."
 fi
 
 # ---------------------------------------------------------------- launchers

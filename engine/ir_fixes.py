@@ -73,22 +73,31 @@ def take_hotspot(img, todo, args):
         _TABLES[:] = [top, C.to_linear(np.arange(top + 1, dtype=np.float32) / top).astype(np.float32),
                       (C.to_gamma(at) * top + 0.5).astype(img.dtype)]
     _top, linear, curve = _TABLES
-    around = _around(img, linear)
+    small = _around(img, linear)                       # the light the hotspot added, small...
+    small *= cv2.resize(share, small.shape[1::-1], interpolation=cv2.INTER_LINEAR)
+    sh, sw = small.shape[:2]
+    xs = (np.arange(w, dtype=np.float32) + 0.5) * sw / w - 0.5
+    wide = cv2.remap(small, np.repeat(xs[None], sh, 0), np.repeat(np.arange(sh, dtype=np.float32)[:, None], w, 1),
+                     cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)        # ...and as wide as the picture
 
-    def part(small, a, b):
-        """Rows a to b of a small map, in the picture's size."""
-        sh, sw = small.shape[:2]
-        xs = ((np.arange(w, dtype=np.float32) + 0.5) * sw / w - 0.5)[None]
-        ys = ((np.arange(a, b, dtype=np.float32) + 0.5) * sh / h - 0.5)[:, None]
-        return cv2.remap(small, np.repeat(xs, b - a, 0), np.repeat(ys, w, 1), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    def added(a, b):
+        """That light in rows a to b of the picture."""
+        y = np.clip((np.arange(a, b, dtype=np.float32) + 0.5) * sh / h - 0.5, 0, sh - 1)
+        top_row = np.minimum(y.astype(int), max(0, sh - 2))
+        out, t = wide[top_row], (y - top_row)[:, None, None]
+        out += (wide[np.minimum(top_row + 1, sh - 1)] - out) * t
+        return out
 
     def strip(a, b):
-        lin, light = look_up(np.ascontiguousarray(img[a:b]), linear), part(around, a, b)
-        light *= part(share, a, b)
-        light *= np.minimum(1, MOST / np.maximum((light / np.maximum(lin, 1e-6)).max(-1, keepdims=True), MOST))
-        light *= 1 - np.clip((lin.min(-1, keepdims=True) - WHITE) / (1 - WHITE), 0, 1)
-        lin -= light
-        np.maximum(lin, 0, out=lin)
+        lin, light = cv2.split(look_up(np.ascontiguousarray(img[a:b]), linear)), cv2.split(added(a, b))
+        most = np.full(lin[0].shape, MOST, np.float32)
+        for x, off in zip(lin, light):
+            cv2.max(most, cv2.divide(off, cv2.max(x, 1e-6)), dst=most)
+        part = cv2.divide(MOST, most)
+        darkest = cv2.min(cv2.min(lin[0], lin[1]), lin[2])
+        if darkest.max() > WHITE:
+            part *= 1 - np.clip((darkest - WHITE) / (1 - WHITE), 0, 1)
+        lin = cv2.merge([cv2.subtract(x, cv2.multiply(off, part)) for x, off in zip(lin, light)])
         img[a:b] = look_up(cv2.multiply(lin, (65535.0,) * 3 + (0.0,), dtype=cv2.CV_16U), curve)
-    in_strips(strip, h)
+    in_strips(strip, h, 64)
     return SPOT_OFF + note

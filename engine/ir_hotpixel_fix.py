@@ -651,20 +651,38 @@ def detect_raw(frame, sigma=8.0, min_frac=0.01, max_blob=2, iso_ratio=0.25):
     (lamps, stars) spill into neighbouring photosites through the lens and
     anti-aliasing filter, so they fail this isolation test."""
     h, w = frame.mosaic.shape
-    score = np.zeros((h, w), np.float32)               # excess / noise, per photosite
     hit = np.zeros((h, w), bool)
     min_abs = max(4.0, min_frac * (frame.white - frame.black))
-    for i, j, p in frame.planes():
+    score = {}                                         # excess / noise of each colour plane
+
+    def look(plane):
+        i, j, p = plane
         p = np.ascontiguousarray(p, dtype=np.uint16)
-        med = cv2.medianBlur(p, 5).astype(np.float32)
-        diff = p.astype(np.float32) - med
+        diff = cv2.subtract(p, cv2.medianBlur(p, 5), dtype=cv2.CV_32F)
         noise = 1.25 * cv2.blur(np.abs(diff), (15, 15)) + 1.0
-        score[i::2, j::2] = diff / noise
         ph = (diff > sigma * noise) & (diff > min_abs)
+        score[i, j] = np.divide(diff, noise, out=diff)
+        if not ph.any():
+            return
         n, labels, stats, _ = cv2.connectedComponentsWithStats(ph.astype(np.uint8), connectivity=8)
         keep = np.zeros(n, bool)
         keep[1:] = stats[1:, cv2.CC_STAT_AREA] <= max_blob
         hit[i::2, j::2] = keep[labels]
+    threads = min(4, cpu_threads())
+    if threads < 2:
+        for plane in frame.planes():
+            look(plane)
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(threads) as ex:
+            list(ex.map(look, frame.planes()))
+
+    def score_at(yy, xx):
+        out = np.empty(len(yy), np.float32)
+        for (i, j), s in score.items():
+            at = (yy % 2 == i) & (xx % 2 == j)
+            out[at] = s[yy[at] // 2, xx[at] // 2]
+        return out
     # isolation test against the 8 immediate (other-colour) neighbours
     ys, xs = np.nonzero(hit)
     if len(ys):
@@ -672,9 +690,8 @@ def detect_raw(frame, sigma=8.0, min_frac=0.01, max_blob=2, iso_ratio=0.25):
         for dy in (-1, 0, 1):
             for dx in (-1, 0, 1):
                 if dy or dx:
-                    yy, xx = np.clip(ys + dy, 0, h - 1), np.clip(xs + dx, 0, w - 1)
-                    neigh = np.maximum(neigh, score[yy, xx])
-        bad = neigh > np.maximum(3.0, iso_ratio * score[ys, xs])
+                    neigh = np.maximum(neigh, score_at(np.clip(ys + dy, 0, h - 1), np.clip(xs + dx, 0, w - 1)))
+        bad = neigh > np.maximum(3.0, iso_ratio * score_at(ys, xs))
         hit[ys[bad], xs[bad]] = False
     return hit
 
@@ -875,19 +892,64 @@ def _pyr_up_rows(small, shape, a, b):
     return cv2.pyrUp(small[s0:s1], dstsize=(shape[1], rows))[a - 2 * s0:b - 2 * s0]
 
 
-def denoise(rgb, strength=1.0, chroma=1.0, levels=4, threads=None):
+# Cleaning's own way with single bright and dark pixels ("specks"), by how noisy the photo is. Measured on
+# ISO 100 to 1000 photos with the noise of ISO 800 to 25600 added: with little noise they are nearly all fine
+# detail (twigs, grass), and even in very noisy ones taking three quarters of them away is best.
+SPECKS_FROM, SPECKS_TO, SPECKS_MOST = 0.003, 0.012, 0.75
+
+
+def quiet_noise(y, block=32):
+    """The noise in a brightness channel (0..1) where the picture is smoothest, so that fine detail doesn't
+    count as noise. None if it can't be told (no part that isn't one even colour)."""
+    h, w = y.shape[0] // block * block, (y.shape[1] - 1) // block * block
+    means = []
+    for a in range(0, h, 2 * block):                  # every second row of blocks is plenty
+        part = y[a:a + block, :w + 1]
+        d = cv2.absdiff(part[:, 1:], part[:, :-1]).reshape(block, w // block, block)
+        means.append(d.mean((0, 2)))
+    means = np.concatenate(means) if means and w else np.zeros(0)
+    means = means[means > 1e-7]                       # (overexposed or black: no noise to be seen)
+    return float(np.percentile(means, 10)) * 0.886 if len(means) else None
+
+
+def _calm_spikes(y, away):
+    """Single pixels that stand out from a brightness channel -> the median around them (away 1), or part
+    of the way there. Changes y."""
+    h = y.shape[0]
+    dev = cv2.medianBlur(y, 3)                        # the median, then how far each pixel is from it
+    cv2.subtract(y, dev, dst=dev)
+    most = 4.0 * _mad_sigma(dev)
+    before = y.copy() if away >= 1 else None
+
+    def calm(a, b):
+        d, part = dev[a:b], y[a:b]
+        spikes = np.abs(d) > most
+        if not spikes.any():
+            return
+        if before is None:
+            part[spikes] -= away * d[spikes]
+            return
+        # (the median itself again, not y - dev: that could be off in the last decimal)
+        a0, b0 = max(0, a - 2), min(h, b + 2)
+        part[spikes] = cv2.medianBlur(before[a0:b0], 3)[a - a0:b - a0][spikes]
+    in_strips(calm, h)
+
+
+def denoise(rgb, strength=1.0, chroma=1.0, levels=4, threads=None, keep_detail=False):
     """Multi-scale noise reduction for a rendered RGB image (uint8 or uint16).
     The noise level is measured from the image itself, so clean (low-ISO,
     bright) images are barely touched and noisy ones are smoothed more.
     Brightness: soft-threshold the fine Laplacian-pyramid bands.
-    Colour: median filter + much stronger thresholding (removes colour speckle)."""
+    Colour: median filter + much stronger thresholding (removes colour speckle).
+    keep_detail (cleaning): specks are only taken out as far as the photo is noisy. Without it all
+    are, which saved edits in Develop count on."""
     if strength <= 0 and chroma <= 0:
         return rgb
     if threads:                                       # for this call only
         keep = THREADS[0]
         THREADS[0] = int(threads)
         try:
-            return denoise(rgb, strength, chroma, levels)
+            return denoise(rgb, strength, chroma, levels, keep_detail=keep_detail)
         finally:
             THREADS[0] = keep
     maxv = 65535.0 if rgb.dtype == np.uint16 else 255.0
@@ -904,20 +966,13 @@ def denoise(rgb, strength=1.0, chroma=1.0, levels=4, threads=None):
     del padded
     # isolated luma spikes -> local median
     y = chans[0]
-    dev = cv2.medianBlur(y, 3)                        # the median, then how far each pixel is from it
-    cv2.subtract(y, dev, dst=dev)
-    most = 4.0 * _mad_sigma(dev)
-
-    def calm(a, b):
-        d, part = dev[a:b], y[a:b]
-        spikes = np.abs(d) > most
-        # (the median itself again, not y - dev: that could be off in the last decimal)
-        a0, b0 = max(0, a - 2), min(h, b + 2)
-        if spikes.any():
-            part[spikes] = cv2.medianBlur(before[a0:b0], 3)[a - a0:b - a0][spikes]
-    before = y.copy()
-    in_strips(calm, h)
-    del dev, before
+    away = 1.0
+    if keep_detail:
+        noise = quiet_noise(y[P:-P, P:-P])
+        away = SPECKS_MOST if noise is None else \
+            SPECKS_MOST * min(1.0, max(0.0, (noise - SPECKS_FROM) / (SPECKS_TO - SPECKS_FROM)))
+    if away > 0:
+        _calm_spikes(y, away)
     weights = [1.0, 0.6, 0.3, 0.15]                  # finest level gets the most
     inner = max(1, cpu_threads() // 3)               # (three channels at once)
 
@@ -962,16 +1017,16 @@ def denoise(rgb, strength=1.0, chroma=1.0, levels=4, threads=None):
     return out
 
 
-def denoise_hq(rgb, strength=1.0, chroma=1.0, progress=None):
+def denoise_hq(rgb, strength=1.0, chroma=1.0, progress=None, keep_detail=False):
     """'High quality' noise reduction: colour as denoise(), brightness by non-local
     means (patches compared across a 21x21 search area - keeps edges and fine
     texture better, and removes the dark speckles the pyramid leaves at high ISO).
     About 5x slower than denoise(). Tested on ISO 6400 D90 night shots (Dec 2026):
     best of the classical filters tried, on real shot pairs and on simulated noise.
-    progress(0..1): the slow part then goes in bands, which gives the same photo."""
+    progress(0..1): the slow part then goes in bands, which gives the same photo. keep_detail: see denoise()."""
     if strength <= 0:
-        return denoise(rgb, 0.0, chroma)
-    base = denoise(rgb, 0.0, chroma) if chroma > 0 else rgb
+        return denoise(rgb, 0.0, chroma, keep_detail=keep_detail)
+    base = denoise(rgb, 0.0, chroma, keep_detail=keep_detail) if chroma > 0 else rgb
     if progress:
         progress(0.1)
     maxv = 65535.0 if rgb.dtype == np.uint16 else 255.0
@@ -2741,9 +2796,10 @@ def fix_one(f, maps, args, out_dir):
                 got_to("noise", 0.6)
                 if args.nr > 0 or args.nr_chroma > 0:
                     if getattr(args, "nr_method", "pyramid") == "nlm":
-                        out = denoise_hq(out, args.nr, args.nr_chroma, lambda p: got_to("noise", 0.6 + 0.3 * p))
+                        out = denoise_hq(out, args.nr, args.nr_chroma, lambda p: got_to("noise", 0.6 + 0.3 * p),
+                                         keep_detail=True)
                     else:
-                        out = denoise(out, args.nr, args.nr_chroma)
+                        out = denoise(out, args.nr, args.nr_chroma, keep_detail=True)
                 _may_save()
                 if wait:
                     finish_dng()

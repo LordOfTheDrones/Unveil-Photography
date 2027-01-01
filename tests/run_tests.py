@@ -4688,6 +4688,14 @@ def _():
         y = cv2.imread(str(TMP / "s.tif"), cv2.IMREAD_UNCHANGED)
         y = y if x.ndim == 2 else cv2.cvtColor(y, cv2.COLOR_BGR2RGB)
         assert np.array_equal(x, y), shape
+    # with and without the quicker library
+    had = ir_tiff.isal_zlib
+    try:
+        ir_tiff.isal_zlib = None
+        ir_tiff.write_rgb16(TMP / "slow16.tif", img)
+        assert np.array_equal(cv2.imread(str(TMP / "slow16.tif"), cv2.IMREAD_UNCHANGED), cv2.imread(str(a), cv2.IMREAD_UNCHANGED))
+    finally:
+        ir_tiff.isal_zlib = had
     # and through the colour engine's save
     f = C.save_result(TMP / "dev16.tif", img.astype(np.float32) / 65535)
     assert np.array_equal(cv2.cvtColor(cv2.imread(str(f), cv2.IMREAD_UNCHANGED), cv2.COLOR_BGR2RGB), img)
@@ -5106,6 +5114,80 @@ def _():
         tracemalloc.stop()
     assert used < 45, used                               # (all at once: 74)
     return f"noise reduction: {used:.0f} bytes a pixel"
+
+
+@check("cleaning: the quicker search for hot pixels finds the same ones, on one core or several")
+def _():
+    import types
+    rng = np.random.default_rng(12)
+    h, w = 401, 602
+    m = np.clip(cv2.GaussianBlur(rng.normal(2000, 900, (h, w)), (0, 0), 3) + rng.normal(0, 25, (h, w)), 0, 16383)
+    ys, xs = rng.integers(0, h, 250), rng.integers(0, w, 250)
+    m[ys, xs] += rng.uniform(100, 9000, 250)                     # hot pixels, strong and weak, some at the edge
+    for y, x in rng.integers(5, 390, (30, 2)):                   # and lamps, which reach their neighbours
+        m[y:y + 3, x:x + 3] += 5000
+    m = np.clip(m, 0, 16383).astype(np.uint16)
+    frame = types.SimpleNamespace(mosaic=m, black=512.0, white=16383.0,
+                                  planes=lambda: ((i, j, m[i::2, j::2]) for i in (0, 1) for j in (0, 1)))
+    score, hit = np.zeros((h, w), np.float32), np.zeros((h, w), bool)         # the same, written out plainly
+    for i, j, p in frame.planes():
+        p = np.ascontiguousarray(p)
+        diff = p.astype(np.float32) - cv2.medianBlur(p, 5).astype(np.float32)
+        noise = 1.25 * cv2.blur(np.abs(diff), (15, 15)) + 1.0
+        score[i::2, j::2] = diff / noise
+        ph = (diff > 8 * noise) & (diff > 0.01 * (16383 - 512))
+        n, labels, stats, _c = cv2.connectedComponentsWithStats(ph.astype(np.uint8), connectivity=8)
+        hit[i::2, j::2] = np.array([False] + [s <= 2 for s in stats[1:, cv2.CC_STAT_AREA]])[labels]
+    for y, x in zip(*np.nonzero(hit)):
+        around = max(score[min(h - 1, max(0, y + a)), min(w - 1, max(0, x + b))] for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b)
+        hit[y, x] = not around > max(3.0, 0.25 * score[y, x])
+    keep = H.THREADS[0]
+    try:
+        for n in (1, 4):
+            H.THREADS[0] = n
+            got = H.detect_raw(frame)
+            assert np.array_equal(got, hit), (n, int((got != hit).sum()))
+    finally:
+        H.THREADS[0] = keep
+    assert hit.sum() > 100, hit.sum()
+    return f"{hit.sum()} found"
+
+
+@check("cleaning: fine detail stays where there is little noise, specks go where there is much; Develop's noise reduction is as it was")
+def _():
+    rng = np.random.default_rng(8)
+    h, w = 512, 768
+    plain = np.full((h, w), 0.5, np.float32)
+    for x0 in range(300, w - 20, 5):                             # twigs one pixel wide on the right, sky on the left
+        x = (x0 + 6 * np.sin(np.arange(h) / 20 + x0)).astype(int)
+        plain[np.arange(h), x] = 0.3
+
+    def photo(noise):
+        n = rng.normal(0, noise, (h, w, 1)).astype(np.float32)
+        return C.to_u16(np.clip(plain[..., None] + n, 0, 1) * np.ones(3, np.float32))
+    grey = lambda a: a.astype(np.float32).mean(-1) / 65535  # noqa: E731
+    twigs = (slice(20, -20), slice(310, -30))
+    depth = lambda a: float((0.5 - grey(a)[twigs])[plain[twigs] < 0.4].mean() / 0.2)  # noqa: E731
+    sky = lambda a: float(grey(a)[20:-20, 20:280].std())  # noqa: E731
+    calm, noisy = photo(0.0015), photo(0.03)
+    before, now = H.denoise(calm), H.denoise(calm, keep_detail=True)
+    assert depth(now) > 0.9 and depth(now) > depth(before) + 0.1, (depth(before), depth(now))
+    assert sky(now) < 0.0016
+    before_n, now_n = H.denoise(noisy), H.denoise(noisy, keep_detail=True)
+    assert sky(now_n) < 1.25 * sky(before_n) < 0.5 * sky(noisy), (sky(noisy), sky(before_n), sky(now_n))
+    a, b = H.quiet_noise(grey(calm)), H.quiet_noise(grey(noisy))
+    assert abs(a / 0.0015 - 1) < 0.2 and abs(b / 0.03 - 1) < 0.2, (a, b)       # the twigs don't count as noise
+    assert H.quiet_noise(np.ones((100, 100), np.float32)) is None and H.quiet_noise(np.ones((9, 9), np.float32)) is None
+    for x in (calm[:40, :50], np.full((64, 64, 3), 65535, np.uint16)):
+        assert H.denoise(x, keep_detail=True).shape == x.shape
+    for th in (1, 4):
+        assert np.array_equal(now, H.denoise(calm, threads=th, keep_detail=True)), th
+    # cleaning asks for it in both ways of reducing noise, and nothing else does
+    import inspect
+    assert inspect.getsource(H.fix_one).count("keep_detail=True") == 2
+    users = [p.name for p in (*HERE.parent.glob("unveil/*.py"), *HERE.parent.glob("engine/*.py")) if "keep_detail=True" in p.read_text(encoding="utf-8")]
+    assert users == ["ir_hotpixel_fix.py"], users
+    return f"twigs {100 * depth(before):.0f}% before, {100 * depth(now):.0f}% now"
 
 
 @check("CPU cores: shared between photos and threads; noise reduction the same on any number of cores")
@@ -11868,6 +11950,8 @@ def _setup_window():
         return code, [json.loads(x[2:]) for x in out.getvalue().splitlines() if x.startswith("@@")]
     code, told = go("ffmpeg", "gimp")
     end = {t["step"]: t["state"] for t in told}
+    pips = [c for c in ran if "install" in c and "pip" in c]
+    assert pips[-1][-1] == "isal" and "--only-binary=:all:" in pips[-1] and "isal" not in (PROG / "requirements.txt").read_text()
     assert code == 0 and end == {"libraries": "done", "ffmpeg": "done", "gimp": "note", "shortcuts": "done", "check": "done"}, end
     assert set(end) | {"python", "darktable"} == set(re.findall(r"(\w+) = \d+", ps[ps.index("$script:share ="):].splitlines()[0]))
     how_far = [t["at"] for t in told if t["step"] == "libraries" and t["at"] is not None]
