@@ -49,6 +49,7 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [x] Colour grading wheels, and picking a single colour to adjust (M)
 - [x] Vignette, defringe, and grain and halation as sliders (S-M)
 - [x] Amount slider for looks (S)
+- [x] A look for each mask, blended where masks meet, with mask presets and a colour for grey infrared (L, asked for by Nemo, beyond, 1.48)
 - [x] Aerochrome: skin protection and separate foliage control (M)
 - [x] Paint where skin protection applies, so clothes and doors near skin colour keep the look (S-M, beyond)
 - [x] Black and white straight from the sensor data, for more detail in monochrome infrared (L)
@@ -162,6 +163,10 @@ One pass over what feels slow in the whole program, measured on Windows before a
 Lightcraft IR does these with AI models. To be decided separately: model size, licences and speed.
 
 - [x] Object, subject, sky and background masks (Develop > Masks)
+- [x] Masks for every part of an outdoor photo: clear sky, clouds, plants, ground, walls, poles and wires, water, people, with the sky model Unveil already has (L, asked for by Nemo, 1.48)
+- [ ] The same masks in the Android app (M)
+- [ ] Split a part further: one tree from the next, a road from the path beside it, a fence from a house (M)
+- [ ] Follow wires where they cross trees and buildings, not only against the sky (M)
 - [ ] Masks from typed words, such as "fence" (needs another 349 MB model)
 - [x] Update those masks when an edit is copied to another photo
 - [x] Model-based noise reduction: NIND as an optional download, and High quality without AI, for RAW files in Develop (1.20.0)

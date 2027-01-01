@@ -317,6 +317,7 @@ class LayoutPart:
         self.preset_box = QtWidgets.QComboBox(self)
         self.preset_box.hide()
         self.looks = LookBrowser()
+        self.mask_looks = LookBrowser()          # the same looks, for one mask (see _build_masks)
         self.looks.picked.connect(self.apply_preset)
         self.looks.hovered.connect(self._look_hovered)
         self.preset_box.currentIndexChanged.connect(lambda _: self._show_look())
@@ -538,6 +539,10 @@ class LayoutPart:
     def _build_masks(self):
         s = self._section("Local adjustments", "masks", collapsible=False)
         self.sec_local = s
+        self.parts_btn = accent(button("Find all parts of the photo", self.find_parts,
+                                       "A mask each for clear sky, clouds, plants, ground, walls, poles and wires, water and "
+                                       "people, as far as they are in the photo. Then give each its own look or colour"))
+        s.row(even(1, self.parts_btn))
         s.row(even(4, *[button(t, lambda _=False, k=k: self.add_adjustment(k), tip) for t, k, tip in (
             ("Gradient", "gradient", "New adjustment: drag on the photo from where it's full strength to where it ends"),
             ("Ellipse", "ellipse", "New adjustment: drag out from the centre"),
@@ -545,18 +550,25 @@ class LayoutPart:
             ("Range", None, "New adjustment chosen only by colour or brightness (e.g. the sky's blue channel)"))]))
         s.form.itemAtPosition(s.form.rowCount() - 1, 0).widget().setStyleSheet("QPushButton { padding: 6px 2px; }")
         self.smart_btns = [button(t, lambda _=False, k=k: self.add_smart(k), tip) for t, k, tip in (
-            ("Sky", "sky", "New adjustment on the sky, found for you"),
+            ("Sky", "sky", "New adjustment on the sky with its clouds, found for you"),
+            ("Clouds", "clouds", "New adjustment on only the clouds"),
+            ("Plants", "plants", "New adjustment on trees, bushes and grass"),
+            ("Ground", "ground", "New adjustment on roads, paths, earth, sand and rock"),
+            ("Walls", "walls", "New adjustment on walls, buildings and fences"),
+            ("Poles", "poles", "New adjustment on poles, and wires against the sky"),
+            ("Water", "water", "New adjustment on water"),
+            ("People", "people", "New adjustment on people"),
             ("Subject", "subject", "New adjustment on what the photo is of, found for you"),
             ("Background", "background", "New adjustment on everything but the subject"),
             ("Object", "object", "New adjustment on one thing: drag a box around it, or click it"))]
         s.row(even(4, *self.smart_btns))
         s.form.itemAtPosition(s.form.rowCount() - 1, 0).widget().setStyleSheet("QPushButton { padding: 6px 2px; }")
         if not SM.PACK.works_here:
-            for b in self.smart_btns:
+            for b in (self.parts_btn, *self.smart_btns):
                 b.setEnabled(False)
                 set_tip(b, SM.models.not_here())
         self.adj_list = QtWidgets.QListWidget()
-        self.adj_list.setFixedHeight(96)
+        self.adj_list.setFixedHeight(150)
         self.adj_list.setAccessibleName("Adjustments")
         self.adj_list.currentRowChanged.connect(self._adj_selected)
         self.adj_list.itemChanged.connect(self._adj_item_changed)
@@ -574,6 +586,10 @@ class LayoutPart:
         self.inv_chk = QtWidgets.QCheckBox("Invert")
         self.inv_chk.toggled.connect(lambda on: self._adj_set("invert", bool(on)))
         s.row(self.show_mask_chk, self.inv_chk, None)
+        self.show_all_chk = QtWidgets.QCheckBox("Show all masks in colours")
+        self.show_all_chk.setToolTip("Every mask in a colour of its own, to see what is covered")
+        self.show_all_chk.toggled.connect(lambda _: self.request(True))
+        s.row(self.show_all_chk)
 
         self.adj_rows = {}
 
@@ -583,11 +599,39 @@ class LayoutPart:
             row.done.connect(lambda v, k=key: self._adj_slider(k, v, False))
             self.adj_rows[key] = row
 
+        s = self._section("Look inside the mask", "masks")
+        self.mask_look_btn = button("Same as the photo", self.toggle_mask_looks,
+                                    "Give this mask a look of its own. Point at a look to try it, click it to use it")
+        self.mask_look_btn.setCheckable(True)
+        self.mask_look_del = button("Remove", self.clear_mask_look, "This mask gets the photo's look again")
+        s.row(hbox(self.mask_look_btn, self.mask_look_del))
+        self.mask_look_btn.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+        self.mask_look_btn.parentWidget().layout().setStretch(0, 1)
+        adj_row(s, "Look strength", "look_amount", 0, 150, "{:.0f}%", 100.0)
+        self.mask_looks.picked.connect(self.set_mask_look)
+        self.mask_looks.hovered.connect(self._mask_look_hovered)
+        self.mask_looks.hide()
+        s.row(self.mask_looks)
+
         s = self._section("Change inside the mask", "masks")
+        self.mask_preset_btn = button("Presets", self.mask_preset_menu,
+                                      "Ready-made settings for the sliders below, and your own. Those for this kind of mask come first")
+        s.row(even(2, self.mask_preset_btn, button("Save as preset...", self.save_mask_preset,
+                                                   "Keep these sliders and the mask's look as a preset of your own")))
         adj_row(s, "Strength", "opacity", 0, 100, "{:.0f}%")
         self.adj_rows["opacity"].default = 100.0
         for lbl, key, lo, hi, fmt, step in ADJ_SLIDERS:
             adj_row(s, lbl, key, lo, hi, fmt, 0.0, step)
+        _tip(self.adj_rows["color"], "Gives the mask a colour while its light and dark stay. Works on grey infrared too, where "
+                                     "Saturation has nothing to strengthen")
+
+        s = self._section("Edge of the mask", "masks")
+        for lbl, key, lo, hi, fmt, step, tip in (
+                ("Soft edge", "soften", 0, 10, "{:.2f}%", 0.05, "How gently the mask fades out, in % of the photo's long side. Two masks "
+                 "beside each other blend over this distance"),
+                ("Grow or shrink", "grow", -2, 2, "{:+.2f}%", 0.05, "Moves the mask's edge outwards or inwards")):
+            adj_row(s, lbl, key, lo, hi, fmt, 0.0, step)
+            _tip(self.adj_rows[key], tip)
 
         s = self._section("Mask", "masks", open_=False)
         self.range_ch_box = QtWidgets.QComboBox()

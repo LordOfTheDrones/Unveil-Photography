@@ -9,10 +9,19 @@ import ir_smart as S
 from . import core, smart_masks as SM
 from .model_download import ensure
 
-FINDING = {"sky": "Finding the sky...", "subject": "Finding the subject...",
+FINDING = {"parts": "Finding the parts of the photo...", "sky": "Finding the sky...", "clouds": "Finding the clouds...",
+           "plants": "Finding the plants...", "ground": "Finding the ground...", "walls": "Finding the walls...",
+           "poles": "Finding poles and wires...", "water": "Finding the water...", "people": "Finding people...",
+           "clearsky": "Finding the clear sky...", "subject": "Finding the subject...",
            "background": "Finding the background...", "object": "Finding the object..."}
-NOT_FOUND = {"sky": "No sky was found in this photo.", "subject": "Nothing in this photo stands out as its subject.",
+NOT_FOUND = {**{k: f"No {n} found in this photo." for k, n in (
+    ("clearsky", "clear sky was"), ("clouds", "clouds were"), ("plants", "plants were"), ("ground", "ground was"), ("walls", "walls were"),
+    ("poles", "poles or wires were"), ("water", "water was"), ("people", "people were"))},
+             "sky": "No sky was found in this photo.", "subject": "Nothing in this photo stands out as its subject.",
              "background": "Nothing in this photo stands out as its subject."}
+PART_COLOURS = {"sky": (0.35, 0.62, 1), "clearsky": (0.15, 0.35, 0.95), "clouds": (0.95, 0.95, 0.95), "plants": (0.2, 0.8, 0.25),
+                "ground": (0.8, 0.58, 0.3), "walls": (0.92, 0.28, 0.28), "poles": (1, 0.95, 0.1), "water": (0.1, 0.8, 0.85),
+                "people": (0.95, 0.2, 0.95)}
 LEAST = 0.002                                 # a smaller share of the photo than this isn't a find
 
 
@@ -26,6 +35,7 @@ class SmartPart:
         self._smart_finder = None             # (photo it is for, Finder), used only by the thread
         self._smart_failed = set()            # what couldn't be found on this photo: not tried again and again
         self._object = None                   # {"box", "points", "adj"} while an object is being picked
+        self._all_shown_for = False           # "Show all masks" was turned on by itself
         self._mask_shown_for = None           # the adjustment "Show mask" was turned on for by itself
 
     # ---- the buttons
@@ -44,6 +54,37 @@ class SmartPart:
             return
         self.status.emit(FINDING[kind])
         self._smart_submit({"for": "new", "kind": kind, "adj": into})
+
+    def find_parts(self, *_):
+        """A mask for every part of the photo that doesn't have one yet."""
+        if self.base is None or self.is_video() or self.loading or self.provisional:
+            return
+        if not ensure(self, SM.PACK) or self.base is None:
+            return
+        self._smart_failed.clear()
+        self.status.emit(FINDING["parts"])
+        self.parts_btn.setEnabled(False)
+        self._smart_submit({"for": "parts", "kind": "parts"})
+
+    def _parts_done(self, got):
+        have = {s.get("kind") for a in self._adjs() for s in a.get("shapes") or [] if s.get("type") == "smart"}
+        new = [g for g in got if g[0] not in have]
+        for kind, found, _share in new:
+            a = self._new_adjustment(SM.NAMES[kind])
+            a["name"] = SM.NAMES[kind]
+            a["shapes"].append(dict(SM.new_shape(kind), **found))
+            a["soften"] = SM.SOFT.get(kind, SM.SOFT_USUAL)
+        if not new:
+            self.status.emit("Every part that was found has a mask already." if got else "No parts were found in this photo.")
+            return
+        self.show_all_chk.blockSignals(True)
+        self.show_all_chk.setChecked(True)
+        self.show_all_chk.blockSignals(False)
+        self._all_shown_for = True
+        self.selected_adj = len(self._adjs()) - len(new)
+        self._fill_adj_list()
+        self.status.emit(f"{len(new)} part{'s' if len(new) != 1 else ''} found. Pick one in the list and give it a look, a preset or a colour.")
+        self.request(True)
 
     def _start_object_tool(self):
         if self.crop_mode:
@@ -139,6 +180,10 @@ class SmartPart:
                 if self._smart_finder is None or self._smart_finder[0] is not img:
                     self._smart_finder = (img, SM.Finder(img))
                 f = self._smart_finder[1]
+                if job["for"] == "parts":
+                    got = [(k, {"mask": name, "size": list(f.size)}, share) for k, name, share in f.parts()]
+                    self.bridge.message.emit("smart", (job, got, 1.0, None))
+                    continue
                 name, share = f.find(job["kind"], job.get("box"), job.get("points") or ())
                 self.bridge.message.emit("smart", (job, {"mask": name, "size": list(f.size)}, share, None))
             except Exception as e:
@@ -147,12 +192,14 @@ class SmartPart:
 
     def _smart_done(self, job, found, share, error):
         kind, key = job["kind"], SM.key(job)
+        if job["for"] == "parts":
+            self.parts_btn.setEnabled(SM.PACK.works_here)
         if job["photo"] != self._settings_path or self.base is None or self.loading:
             self._smart_failed.discard(key)   # (while loading, the settings may be the next photo's already)
             return
         if error:
             self._smart_failed.add(key)
-            self.status.emit(f"The {kind} couldn't be found: {error}")
+            self.status.emit(f"{'The ' + kind if kind in SM.ONE else SM.NAMES.get(kind, 'The parts')} couldn't be found: {error}")
             self._show_adj()
             return
         if job["for"] == "fill":
@@ -161,7 +208,10 @@ class SmartPart:
         if job["for"] == "object":
             self._object_done(job, found, share)
             return
-        if share < LEAST:
+        if job["for"] == "parts":
+            self._parts_done(found)
+            return
+        if share < (SM.LEAST["poles"] if kind == "poles" else LEAST):
             self.status.emit(NOT_FOUND[kind])
             return
         self._smart_place(dict(SM.new_shape(kind), **found), job.get("adj"))
@@ -172,6 +222,8 @@ class SmartPart:
         a = into
         if a is None:
             a = self._new_adjustment(SM.NAMES[shape["kind"]])
+            if shape["kind"] in S.PARTS:
+                a["soften"] = SM.SOFT.get(shape["kind"], SM.SOFT_USUAL)
         elif not any(x is a for x in self._adjs()):
             return None                       # deleted, or undone, meanwhile
         a.setdefault("shapes", []).append(shape)
@@ -244,6 +296,11 @@ class SmartPart:
             self.show_mask_chk.blockSignals(False)
 
     def _mask_seen(self):
+        if self._all_shown_for:
+            self._all_shown_for = False
+            self.show_all_chk.blockSignals(True)
+            self.show_all_chk.setChecked(False)
+            self.show_all_chk.blockSignals(False)
         if self._mask_shown_for is not None:
             self._mask_shown_for = None
             self.show_mask_chk.blockSignals(True)
@@ -256,7 +313,7 @@ class SmartPart:
         note = ""
         if S.missing(a):
             note = "Being found on this photo." if SM.PACK.ready() else \
-                "The mask needs a download before it works here: click Sky, Subject, Background or Object."
+                "The mask needs a download before it works here: click Find all parts of the photo."
             if not SM.PACK.works_here:
                 note = f"The mask isn't used here. {SM.models.not_here()}"
             if SM.PACK.ready() and any(SM.key(s) in self._smart_failed for s in S.missing(a)) and not self._smart_busy:

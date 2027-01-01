@@ -9,10 +9,12 @@ from . import batch as BT
 from . import core
 from .core import C, F, R
 from .batch import DT_BASE_EV, RAW_ENGINES  # noqa: F401  (used by the parts)
-from .on_photo import ADJ_SLIDERS, NO_SOURCE, RANGE_CHANNELS, SPOT_KINDS  # noqa: F401
+from .on_photo import NO_SOURCE, RANGE_CHANNELS, SPOT_KINDS  # noqa: F401
+from .on_photo import ADJ_SLIDERS as _ADJ
 from .recipe import ASPECTS, CURVE_NAMES, GRADE_ZONES, SWAPS, RETOUCH, PER_PHOTO, LOOK_DETAIL, CAMERA, DETAIL  # noqa: F401
 from .widgets import set_tip
 
+ADJ_SLIDERS = [("Colour strength", "color", 0, 100, "{:.0f}", None), ("Colour", "color_hue", 0, 360, "{:.0f}°", None)] + _ADJ
 PANEL_MIN = 300                  # the settings on the right are at least this wide
 SAVE_FORMATS = {**BT.SAVE_FORMATS, "Layers for GIMP / Krita (.ora)": ".ora"}
 
@@ -37,7 +39,8 @@ TOOLS = [("look", "Look", "Infrared looks and Photoshop actions"),
          ("export", "Export", "Save the photo, or give its edit to others")]
 TITLES = {"look": "Look", "adjust": "Adjust", "crop": "Crop", "retouch": "Retouch", "masks": "Masks",
           "history": "History", "export": "Export"}
-TRACKS = {"temp": ("#3f78d8", "#6a6c72", "#dcb838"), "tint": ("#3fa050", "#6a6c72", "#c04cb8"),
+TRACKS = {"color_hue": ("#c04040", "#c0c040", "#40c040", "#40c0c0", "#4040c0", "#c040c0", "#c04040"),
+          "temp": ("#3f78d8", "#6a6c72", "#dcb838"), "tint": ("#3fa050", "#6a6c72", "#c04cb8"),
           "shadow_tone": ("#3f78d8", "#6a6c72", "#dcb838"), "highlight_tone": ("#3f78d8", "#6a6c72", "#dcb838")}
 UNDO_STEPS = 100
 REPEATS = {f"develop.{x}" for x in ("previous", "next", "split_left", "split_right", "undo", "redo", "original")} \

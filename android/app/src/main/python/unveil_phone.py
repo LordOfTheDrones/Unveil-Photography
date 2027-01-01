@@ -133,7 +133,7 @@ def choices():
              for z, name in GRADE_ZONES.items()]
     return json.dumps(dict(
         sections=sections, ranges=ranges, zones=zones, spot_kinds=[dict(tag=k, name=n) for n, k in OP.SPOT_KINDS.items()],
-        smart=[dict(tag=k, name=n) for k, n in SM.NAMES.items()], tools=[slider(*t) for t in TOOLS], mask_sliders=[slider(*m, 0) for m in MASK_SLIDERS],
+        smart=[dict(tag=k, name=n) for k, n in SM.NAMES.items() if k in SM.ONE], tools=[slider(*t) for t in TOOLS], mask_sliders=[slider(*m, 0) for m in MASK_SLIDERS],
         mask_own=[slider(*m) for m in MASK_OWN], mask_range=[slider(*m) for m in MASK_RANGE],
         channels=[dict(tag=k, name=n) for n, k in OP.RANGE_CHANNELS.items()], aspects=list(ASPECTS),
         curves=[dict(tag=c, name=n) for c, n in CURVE_NAMES.items()], amount=slider("Look strength", "look_amount", 0, 150, 1, 0, "%"),

@@ -423,6 +423,7 @@ class LookPart:
             shown.append({"name": name, "label": name.replace("My look: ", ""), "about": look.get("about", ""),
                           "group": group})
         self.looks.set_looks(shown)
+        self.mask_looks.set_looks(shown)
         self._show_look()
         self._looks_key = None
         self.looks_timer.start()
@@ -462,20 +463,27 @@ class LookPart:
     def _try_look(self):
         """Show the photo with the look under the mouse (nothing is changed until it's clicked)."""
         name = self._try_name
-        look = self._find_preset(name)[0] if name and name != self.preset_box.currentText() else None
-        if look is None or self.src is None or self.loading or self.crop_mode:
+        in_mask = self.tool == "masks"
+        now = ((self._cur_adj() or {}).get("look") or {}).get("name") if in_mask else self.preset_box.currentText()
+        look = self._find_preset(name)[0] if name and name != now else None
+        got = None if look is None else self._trying_in_mask(name) if in_mask else self._look_params(look, self.params)
+        if got is None or self.src is None or self.loading or self.crop_mode:
             if self._trying is not None:
                 self._trying, self.canvas.badge = None, ""
                 self.request(True)
             return
-        self._trying = (name, *self._look_params(look, self.params))
+        self._trying = (name, *got)
         self.canvas.badge = f"Preview: {name.replace('My look: ', '')}"
         self.request(True)
 
+    def _stop_trying(self):
+        self.try_timer.stop()
+        self._trying, self._try_name, self.canvas.badge = None, "", ""
+
     def _render_looks(self):
         """A small picture of the photo in every look, made in the background."""
-        if self.src is None or self.analysis is None or self.loading or self.provisional or self.tool != "look" \
-                or not self.looks.isVisible():
+        if self.src is None or self.analysis is None or self.loading or self.provisional or not (
+                self.looks if self.tool == "look" else self.mask_looks).isVisible():
             return
         base = C.default_params()
         base.update({k: copy.deepcopy(self.params[k]) for k in ("wb", "wb_axes", "temp", "tint", "exposure", "gamut", "tone_curve",
@@ -553,8 +561,7 @@ class LookPart:
         if look is None:
             return
         core.alog(f"Develop: look '{name}'")
-        self.try_timer.stop()
-        self._trying, self._try_name, self.canvas.badge = None, "", ""
+        self._stop_trying()
         self.preset_box.setCurrentText(name)
         self.params, steps = self._look_params(look, self.params)
         self.action_steps = steps

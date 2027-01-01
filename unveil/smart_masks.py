@@ -1,4 +1,4 @@
-"""Smart masks (sky, background, subject, an object): the models they need, where finished
+"""Smart masks (sky, clouds, plants and the other parts of a photo, background, subject, an object): the models they need, where finished
 masks are kept, and finding them again on another photo. No GUI here; see ir_smart.py for how
 a mask is made and models.py for the download.
 
@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 
+import ir_parts as P
 import ir_smart as S
 
 from . import core, models
@@ -34,8 +35,16 @@ PACK = models.Pack("masks", "Smart masks", (
            "converted by axinc-ai. Sky: YOLO26 by Ultralytics, for nights trained further for Unveil.",
     link="https://github.com/xuebinqin/U-2-Net  https://github.com/facebookresearch/sam2  "
          "https://github.com/ultralytics/ultralytics")
-NEEDS = {"sky": S.SKY_MODELS, "subject": (S.SUBJECT_MODEL,), "background": (S.SUBJECT_MODEL,), "object": S.OBJECT_MODELS}
-NAMES = {"sky": "Sky", "subject": "Subject", "background": "Background", "object": "Object"}
+NEEDS = {**{k: S.SKY_MODELS for k in S.PARTS}, "subject": (S.SUBJECT_MODEL,), "background": (S.SUBJECT_MODEL,), "object": S.OBJECT_MODELS}
+NAMES = {"sky": "Sky", "clearsky": "Clear sky", "clouds": "Clouds", "plants": "Plants", "ground": "Ground", "walls": "Walls",
+         "poles": "Poles and wires", "water": "Water", "people": "People", "subject": "Subject", "background": "Background", "object": "Object"}
+
+
+ONE = ("sky", "subject", "background", "object")           # the kinds the phone app can find
+SOFT = {"poles": 0.05}                                     # how soft a part's edge starts, in % of the photo's long side
+SOFT_USUAL = 0.2
+LEAST = {"poles": 0.0004, "water": 0.015, "people": 0.002}     # a smaller share of the photo isn't worth a mask
+LEAST_USUAL = 0.005
 
 
 # ---------------------------------------------------------------- finished masks
@@ -79,6 +88,21 @@ class Finder:
         self.x = S.working_copy(img)
         self._found, self._seen = {}, None
 
+    def parts(self):
+        """Find every part at once: [(kind, the finished mask's name, share)], those worth a mask."""
+        if "parts" not in self._found:
+            got = P.find_parts(self.x, models.run)
+            whole = got.get("sky") if "sky" in got else got["clearsky"] + got["clouds"]
+            got.pop("rest")
+            self._found["parts"] = [k for k in S.PARTS if k in got and
+                                    float(got[k].mean()) >= LEAST.get(k, LEAST_USUAL)]
+            got["sky"] = whole
+            got.setdefault("clearsky", whole)
+            got.setdefault("clouds", whole * 0)
+            for k, m in got.items():
+                self._found[k] = keep(m), float(m.mean())
+        return [(k, *self._found[k]) for k in self._found["parts"]]
+
     def find(self, kind, box=None, points=()):
         """The finished mask's name, and how much of the photo it covers (0..1). For a background
         that is the subject's."""
@@ -89,8 +113,13 @@ class Finder:
             return keep(m), float(m.mean())
         kind = "subject" if kind == "background" else kind
         if kind not in self._found:
-            m = (S.find_sky if kind == "sky" else S.find_subject)(self.x, models.run)
-            self._found[kind] = keep(m), float(m.mean())
+            if kind in S.PARTS and models.gives_scores():
+                self.parts()
+            else:
+                if kind not in ONE:
+                    raise RuntimeError(f"{NAMES.get(kind, kind)} can't be found here")
+                m = (S.find_sky if kind == "sky" else S.find_subject)(self.x, models.run)
+                self._found[kind] = keep(m), float(m.mean())
         return self._found[kind]
 
     def fill(self, shape):

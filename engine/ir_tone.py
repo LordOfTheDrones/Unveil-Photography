@@ -19,6 +19,7 @@ All images are float32 RGB, gamma-encoded 0..1 (BT.709), as in ir_color.
 """
 from __future__ import annotations
 
+import colorsys
 import math
 
 import cv2
@@ -364,7 +365,7 @@ def adjustment_mask(adj, img, ctx):
     if adj.get("shapes"):
         X, Y = region_coords(ctx, h, w)
         bw, bh = ctx.get("base_wh") or (w, h)
-        m = shape_mask(adj["shapes"], X, Y, ctx.get("ref") or (bw, bh), bw, bh)
+        m = edged_mask(adj, X, Y, ctx.get("ref") or (bw, bh), bw, bh)
         if m is None:
             m = np.zeros((h, w), np.float32)
     r = range_mask(img, adj.get("range"))
@@ -380,8 +381,57 @@ def adjustment_mask(adj, img, ctx):
     return np.clip(m * float(adj.get("opacity", 100)) / 100.0, 0, 1).astype(np.float32)
 
 
+def _dilate(m, r):
+    """m grown by r pixels, or shrunk by as many when r is below 0."""
+    way = cv2.dilate if r > 0 else cv2.erode
+    r = abs(r)
+    while r > 0:                                      # a few small circles are quicker than one big one
+        k = min(r, 5)
+        m = way(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1,) * 2), borderType=cv2.BORDER_REPLICATE)
+        r -= k
+    return m
+
+
+_EDGE_CACHE = {}
+EDGE_LAYER = 2000                                     # long side of the layer a mask's edge is changed on
+
+
+def edged_mask(adj, X, Y, ref, bw, bh):
+    """The shapes' mask with its edge moved ("grow") and softened ("soften"), both in % of the photo's
+    long side. Worked out once on a layer over the whole photo, which every region samples: a wide edge
+    then costs nothing extra, and preview, crops and the full-size save agree."""
+    import json
+    grow, soft = float(adj.get("grow") or 0), float(adj.get("soften") or 0)
+    if not grow and not soft:
+        return shape_mask(adj["shapes"], X, Y, ref, bw, bh)
+    key = json.dumps([adj["shapes"], grow, soft, list(ref), bw, bh], sort_keys=True, default=float)
+    m = _EDGE_CACHE.get(key)
+    step = max(1.0, max(bw, bh) / EDGE_LAYER)
+    if m is None:
+        W, H = int(math.ceil(bw / step)), int(math.ceil(bh / step))
+        gx, gy = np.meshgrid((np.arange(W, dtype=np.float32) + 0.5) * step - 0.5, (np.arange(H, dtype=np.float32) + 0.5) * step - 0.5)
+        m = shape_mask(adj["shapes"], gx, gy, ref, bw, bh)
+        if m is None:
+            return None
+        m = m.astype(np.float32)
+        px = max(bw, bh) / step / 100
+        if round(grow * px):
+            m = _dilate(m, int(round(grow * px)))
+        sig = soft * px
+        if sig > 0.3:
+            f = max(1, int(sig / 4))
+            small = m if f == 1 else cv2.resize(m, (max(1, round(W / f)), max(1, round(H / f))), interpolation=cv2.INTER_AREA)
+            small = cv2.GaussianBlur(small, (0, 0), sig / f, borderType=cv2.BORDER_REPLICATE)
+            m = small if f == 1 else np.clip(cv2.resize(small, (W, H), interpolation=cv2.INTER_CUBIC), 0, 1)
+        while len(_EDGE_CACHE) > 11:
+            _EDGE_CACHE.pop(next(iter(_EDGE_CACHE)), None)
+        _EDGE_CACHE[key] = m
+    return cv2.remap(m, ((X + 0.5) / step - 0.5).astype(np.float32), ((Y + 0.5) / step - 0.5).astype(np.float32),
+                     cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
 ADJ_KEYS = ("exposure", "contrast", "highlights", "shadows", "saturation", "hue", "temp", "tint",
-            "clarity", "dehaze", "sharpness")
+            "clarity", "dehaze", "sharpness", "color")
 
 
 def apply_adjust(img, a, ctx):
@@ -412,6 +462,9 @@ def apply_adjust(img, a, ctx):
         ycc[..., 1] = 0.5 + s * (cr * math.cos(th) - cb * math.sin(th))
         ycc[..., 2] = 0.5 + s * (cr * math.sin(th) + cb * math.cos(th))
         out = np.clip(cv2.cvtColor(ycc, cv2.COLOR_YCrCb2RGB), 0, 1)
+    if a.get("color"):                # a colour of its own: infrared often has none to strengthen
+        r, g, b = colorsys.hsv_to_rgb(float(a.get("color_hue", 0)) / 360, 0.65, 0.8)
+        out = C.blend(out, np.broadcast_to(np.float32([r, g, b]), out.shape), "color", float(a["color"]) / 100)
     if a.get("clarity"):
         out = R.op_local_contrast(out, float(a["clarity"]), 0, fw, sc)
     if a.get("dehaze"):
@@ -425,8 +478,8 @@ def apply_adjust(img, a, ctx):
 def op_local(img, adjustments, ctx):
     out = img
     for a in adjustments or []:
-        if not a.get("on", True) or not any(a.get(k) for k in ADJ_KEYS):
-            continue
+        if not a.get("on", True) or not any(a.get(k) for k in ADJ_KEYS) or (a.get("look") or {}).get("name"):
+            continue                   # (a mask with a look: see ir_areas)
         m = adjustment_mask(a, out, ctx)
         if not m.any():
             continue

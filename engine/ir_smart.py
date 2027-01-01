@@ -1,5 +1,7 @@
 """Smart masks for Unveil (no GUI): find the sky, the subject or one object in a photo.
 
+Skies, and the other parts of an outdoor photo, are found with ir_parts.py.
+
 The finding is done by three small AI models, run by a function the caller gives
 (run(file name, {input: array}) -> [arrays], see unveil/models.py). What is done to the photo
 before and to the mask after is not AI:
@@ -25,8 +27,9 @@ import numpy as np
 SKY_MODELS = ("sky_yolo26s_ade20k_fp16.onnx", "sky_night_yolo26s_fp16.onnx")   # as it was made, and trained further on starry nights
 SUBJECT_MODEL = "silueta.onnx"
 OBJECT_MODELS = ("sam2.1_tiny_image.onnx", "sam2.1_tiny_prompt.onnx", "sam2.1_tiny_mask.onnx")
-KINDS = ("sky", "subject", "background", "object")
-AUTO = ("sky", "subject", "background")       # found again by itself on another photo
+PARTS = ("sky", "clearsky", "clouds", "plants", "ground", "walls", "poles", "water", "people")     # see ir_parts.py
+KINDS = PARTS + ("subject", "background", "object")
+AUTO = PARTS + ("subject", "background")       # found again by itself on another photo
 FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Models")
 MASK_SIZE = 2000                              # long side of a finished mask
 _MEAN, _STD = np.float32([.485, .456, .406]), np.float32([.229, .224, .225])
@@ -223,7 +226,7 @@ def layer(name):
     if m is not None:
         with _masks_lock:
             _masks[name] = m
-            while len(_masks) > 8:
+            while len(_masks) > 16:
                 _masks.popitem(last=False)
     return m
 

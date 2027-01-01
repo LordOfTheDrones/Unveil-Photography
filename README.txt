@@ -23,6 +23,23 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.48
+  Masks that separate the whole photo (Develop > Masks)
+  - "Find all parts of the photo" makes a mask each for clear sky, clouds, plants, ground, walls,
+    poles and wires, water and people, as far as they are in the photo. It takes some seconds.
+    Each part also has a button of its own. "Show all masks in colours" shows what is covered.
+  - Wires, poles and bare branches against the sky are traced in the photo, so the sky mask now
+    leaves them out. Sky masks you made before stay as they are.
+  - Copy such an edit to other photos and the parts are found again on each one.
+  Every mask can have its own look
+  - "Look inside the mask" gives a mask any look of the Look tool, or one of your own. Point at a
+    look to try it. Where two masks meet, one look fades gently into the other.
+  - Presets sets the sliders for what the mask is of: deep blue sky, stormy clouds, golden leaves,
+    warm stone and more. "Save as preset..." keeps your own, with the mask's look.
+  - Colour strength and Colour give a mask a colour while its light and dark stay. They also work on
+    grey infrared, such as from an R72 filter, where Saturation has nothing to strengthen.
+  - Soft edge sets how wide the fade is, Grow or shrink moves the edge.
+
 New in 1.46
   Clean takes the hotspot out of dark parts too
   - A hotspot is stray light on top of the picture, so it shows most on dark things in the middle, such as a
@@ -845,7 +862,8 @@ Local adjustments (Develop)
   + Gradient / + Ellipse: drag on the photo; + Range only: by brightness, a channel
   (e.g. blue for an IR sky), hue or saturation. Each has exposure, contrast,
   highlights, shadows, saturation, hue, temperature, tint, clarity, dehaze and
-  sharpness. Masks follow crop and perspective. Show mask paints them red.
+  sharpness, and a colour and a look of its own. Masks follow crop and perspective. Show mask
+  paints them red. "Find all parts of the photo" makes the masks for you.
 
 Spots, dust and crop (Develop)
   Spots and dust: click "Remove spots", then click each spot (Heal, Clone, or Dust
