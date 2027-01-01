@@ -12,8 +12,9 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from . import core
+from . import awake, core
 from . import training as TR
+from .clean_log import CleanLog
 from .core import H, L
 from .open_work import stopped
 from .hotspot_window import HotspotPanel, LearnPanel
@@ -22,7 +23,7 @@ from .train_bar import TrainBar
 from .widgets import FileList, Section, accent, button, choose_wb, even, hint, scroll_panel, wrap
 
 Qt = QtCore.Qt
-STOPPING = "Stopping after the files in progress..."
+STOPPING = "Stopping..."
 
 
 class CleanTab(QtWidgets.QWidget):
@@ -123,9 +124,13 @@ class CleanTab(QtWidgets.QWidget):
                                        "count as high ISO.")
         self.detect_chk.toggled.connect(lambda on: self.detect_iso_chk.setEnabled(not on))
         self.newonly_chk = QtWidgets.QCheckBox("Watch: only files that arrive after starting")
+        self.awake_chk = QtWidgets.QCheckBox("Keep the computer awake while cleaning")
+        self.awake_chk.setToolTip("The computer doesn't go to sleep by itself until the photos are done. On Windows the screen may "
+                                  "still go dark. While a folder is watched, only when a photo is being cleaned.")
+        self.awake_chk.toggled.connect(lambda *_: self._keep_awake())
         self.diag_chk = QtWidgets.QCheckBox("Write a diagnostics log")
         for c in (self.spot_chk, self.leak_chk, self.train_chk, self.skip_chk, self.blur_chk, self.detect_chk, self.detect_iso_chk, self.newonly_chk,
-                  self.diag_chk):
+                  self.awake_chk, self.diag_chk):
             s.row(c)
         col.addWidget(s)
         col.addStretch(1)
@@ -141,7 +146,7 @@ class CleanTab(QtWidgets.QWidget):
         for w in (self.format_box, self.rawwb_box, self.layout_box, self.noise_box):
             w.currentTextChanged.connect(later)
         for w in (self.spot_chk, self.leak_chk, self.train_chk, self.recursive_chk, self.soft_chk, self.skip_chk, self.blur_chk, self.detect_chk, self.detect_iso_chk,
-                  self.newonly_chk, self.diag_chk):
+                  self.newonly_chk, self.awake_chk, self.diag_chk):
             w.toggled.connect(later)
         self.bright.valueChanged.connect(later)
 
@@ -153,7 +158,7 @@ class CleanTab(QtWidgets.QWidget):
         self.clean_btn = accent(button("Clean", self.clean_now, "Clean the picked files, or the input folder"))
         self.est_btn = button("Estimate", self.estimate, "How long it will take and how much space it needs")
         self.watch_btn = button("Watch folder", self.watch, "Clean new photos as they arrive in the input folder")
-        self.stop_btn = button("Stop", self.stop)
+        self.stop_btn = button("Stop", self.stop, "Stop at once. Photos that aren't finished are cleaned again next time")
         self.stop_btn.setEnabled(False)
         rl.addWidget(wrap(self.clean_btn, self.est_btn, self.watch_btn, None, self.stop_btn))
         self.progress = QtWidgets.QProgressBar()
@@ -170,7 +175,8 @@ class CleanTab(QtWidgets.QWidget):
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(20000)
         self.log.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
-        tabs.addTab(self.log, "Log")
+        self.photos = CleanLog(self.log)
+        tabs.addTab(self.photos, "Log")
         q = QtWidgets.QWidget()
         ql = QtWidgets.QVBoxLayout(q)
         ql.setContentsMargins(0, 0, 0, 0)
@@ -228,6 +234,7 @@ class CleanTab(QtWidgets.QWidget):
         self.detect_iso_chk.setChecked(bool(s.get("detect_each_iso")))
         self.detect_iso_chk.setEnabled(not self.detect_chk.isChecked())
         self.newonly_chk.setChecked(bool(s.get("new_only")))
+        self.awake_chk.setChecked(bool(s.get("keep_awake", True)))
         self.diag_chk.setChecked(bool(s.get("diagnostics")))
 
     def settings(self):
@@ -240,7 +247,7 @@ class CleanTab(QtWidgets.QWidget):
                  soft_gamut=self.soft_chk.isChecked(), blur_check=self.blur_chk.isChecked(), detect_each=self.detect_chk.isChecked(),
                  detect_each_iso=1600 if self.detect_iso_chk.isChecked() else 0,
                  fix_hotspot=self.spot_chk.isChecked(), fix_leaks=self.leak_chk.isChecked(), find_training=self.train_chk.isChecked(),
-                 new_only=self.newonly_chk.isChecked(), diagnostics=self.diag_chk.isChecked(),
+                 new_only=self.newonly_chk.isChecked(), diagnostics=self.diag_chk.isChecked(), keep_awake=self.awake_chk.isChecked(),
                  workers=0, cpu_cores=0)       # automatic: cores and memory decide
         return s
 
@@ -317,11 +324,23 @@ class CleanTab(QtWidgets.QWidget):
     # ================================================================ running
     def _append(self, text):
         self.log.appendPlainText(text)
+        for line in text.splitlines():
+            self.photos.line(line)
+
+    def _keep_awake(self):
+        """Photos are being cleaned, or not any more: the computer may not, or may, go to sleep."""
+        on = self.mode in ("fix", "queue") or self.mode == "watch" and bool(self.photos.model.work)
+        awake.keep(on and self.awake_chk.isChecked(), "Cleaning photos", screen=False)
 
     def _set_running(self, on, mode=None):
         if on:
             self._run = {"mode": mode, "t0": time.time(), "summary": "", "flagged": None}
         self.mode = mode if on else None
+        if on:
+            self.photos.start(as_text=mode in ("estimate", "queue_estimate"))
+        else:
+            self.photos.finish()
+        self._keep_awake()
         for b in (self.clean_btn, self.est_btn, self.watch_btn, self.run_q_btn, self.est_q_btn):
             b.setEnabled(not on)
         self.stop_btn.setEnabled(on)
@@ -444,6 +463,9 @@ class CleanTab(QtWidgets.QWidget):
                     self.progress.setValue(done)
                     eta = f" - about {H.human_time(left)} left" if done < total and left > 0 else ""
                     self.run_lbl.setText(f"{self.set_prefix}{done} of {total} files done{eta}")
+                elif kind == "photo":
+                    self.photos.news(payload)
+                    self._keep_awake()
                 elif kind == "watching":
                     self.run_lbl.setText("Watching for new files...")
                 elif kind == "summary":
@@ -554,6 +576,7 @@ class CleanTab(QtWidgets.QWidget):
         for panel in self.panels.values():
             panel.stop()
         self.train.stop()
+        self.photos.close_pictures()
         if self.save_timer.isActive():
             self._save()
         if self.runner.busy:
