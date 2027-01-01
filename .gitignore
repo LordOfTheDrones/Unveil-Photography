@@ -42,3 +42,6 @@ android/**/build/
 android/app/.cxx/
 android/app/src/androidTest/assets/
 android/local.properties
+# What the updater downloaded, the version before it, and which one is in use
+updates/
+unveil/installed.json

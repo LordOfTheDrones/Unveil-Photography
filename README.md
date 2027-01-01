@@ -11,7 +11,7 @@ Unveil is a desktop program for cleaning, reviewing, developing and colouring **
 | **Review** | Blur check with per-camera models you can train, bursts, face focus check, spot check. |
 | **Develop** | One panel per tool, looks shown as previews of your own photo, draggable before / after, undo and redo. RAW development (its own engine or Darktable in the background), infrared looks (Aerochrome, Kolari IR Chrome / Candy Chrome, NDVI, night sky and nebula, film looks, UV), white balance, tone, masks and brushes, spots, dust and red-eye removal, lens correction, crop, noise reduction, HDR JPEGs, printing. Send to GIMP and back. |
 | **Combine** | Night burst merge (align and average hand-held shots, optional 1.5x/2x drizzle, no AI), HDR, panorama, night-sky stacking with darks and flats, UV + visible / bee view / tricolour blends. |
-| **Settings** | Outside programs (Darktable, GIMP, ffmpeg), graphics card, data folder, self-test, desktop notifications, hot-pixel map training from your own photos. |
+| **Settings** | Updates and other versions of Unveil, outside programs (Darktable, GIMP, ffmpeg), graphics card, data folder, self-test, desktop notifications, hot-pixel map training from your own photos. |
 
 ## Install
 

@@ -13,6 +13,7 @@ from . import core
 from .edit_file import ENDING as EDIT_FILE
 
 Qt = QtCore.Qt
+UPDATES_AFTER = 12                         # seconds after the window opened
 
 
 TAB_TIPS = {
@@ -25,7 +26,7 @@ TAB_TIPS = {
     "Develop": "Colour one photo: infrared looks, white balance, channel swap, tone and Photoshop actions; "
                "save it at full size or send it to GIMP. Settings are remembered per photo.",
     "Combine": "Blend two shots of the same scene, such as UV + visible or IR + visible, lined up automatically.",
-    "Settings": "Outside programs (Darktable, GIMP), keyboard shortcuts, MIDI controllers, the GIMP plugin, the face model, and where Unveil keeps "
+    "Settings": "Updates and other versions of Unveil, outside programs (Darktable, GIMP), keyboard shortcuts, MIDI controllers, the GIMP plugin, the face model, and where Unveil keeps "
                 "its data and logs.",
 }
 
@@ -50,6 +51,12 @@ class ScrollTabs(QtWidgets.QTabWidget):
     def setCurrentWidget(self, page):
         super().setCurrentWidget(self._area.get(page, page))
 
+    def ensure_visible(self, page, part):
+        """Scroll a page to where a part of it begins."""
+        area = self._area[page]
+        page.layout().activate()
+        area.verticalScrollBar().setValue(part.mapTo(page, QtCore.QPoint(0, 0)).y())
+
     def currentWidget(self):
         w = super().currentWidget()
         return w.widget() if isinstance(w, QtWidgets.QScrollArea) and w in self._area.values() else w
@@ -67,7 +74,9 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__()
         step = progress or (lambda key, text=None: None)       # start-up splash (boot.py)
         self.start_next = None                                 # (what, which Python) once this window has closed
-        self.setWindowTitle(core.APP_NAME)
+        from updater import versions
+        what = versions.title()                                # a preview or a feature says so
+        self.setWindowTitle(core.APP_NAME + (f" \u2013 {what}" if what else ""))
         self.setAcceptDrops(True)
         for name in ("unveil.ico", "unveil.png", "icon.png"):
             icon = core.HERE / name
@@ -191,6 +200,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pending_close_btn.hide()
         self.statusBar().addPermanentWidget(self.pending_close_btn)
 
+        self.update_btn = QtWidgets.QPushButton()
+        set_style(self.update_btn, "QPushButton { color: {gold}; }")
+        self.update_btn.clicked.connect(self._show_updates)
+        self.update_btn.hide()
+        self.statusBar().addPermanentWidget(self.update_btn)
+        self.settings_tab.versions.found.connect(self._update_found)
+        QtCore.QTimer.singleShot(UPDATES_AFTER * 1000, self._look_for_updates)
+
         st = core.load_state()
         geo = st.get("geometry")
         if geo:
@@ -215,6 +232,21 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def status_text(self):
         return self.status_lbl.text()
+
+    def _look_for_updates(self):
+        if self.isVisible():
+            self.settings_tab.versions.at_start()
+
+    def _update_found(self, v):
+        self.update_btn.setVisible(v is not None)
+        if v is not None:
+            self.update_btn.setText(f"Unveil {v.version} is available")
+            self.update_btn.setToolTip("What's new, and updating to it: Settings > Updates")
+
+    def _show_updates(self):
+        self.settings_tab.updates.set_open(True)
+        self.tabs.setCurrentWidget(self.settings_tab)
+        self.tabs.ensure_visible(self.settings_tab, self.settings_tab.updates)
 
     def _self_test_first(self):
         if self.isVisible():

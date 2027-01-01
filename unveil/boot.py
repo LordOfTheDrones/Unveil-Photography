@@ -14,6 +14,8 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtNetwork, QtWidgets
 from PySide6.QtCore import Qt
 
+from updater import versions
+
 HERE = Path(__file__).resolve().parent.parent          # the program folder
 APP_NAME = "Unveil"
 
@@ -110,7 +112,10 @@ class Splash(QtWidgets.QWidget):
         title = QtWidgets.QLabel(APP_NAME)
         title.setObjectName("title")
         v = version()
-        sub = QtWidgets.QLabel(("Version " + v + "  ·  " if v else "") + "infrared photo cleaner and developer")
+        what = versions.title()
+        sub = QtWidgets.QLabel(("Version " + v + "  ·  " if v else "") + (what or "infrared photo cleaner and developer"))
+        sub.setFixedWidth(330)
+        sub.setWordWrap(True)
         sub.setObjectName("sub")
         names.addWidget(title)
         names.addWidget(sub)
@@ -163,6 +168,24 @@ class Splash(QtWidgets.QWidget):
         return ", ".join(f"{k} {s:.1f}s" for k, s in self.log) + f"; total {time.time() - self.started:.1f}s"
 
 
+def change_version(what, folder):
+    """Chosen in Settings > Updates: another version, or settings from before. Starts Unveil again."""
+    from .core import alog
+    steps = []
+    splash = Splash([(i, "", 1) for i in range(4)])
+    splash.show()
+
+    def say(text):
+        alog(f"Updates: {text}")
+        splash.step(len(steps), text)
+        steps.append(text)
+    wrong = versions.carry_out(what, folder, say)
+    splash.finish()
+    if wrong:
+        alog(f"Updates: {wrong}", "warning")
+        QtWidgets.QMessageBox.warning(None, APP_NAME, wrong)
+
+
 def main(argv=None):
     argv = list(sys.argv if argv is None else argv)
     QtWidgets.QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
@@ -198,6 +221,8 @@ def main(argv=None):
         splash.step("settings")
         from . import core
         core.setup_logging()
+        now = versions.installed()
+        core.alog(f"Version: {versions.called(now['version'], now['kind'], now['name'])}, commit {now['sha'][:10] or 'not known'}")
         from .app import MainWindow
         from .widgets import apply_theme
         apply_theme(app)
@@ -227,5 +252,8 @@ def main(argv=None):
     code = app.exec()
     if w.start_next:                          # chosen in Settings: go on in another Python
         w.server.close()                      # (or the new Unveil would hand over to this one)
-        carry_out(*w.start_next, app_data_dir())
+        if w.start_next[0] in ("change", "undo", "settings"):
+            change_version(w.start_next, app_data_dir())
+        else:
+            carry_out(*w.start_next, app_data_dir())
     return code

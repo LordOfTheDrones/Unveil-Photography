@@ -127,6 +127,11 @@ import ir_focus as F  # noqa: E402
 from unveil import models as _models  # noqa: E402
 from unveil.self_test import leave_the_computer_alone  # noqa: E402
 _models.supported = lambda: True                          # the tests bring models of their own, for any Python
+try:
+    from updater.panel import VersionsPanel
+    _AT_START = VersionsPanel.at_start
+except ImportError:                                       # no PySide6
+    pass
 leave_the_computer_alone(TMP)
 
 @check("colour engine: every built-in look renders")
@@ -11766,7 +11771,7 @@ def _engine_folder():
     for f in PROG.glob("engine/ir_*.py"):
         assert Path(sys.modules[f.stem].__file__).resolve() == f.resolve() if f.stem in sys.modules else True, f.stem
     old = TMP / "updated"                                   # a new version unpacked over an old one
-    for name in ("unveil", "engine"):
+    for name in ("unveil", "engine", "updater"):
         shutil.copytree(PROG / name, old / name, ignore=shutil.ignore_patterns("__pycache__"))
     for f in PROG.glob("engine/ir_*.py"):
         (old / f.name).write_text("raise RuntimeError('an old copy was used')\n")
@@ -14401,6 +14406,450 @@ def _():
     for password in ("", long[:-1]):
         assert not run("unlock", "locked", "wrong", password=password) and not (d / "wrong").exists()
     assert not run("unlock", "locked", "wrong", ours="0" * 64) and not (d / "wrong").exists()
+
+
+class _GitHub:
+    """A GitHub of our own for the updater, with small made-up versions of Unveil, and a program folder to change."""
+    MAP = b"the map that came with it"
+
+    def __init__(self, where):
+        import contextlib
+        import http.server
+        import io
+        import threading
+        import zipfile
+        from updater import versions as V
+        self.V, self.where, self.branches, self.trees, self.main, self.releases, self.asked = V, where, {}, {}, [], [], []
+        self.limit, self.spoil = False, lambda b: b
+        me = self
+
+        class Answer(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                pass
+
+            def do_GET(self):
+                me.asked.append(self.path)
+                code, body = (403, b"") if me.limit else me.answer(self.path)
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                with contextlib.suppress(OSError):
+                    self.wfile.write(body)
+        self.io, self.zipfile = io, zipfile
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.real = {k: getattr(V, k) for k in ("HERE", "API", "RAW", "ZIP", "start", "_move")}
+        V.API = V.RAW = V.ZIP = f"http://127.0.0.1:{self.server.server_port}"
+        V.HERE, V.start = where / "Unveil folder", lambda args=(): None
+        self.data = where / "data"
+        self.data.mkdir(parents=True)
+
+    def add(self, sha, version, news, more=None, without=()):
+        """A commit. news: [(version, headline)]."""
+        t = {"Unveil.pyw": f"# {version}", "unveil/__init__.py": "", "unveil/core.py": f'VERSION = "{version}"\n', "unveil/boot.py": "",
+             "unveil/app.py": "from . import core\n", "unveil/commit.txt": "$Format$", "engine/ir_a.py": version, "setup/install_unveil.py": version,
+             "README.txt": "Unveil\n\n" + "".join(f"New in {v}\n  {h}\n  - More about {v}\n\n" for v, h in news),
+             "requirements.txt": "numpy>=1.2\n", "updater/versions.py": version, "updater/__init__.py": "", "Change_version.bat": version,
+             "hotpixels_D90.npz": self.MAP, "Models/a.onnx": "model", **(more or {})}
+        self.trees[sha * 40] = {k: v if isinstance(v, bytes) else v.encode() for k, v in t.items() if not k.startswith(tuple(without) or "?")}
+
+    def zipped(self, sha):
+        b = self.io.BytesIO()
+        with self.zipfile.ZipFile(b, "w", self.zipfile.ZIP_DEFLATED) as z:
+            for k, v in self.trees[sha].items():
+                z.writestr("Unveil-x/" + k, v)
+            z.comment = (sha if len(sha) == 40 else "d" * 40).encode()
+        return self.spoil(b.getvalue())
+
+    def answer(self, path):
+        p = path.split("?")[0].split("/", 3)[3]
+        as_json = lambda d: (200, json.dumps(d).encode())
+        if "/repos/" in path:
+            p = p.split("/", 1)[1]
+            if p == "branches":
+                return as_json([{"name": n, "commit": {"sha": s * 40}} for n, s in self.branches.items()])
+            if p == "commits":
+                return as_json([{"sha": s * 40} for s in self.main])
+            if p == "releases":
+                return as_json([{"tag_name": t, "published_at": "2026-12-25T00:00:00Z"} for t in self.releases])
+            if p.startswith("commits/"):
+                return as_json({"commit": {"committer": {"date": "2027-01-01T10:00:00Z"}}})
+            if p.startswith("git/trees/"):
+                t = self.trees.get(p.split("/")[-1])
+                return as_json({"tree": [{"path": k, "type": "blob", "sha": hashlib.sha1(b"blob %d\0" % len(v) + v).hexdigest()}
+                                         for k, v in t.items()]}) if t else (404, b"")
+        sha, _, f = p.partition("/")
+        if sha == "zip":
+            return (200, self.zipped(f)) if f in self.trees else (404, b"")
+        got = self.trees.get(sha, {}).get(f)
+        return (200, got) if got is not None else (404, b"")
+
+    def unpack(self, sha):
+        """What someone has who unpacked a zip of this commit."""
+        shutil.rmtree(self.V.HERE, ignore_errors=True)
+        for k, v in self.trees[sha * 40].items():
+            f = self.V.HERE / k
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(v if k != "unveil/commit.txt" else f"{sha * 40} 2026-12-30T10:00:00+00:00\n".encode())
+
+    def here(self):
+        """{path: content} of the program folder, without what the updater keeps."""
+        h = self.V.HERE
+        return {p: (h / p).read_bytes() for p in self.V._files(h) if not p.startswith("updates/") and "__pycache__" not in p}
+
+    def usual(self):
+        old, new = [("1.9", "Old things")], [("1.10", "New things"), ("1.9", "Old things")]
+        self.add("a", "1.9.0", old, {"Gone.txt": "not in later ones", "Edited.txt": "as it came"})
+        self.add("b", "1.10.0", new, {"New.txt": "new"})
+        self.add("c", "1.12.0", [("1.12", "Smart albums"), *old])
+        self.add("d", "1.8.0", [("1.8", "First")], without=("updater", "Change_version", "engine"))
+        self.add("e", "1.9.0", old)
+        self.main, self.branches = ["b", "a"], {"main": "b", "claude/x1": "c", "claude/done": "a", "claude/nothing-new": "e"}
+        self.releases = ["R1"]
+        self.trees["R1"] = self.trees["d" * 40]
+        self.unpack("a")
+        return self
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        for k, v in self.real.items():
+            setattr(self.V, k, v)
+
+
+@check("Updates: which versions there are, which one this is, and whether there is a newer one")
+def _():
+    g = _GitHub(TMP / "up1").usual()
+    V = g.V
+    try:
+        assert V.installed()["kind"] == "" and V.update_for(V.known(g.data)) is None
+        got = V.look(g.data)
+        assert [(v.kind, v.ref, v.version, v.name) for v in got] == [
+            ("stable", "main", "1.10.0", ""), ("feature", "claude/x1", "1.12.0", "Smart albums"), ("release", "R1", "1.8.0", "")], got
+        assert [v.updater for v in got] == [True, True, False] and V.known(g.data) == got
+        assert V.installed()["kind"] == "stable" and V.update_for(got).version == "1.10.0" and V.title() == ""
+        n = len(g.asked)
+        V.look(g.data)
+        assert len(g.asked) - n == 2, "what can't have changed is asked again"
+        # a higher number can lack what a lower one has
+        assert [x[0] for x in V.not_in(got[0].news, got[1].news)] == ["1.10"]
+        g.unpack("c")
+        V.look(g.data)
+        now = V.installed()
+        assert (now["kind"], now["name"]) == ("feature", "Smart albums") and V.update_for(got) is None and "Smart albums" in V.title()
+        g.add("f", "1.11.0", [("1.11", "Both"), ("1.12", "Smart albums"), ("1.10", "New things"), ("1.9", "Old things")])
+        g.main, g.branches["main"] = ["f", "c", "b", "a"], "f"            # the feature is finished
+        g.branches["preview"] = "b"
+        got = V.look(g.data)
+        assert [v.kind for v in got] == ["stable", "release"] or [v.kind for v in got] == ["stable", "preview", "release"], got
+        assert V.update_for(got).kind == "stable"
+        g.add("9", "1.13.0", [("1.13", "Next"), ("1.11", "Both")])
+        g.branches["preview"] = "9"
+        assert [v.kind for v in V.look(g.data)] == ["stable", "preview", "release"]
+        g.limit = True
+        try:
+            V.look(g.data)
+            raise AssertionError("no error")
+        except RuntimeError as e:
+            assert "only so many" in str(e)
+        assert len(V.known(g.data)) == 3, "what was known is lost when GitHub doesn't answer"
+        readme = (PROG / "README.txt")
+        if readme.is_file():
+            from unveil import core
+            top = V.news(readme.read_text(encoding="utf-8"))
+            assert core.VERSION.startswith(top[0][0]) and len(top[0][1]) > 10 and top[0][2], top[0]
+    finally:
+        g.close()
+
+
+@check("Updates: changing and going back keep your own files, and a change that is cut off anywhere is undone")
+def _():
+    g = _GitHub(TMP / "up2").usual()
+    V = g.V
+    try:
+        mine = {"setup/python_path.txt": b"my python", "hotpixels_D90.npz": b"trained by me", "Actions/mine.atn": b"mine", "notes.txt": b"mine",
+                "Edited.txt": b"changed by me"}
+        for k, b in mine.items():
+            f = V.HERE / k
+            f.parent.mkdir(exist_ok=True)
+            f.write_bytes(b)
+        (g.data / "develop").mkdir()
+        (g.data / "logs").mkdir()
+        edit, log = g.data / "develop" / "1.json", g.data / "logs" / "unveil.log"
+        edit.write_text("as it was")
+        log.write_text("old lines")
+        start = g.here()
+        stable, feature, old = V.look(g.data)
+        V.get(stable)
+        known = dict(start, **{"unveil/installed.json": g.here()["unveil/installed.json"]})
+        assert g.here() == known, "getting it changed something already"
+        V.change(g.data)
+        now = g.here()
+        assert V.installed()["version"] == "1.10.0" and V.installed()["kind"] == "stable" and now["New.txt"] == b"new"
+        assert all(now[k] == b for k, b in mine.items()), now.keys()
+        assert "Gone.txt" not in now and log.read_text() == "old lines" and edit.read_text() == "as it was"
+        assert V.before()["version"] == "1.9.0" and len(V.copies(g.data)) == 1
+        V.undo()
+        assert g.here() == known and V.before() is None
+        # cut off after every single rename
+        V.get(stable)
+        ready = (V.HERE / "updates" / "ready.json").read_bytes()
+        n = len(V._plan(V.HERE / "updates" / "new", json.loads(ready)["base"]))
+        assert n > 12
+
+        class PowerCut(BaseException):
+            pass
+        for k in range(n):
+            left = [k]
+
+            def move(a, b):
+                if left[0] == 0:
+                    raise PowerCut
+                left[0] -= 1
+                g.real["_move"](a, b)
+            V._move = move
+            try:
+                V.change(g.data)
+                raise AssertionError("not cut off")
+            except PowerCut:
+                pass
+            assert V.cut_off()
+            left[0] = k // 2                                  # and so is putting it back
+            try:
+                V.undo()
+            except PowerCut:
+                pass
+            V._move = g.real["_move"]
+            if V.cut_off():
+                V.undo()
+            assert g.here() == known and not V.cut_off(), k
+            (V.HERE / "updates" / "ready.json").write_bytes(ready)
+        # a file that another program holds on to
+        V._move = lambda a, b: (_ for _ in ()).throw(PermissionError(13, "in use")) if a.name == "setup" else g.real["_move"](a, b)
+        try:
+            V.change(g.data)
+            raise AssertionError("no error")
+        except RuntimeError as e:
+            assert "in use" in str(e)
+        V._move = g.real["_move"]
+        assert g.here() == known
+        assert len(V.copies(g.data)) == V.KEEP_LAST, V.copies(g.data)
+        # to one that can't change versions itself: the way back stays
+        V.get(old)
+        assert V.carry_out(("change",), g.data) == ""
+        now = g.here()
+        assert V.installed()["version"] == "1.8.0" and "updater/versions.py" in now and "Change_version.bat" in now and "engine/ir_a.py" not in now
+        assert V.installed()["ref"] == "R1", V.installed()
+        assert V.update_for(V.known(g.data)) is None and now["setup/python_path.txt"] == b"my python"
+        V.get(feature)
+        # it doesn't start: the one before comes back
+        tries = []
+
+        def start(args=()):
+            tries.append(V.installed()["version"])
+            if len(tries) == 1:
+                raise OSError("it stopped at once")
+        V.start = start
+        said = V.carry_out(("change",), g.data)
+        assert tries == ["1.12.0", "1.8.0"] and "one before back" in said and V.installed()["version"] == "1.8.0"
+        # a map that wasn't trained is replaced by a newer one
+        g.unpack("a")
+        g.trees["b" * 40]["hotpixels_D90.npz"] = b"a better map"
+        V.get(stable)
+        V.change(g.data)
+        assert g.here()["hotpixels_D90.npz"] == b"a better map"
+        # a git folder is left alone
+        (V.HERE / ".git").mkdir()
+        try:
+            V.get(feature)
+            raise AssertionError("no error")
+        except RuntimeError as e:
+            assert "git" in str(e)
+    finally:
+        g.close()
+
+
+@check("Updates: a damaged, strange or broken download changes nothing, and stopping it neither")
+def _():
+    import io
+    import threading
+    import zipfile
+    g = _GitHub(TMP / "up3").usual()
+    V = g.V
+    try:
+        stable, feature, _old = V.look(g.data)
+        start = g.here()
+
+        def refused(v, why, stop=None):
+            try:
+                V.get(v, stop=stop)
+            except (RuntimeError, V.Stopped) as e:
+                assert why in str(e), e
+            else:
+                raise AssertionError("it was taken")
+            try:
+                V.change(g.data)
+                raise AssertionError("changed to it")
+            except RuntimeError:
+                pass
+            assert g.here() == start and not (V.HERE / "updates" / "new.zip").exists()
+        g.spoil = lambda b: b[:len(b) // 2]
+        refused(stable, "one piece")
+        g.spoil = lambda b: b.replace(b"b" * 40, b"c" * 40)
+        refused(stable, "one piece")
+
+        def outside(b):
+            f = io.BytesIO(b)
+            with zipfile.ZipFile(f, "a") as z:
+                z.writestr("Unveil-x/../../outside.txt", "x")
+            return f.getvalue()
+        g.spoil = outside
+        refused(stable, "don't belong")
+        assert not list(g.where.rglob("outside.txt"))
+        g.spoil = lambda b: b
+        g.trees["c" * 40]["unveil/app.py"] = b"import a_module_that_is_not_there\n"
+        refused(feature, "doesn't start on this computer")
+        g.trees["c" * 40]["requirements.txt"] = b"numpy>=999\n"
+        refused(feature, "newer libraries (numpy 999)")
+        stop = threading.Event()
+        stop.set()
+        refused(stable, "", stop)
+        del g.trees["c" * 40]
+        refused(feature, "isn't on GitHub any more")
+    finally:
+        g.close()
+
+
+@check("Updates: settings and edits are copied before a change, and can be put back")
+def _():
+    import zipfile
+    from updater import versions as V
+    from ir_datadir import app_data_dir
+    assert V.data_folder() == app_data_dir()
+    d = TMP / "up4"
+    for k, t in {"settings.json": "1", "develop/a.json": "edit", "models/big.onnx": "m", "logs/x.log": "l", "thumbs/t.jpg": "t",
+                 "develop/masks/m.png": "p", "albums.json": "albums", "updates.json": "{}"}.items():
+        (d / k).parent.mkdir(parents=True, exist_ok=True)
+        (d / k).write_text(t)
+    os.utime(d / "develop" / "a.json", (1e9, 1e9))
+    c = V.keep_settings(d, "1.9.0")
+    with zipfile.ZipFile(c) as z:
+        assert set(z.namelist()) == {"settings.json", "develop/a.json", "albums.json", "updates.json"}, z.namelist()
+    with zipfile.ZipFile(c, "a") as z:
+        z.writestr("../outside.txt", "x")
+    (d / "develop" / "a.json").write_text("changed by an older version")
+    (d / "develop" / "b.json").write_text("made since")
+    (d / "updates.json").write_text('{"auto": false}')
+    (d / "logs" / "x.log").write_text("more")
+    V.settings_back(d, c)
+    assert (d / "develop" / "a.json").read_text() == "edit" and abs((d / "develop" / "a.json").stat().st_mtime - 1e9) < 3
+    assert (d / "develop" / "b.json").read_text() == "made since" and not V._read(d / "updates.json")["auto"]
+    assert (d / "logs" / "x.log").read_text() == "more" and not (TMP / "outside.txt").exists()
+    with zipfile.ZipFile(V.copies(d)[0]) as z:
+        assert len(V.copies(d)) == 2 and z.read("develop/a.json") == b"changed by an older version"
+
+
+@check("Updates in Settings: checking, choosing, changing and going back, and the window without Unveil (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 isn't installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import boot
+    from unveil.app import MainWindow
+    from updater import change_version as CV, panel as P
+    import inspect
+    name = inspect.getsource(inspect.getmodule(boot)).split("def _server_name")[1].split("def ")[0]
+    assert all(x in name for x in ('"Unveil-"', '"[^A-Za-z0-9_.-]"', "getuser()")) and CV.server_name().startswith("Unveil-")
+    g = _GitHub(TMP / "up5").usual()
+    V = g.V
+    w = None
+    try:
+        w = MainWindow()
+        w.show()
+        p = w.settings_tab.versions
+        p.folder = g.data
+        p.refresh()
+        closed = []
+        w.close = lambda: closed.append(w.start_next)
+        asked, answer = [], [True]
+        p._ask = lambda title, text, yes: asked.append(text) or answer[0]
+
+        def wait():
+            end = time.time() + 60
+            while p.thread is not None and time.time() < end:
+                app.processEvents()
+                time.sleep(0.01)
+            assert p.thread is None
+        assert p.tree.isHidden() and "Not checked" in p.said.text()
+        p.look_btn.click()
+        wait()
+        rows = [[p.tree.topLevelItem(i).text(c) for c in (0, 1, 4)] for i in range(p.tree.topLevelItemCount())]
+        assert rows == [["Stable", "1.10.0", "Newer"], ["Preview", "", ""], ["Feature", "1.12.0", ""], ["Released", "1.8.0", ""]], rows
+        assert p.go_btn.text() == "Update to 1.10.0" and "New things" in p.about.toPlainText()
+        assert not w.update_btn.isHidden() and "1.10.0" in w.update_btn.text()
+        w.update_btn.click()
+        assert w.tabs.currentWidget() is w.settings_tab and w.settings_tab.updates.is_open()
+        p.tree.setCurrentItem(p.tree.topLevelItem(3))
+        assert p.go_btn.text() == "Change to 1.8.0..." and "Old things (1.9)" in p.about.toPlainText() and "To come back" in p.about.toPlainText()
+        answer[0] = False
+        p.go_btn.click()
+        assert p.thread is None and "doesn't have 1 thing " in asked[-1] and "To come back" in asked[-1]
+        answer[0] = True
+        p.tree.setCurrentItem(p.tree.topLevelItem(0))
+        p.go_btn.click()
+        assert p.busy() and not p.stop_btn.isHidden() and w.settings_tab.busy_tasks()
+        p.stop_btn.click()
+        wait()
+        assert not closed and "Nothing was changed" in p.said.text() and p.go_btn.isEnabled()
+        p.go_btn.click()
+        wait()
+        assert closed == [("change",)] and V.installed()["version"] == "1.9.0", (closed, p.said.text())
+        boot.change_version(w.start_next, g.data)
+        p.refresh()
+        assert V.installed()["version"] == "1.10.0" and "You have Unveil 1.10.0, stable" in p.now_lbl.text()
+        assert p.go_btn.text() == "In use" and not p.go_btn.isEnabled() and not p.back_btn.isHidden() and not p.copy_btn.isHidden()
+        p.back_btn.click()
+        assert closed[-1] == ("undo",)
+        boot.change_version(w.start_next, g.data)
+        assert V.installed()["version"] == "1.9.0"
+        g.limit = True
+        p.look()
+        wait()
+        assert "only so many" in p.said.text() and p.look_btn.isEnabled()
+        g.limit = False
+        # by itself: only once a day, and only if wanted
+        looked = []
+        p.look = lambda: looked.append(1)
+        once = _AT_START
+        once(p)
+        assert not looked
+        V.setting(g.data, checked=time.time() - 25 * 3600)
+        once(p)
+        assert len(looked) == 1
+        p.auto.setChecked(False)
+        once(p)
+        assert len(looked) == 1 and V.setting(g.data)["auto"] is False
+        # Change_version.bat's window
+        old = V.data_folder
+        V.data_folder, CV.running = lambda: g.data, lambda: False
+        try:
+            c = CV.Window()
+            c.show()
+            c._change(("settings", str(V.copies(g.data)[0])))
+            assert c.result() == QtWidgets.QDialog.Accepted
+            c.deleteLater()
+        finally:
+            V.data_folder = old
+    finally:
+        g.close()
+        if w is not None:
+            del w.close
+            w.start_next = None
+            w.server.close()
+            w.deleteLater()
+        app.processEvents()
 
 
 def main():

@@ -24,12 +24,12 @@ back - the same program as on Windows.
    | Program, hot-pixel map, action packs, Python packages | `~/.local/share/unveil` |
    | Settings, queue, saved looks, blur models, thumbnails, logs | `~/.config/ir-hotpixel-cleaner` |
    | Menu entry | `~/.local/share/applications/unveil.desktop` |
-   | Commands | `unveil` (the program), `ir-hotpixel-fix` (command line), `unveil-self-test` |
+   | Commands | `unveil` (the program), `ir-hotpixel-fix` (command line), `unveil-self-test`, `unveil-change-version` (another version, also if Unveil doesn't start) |
 
 3. Start **Unveil** from the applications menu, or run `unveil` (you can pass photos
    or a folder: `unveil ~/Pictures/IR/DSC_0228.NEF`).
 
-Run `bash install.sh` again to update; your previous hot-pixel map is kept as a backup
+To update, use Settings > Updates in Unveil, or run `bash install.sh` of a newer version; your previous hot-pixel map is kept as a backup
 if it differs. `bash uninstall.sh` removes Unveil (`--all` also removes settings).
 
 ## Notes

@@ -57,6 +57,8 @@ def leave_the_computer_alone(tmp):
         from . import boot, notify
     except ImportError:                                   # no PySide6
         return
+    from updater import panel
+    panel.VersionsPanel.at_start = lambda self: None      # (it would ask GitHub)
     boot._server_name = lambda: f"Unveil-test-{os.getpid()}"
     notify.shutil = types.SimpleNamespace(which=lambda _name: None)
     notify.Notifier._tray = lambda self: None

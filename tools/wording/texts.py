@@ -46,6 +46,7 @@ GROUPS = [
     ("Settings", "unveil/settings_tab unveil/shortcut_panel unveil/shortcuts unveil/maplearn_panel engine/ir_maplearn "
      "unveil/self_test unveil/self_test_panel unveil/self_test_notice unveil/gimp unveil/gimp_plugin_template "
      "unveil/model_download unveil/models unveil/programs"),
+    ("Settings: Updates", "updater/panel updater/versions updater/change_version Change_version"),
     ("Settings: MIDI controllers", "unveil/midi unveil/midi_control unveil/midi_map unveil/midi_panel"),
     ("Setup", "setup/window setup/installer setup/install_unveil Install_Unveil Start_Unveil"),
 ]
@@ -59,9 +60,9 @@ def group_of(file):
 def files(root=ROOT):
     """Every file that holds texts, as paths from Unveil's folder."""
     root = Path(root)
-    out = [*root.glob("unveil/*.py"), *root.glob("engine/*.py"), root / "unveil/gimp_plugin_template.txt",
+    out = [*root.glob("unveil/*.py"), *root.glob("engine/*.py"), *root.glob("updater/*.py"), root / "unveil/gimp_plugin_template.txt",
            root / "Unveil.pyw", root / "setup/install_unveil.py", root / "setup/window.xaml", root / "setup/installer.ps1",
-           root / "Install_Unveil.bat", root / "Start_Unveil.bat"]
+           root / "Install_Unveil.bat", root / "Start_Unveil.bat", root / "Change_version.bat"]
     out = [p.relative_to(root).as_posix() for p in out if p.is_file()]
     order = {f: i for i, f in enumerate(_GROUP)}
     return sorted(out, key=lambda f: (order.get(re.sub(r"\.\w+$", "", f), 999), f))
@@ -74,9 +75,9 @@ KINDS = {                                          # what the page calls them
     "field": "Grey text in a box", "reader": "For screen readers", "key": "Shortcut list", "tab": "Tab", "choice": "Choice in a list", "item": "In a list", "text": "Text",
 }
 _CALLS = {
-    "button": "button QPushButton set_key_text addButton _block_btn",
+    "button": "button _button QPushButton set_key_text addButton _block_btn",
     "tick": "QCheckBox QRadioButton toggle",
-    "label": "QLabel hint title ElideLabel _slider SliderRow row addRow _row _list path_row setInformativeText addItem "
+    "label": "QLabel hint title _label ElideLabel _slider SliderRow row addRow _row _list path_row setInformativeText addItem "
              "addItems insertItem setItemText setHeaderLabels",
     "heading": "Section _section _multi_section",
     "tip": "setToolTip set_tip setTabToolTip _tip setStatusTip",

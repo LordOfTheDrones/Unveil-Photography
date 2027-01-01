@@ -26,7 +26,7 @@ command -v "$PY" >/dev/null || { warn "$PY not found. Install Python 3 first (su
 "$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' \
     || { warn "Unveil needs Python 3.9 or newer."; exit 1; }
 for f in Unveil.pyw engine/ir_hotpixel_fix.py engine/ir_color.py engine/ir_focus.py engine/ir_retouch.py engine/ir_redeye.py engine/ir_tone.py engine/ir_grade.py engine/ir_tiff.py engine/ir_files.py \
-         hotpixels_D90.npz icon.png unveil/app.py unveil/core.py unveil/cleaner_logic.py; do
+         hotpixels_D90.npz icon.png unveil/app.py unveil/core.py unveil/cleaner_logic.py updater/versions.py; do
     [[ -f "$SRC/$f" ]] || { warn "Missing $f next to install.sh - copy the whole folder."; exit 1; }
 done
 
@@ -69,11 +69,18 @@ fi
 rm -rf "$APP/unveil"                  # replace the package wholesale (no stale modules)
 cp -rf "$SRC/unveil" "$APP/"
 find "$APP/unveil" -name '__pycache__' -prune -exec rm -rf {} +
+rm -rf "$APP/updater" && cp -rf "$SRC/updater" "$APP/"
+rm -rf "$APP/updates"                 # what the updater kept of other versions
 rm -f "$APP"/ir_*.py                  # (where they were before 1.25)
 rm -rf "$APP/engine"
 mkdir -p "$APP/engine" && cp -f "$SRC"/engine/ir_*.py "$APP/engine/"
 cp -f "$SRC/Unveil.pyw" "$SRC/hotpixels_D90.npz" "$SRC/icon.png" "$APP/"
 [[ -f "$SRC/README-Linux.md" ]] && cp -f "$SRC/README-Linux.md" "$APP/"
+[[ -f "$SRC/README.txt" ]] && cp -f "$SRC/README.txt" "$APP/"      # (what is new in each version: Settings > Updates)
+# a zip from GitHub says which commit it is; a git folder is asked, if nothing in it was changed
+if [[ -e "$SRC/.git" ]] && command -v git >/dev/null && [[ -z "$(git -C "$SRC" status --porcelain 2>&1)" ]]; then
+    git -C "$SRC" log -1 --format='%H %cI' > "$APP/unveil/commit.txt" || true
+fi
 mkdir -p "$APP/Models"                # optional face model files go here (kept on reinstall)
 [[ -f "$SRC/Models/README.txt" ]] && cp -f "$SRC/Models/README.txt" "$APP/Models/"
 cp -f "$SRC"/Models/*LICENSE.txt "$APP/Models/" 2>/dev/null || true
@@ -126,12 +133,17 @@ cat > "$BIN/ir-hotpixel-fix" <<EOF
 # command-line cleaner, e.g.:  ir-hotpixel-fix fix ~/Pictures/D90 --out ~/Pictures/D90-clean --map "$APP/hotpixels_D90.npz"
 exec "$VPY" "$APP/engine/ir_hotpixel_fix.py" "\$@"
 EOF
+cat > "$BIN/unveil-change-version" <<EOF
+#!/usr/bin/env bash
+# choose another version of Unveil (stable, preview, a feature) without starting Unveil
+exec "$VPY" "$APP/updater/change_version.py"
+EOF
 cat > "$BIN/unveil-self-test" <<EOF
 #!/usr/bin/env bash
 # checks that Unveil works on this computer (a few minutes; your photos and settings aren't touched)
 exec "$VPY" "$APP/tests/run_tests.py" "\$@"
 EOF
-chmod +x "$BIN/unveil" "$BIN/ir-hotpixel-fix" "$BIN/unveil-self-test"
+chmod +x "$BIN/unveil" "$BIN/unveil-change-version" "$BIN/ir-hotpixel-fix" "$BIN/unveil-self-test"
 cat > "$DESK/unveil.desktop" <<EOF
 [Desktop Entry]
 Type=Application

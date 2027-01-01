@@ -19,9 +19,26 @@ Setting up on a computer (Windows 10/11)
   3. Start Unveil from the shortcut, or double-click Start_Unveil.bat.
   Run Install_Unveil.bat again whenever you like (after moving the folder, to update
   the libraries, or to add the optional programs later).
+  Newer versions: Settings > Updates in Unveil.
 
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
+
+New in 1.53
+  Update Unveil from inside Unveil, and try other versions
+  - Settings > Updates checks GitHub for a newer version and changes to it. You don't have to download or unpack a zip
+    any more. Unveil downloads it, tries whether it starts on this computer, closes and starts again.
+  - The list shows every kind of version: stable for everyday use, preview for what comes next (when there is one), each
+    new feature on its own, and released versions. Choose one to read what's new in it and what it doesn't have.
+  - Your settings, edits, albums and logs stay when you change. Before each change Unveil keeps a copy of your settings,
+    albums and edits. "Put settings back" returns to one, and the last five are kept.
+  - "Go back" returns to the version you had before, without internet. A hot-pixel map you have trained is never replaced.
+  - A version that isn't the stable one says so in the window's title, on the start-up screen and in the log.
+  - Versions from before this one have no Updates in their Settings. To come back from one, double-click
+    Change_version.bat in Unveil's folder (on Linux: unveil-change-version). It also helps if Unveil doesn't start.
+  - Once a day, when it starts, Unveil looks whether there is a newer version and says so at the bottom right. Nothing is
+    downloaded until you say so, and you can turn it off. GitHub sees your internet address, but nothing about you,
+    your computer or your photos is sent.
 
 New in 1.51
   Take your edits from the phone to the PC, and back

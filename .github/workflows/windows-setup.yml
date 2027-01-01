@@ -4,7 +4,7 @@ name: Windows setup
 on:
   push:
     branches: ['claude/**']
-    paths: ['setup/**', 'Install_Unveil.bat', 'engine/**', 'tools/**', 'unveil/models.py', 'requirements.txt', 'tests/setup_window.ps1', '.github/workflows/windows-setup.yml']
+    paths: ['setup/**', 'Install_Unveil.bat', 'engine/**', 'tools/**', 'unveil/models.py', 'updater/**', 'Change_version.bat', 'tests/change_version_live.py', 'requirements.txt', 'tests/setup_window.ps1', '.github/workflows/windows-setup.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -55,6 +55,26 @@ jobs:
           echo ["Open work after a crash: what is kept, two crashes in a row, the last change to an edit, damaged files", "Open work after a crash: a killed Unveil's tabs are offered and restored, closing leaves nothing (needs Qt)"]> "%RUNNER_TEMP%\only.json"
           set /p PY=<setup\python_path.txt
           "%PY%" tests\run_tests.py --only "%RUNNER_TEMP%\only.json"
+      - name: Changing to another version and back
+        shell: cmd
+        working-directory: Unveil folder
+        run: |
+          echo ["Updates: which versions there are, which one this is, and whether there is a newer one", "Updates: changing and going back keep your own files, and a change that is cut off anywhere is undone", "Updates: a damaged, strange or broken download changes nothing, and stopping it neither", "Updates: settings and edits are copied before a change, and can be put back", "Updates in Settings: checking, choosing, changing and going back, and the window without Unveil (needs Qt)"]> "%RUNNER_TEMP%\only.json"
+          set /p PY=<setup\python_path.txt
+          "%PY%" tests\run_tests.py --only "%RUNNER_TEMP%\only.json" || exit /b 1
+          "%PY%" tests\change_version_live.py "%RUNNER_TEMP%" || exit /b 1
+      - name: Change_version.bat opens its window
+        shell: powershell
+        working-directory: Unveil folder
+        run: |
+          cmd /c Change_version.bat
+          foreach ($i in 1..20) {
+            Start-Sleep 1
+            $p = Get-Process python* | Where-Object MainWindowTitle -eq "Unveil: change the version"
+            if ($p) { "It is open"; $p | Stop-Process; exit 0 }
+          }
+          Get-Process python* | Format-Table Id, MainWindowTitle
+          exit 1
       - name: No reports to Microsoft from the library that runs the AI models
         shell: cmd
         working-directory: Unveil folder

@@ -1,0 +1,2 @@
+# GitHub fills in the commit when it makes a zip, so that an unpacked copy knows which version it is (updater/versions.py)
+unveil/commit.txt export-subst

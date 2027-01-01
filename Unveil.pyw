@@ -8,6 +8,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+if (HERE / "updates" / "moving").exists():      # changing to another version was cut off: put this one back
+    from updater import versions
+    versions.undo()
+
 try:
     import PySide6  # noqa: F401
 except ImportError:

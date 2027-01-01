@@ -9,6 +9,8 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
 
+from updater.panel import VersionsPanel
+
 from . import core, models, programs
 from .model_download import ModelList
 from .self_test_panel import SelfTestPanel
@@ -95,6 +97,13 @@ class SettingsTab(QtWidgets.QWidget):
         lay = QtWidgets.QVBoxLayout(col)
         lay.setContentsMargins(28, 14, 28, 20)
         lay.setSpacing(0)
+
+        s = self.updates = Section("Updates", key="settings:updates")
+        self.versions = VersionsPanel(core.data_dir(), core.alog)
+        self.versions.status.connect(self.status)
+        self.versions.chosen.connect(self._change_version)
+        s.row(self.versions)
+        lay.addWidget(s)
 
         s = Section("Outside programs", key="settings:tools")
         self.edits = {}
@@ -233,6 +242,11 @@ class SettingsTab(QtWidgets.QWidget):
         from .shortcut_panel import ShortcutDialog
         ShortcutDialog(self.window()).exec()
 
+    def _change_version(self, what):
+        """Another version of Unveil, or settings from before a change: done once the window has closed (boot.py)."""
+        self.main.start_next = what
+        self.main.close()
+
     def _other_python(self, *_):
         """The screen from start-up again (python_screen.py)."""
         from . import python_screen as PS
@@ -251,7 +265,8 @@ class SettingsTab(QtWidgets.QWidget):
         MidiDialog(self.main.midi, self.window()).exec()
 
     def busy_tasks(self):
-        return self.maplearn.busy_tasks() + self.self_test.busy_tasks()
+        return self.maplearn.busy_tasks() + self.self_test.busy_tasks() + \
+            ([("Downloading another version of Unveil", False)] if self.versions.busy() else [])
 
     def _check_tools(self):
         """Ask both programs for their version (in the background)."""
