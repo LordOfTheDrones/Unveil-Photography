@@ -7,7 +7,8 @@ import json
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import albums as AL
-from .widgets import COLORS, button, flat, hbox, hint, set_style
+from . import smart_albums as SA
+from .widgets import COLORS, button, flat, hbox, hint, icon, set_style
 
 Qt = QtCore.Qt
 ID = Qt.UserRole + 1
@@ -60,7 +61,8 @@ class _Tree(QtWidgets.QTreeWidget):
             super().keyPressEvent(e)
 
     def _target(self, e):
-        return self.itemAt(e.position().toPoint()) if e.mimeData().hasFormat(PHOTOS) else None
+        it = self.itemAt(e.position().toPoint()) if e.mimeData().hasFormat(PHOTOS) else None
+        return None if it is not None and SA.store().has(it.data(0, ID)) else it      # (a smart album fills itself)
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasFormat(PHOTOS):
@@ -104,6 +106,10 @@ class AlbumList(QtWidgets.QWidget):
     rename = QtCore.Signal(str)
     delete = QtCore.Signal(str)
     removeMissing = QtCore.Signal(str)
+    createSmart = QtCore.Signal()
+    change = QtCore.Signal(str)                   # a smart album's name and where it looks
+    saveChanges = QtCore.Signal()                 # the filters of the smart album that is open
+    useFilters = QtCore.Signal(str)               # a smart album's filters for the folder that is open
 
     def __init__(self):
         super().__init__()
@@ -114,14 +120,18 @@ class AlbumList(QtWidgets.QWidget):
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 6, 0, 0)
         lay.setSpacing(0)
-        self.new_btn = flat(button("New album...", self.create.emit, "Make an empty album"))
+        self.changed = False                      # the open smart album isn't shown with its own filters
+        self.place = False                        # a folder or an ordinary album is open
+        self.new_btn = flat(button("New...", self.create.emit, "Make an empty album"))
+        self.smart_btn = flat(button("New smart...", self.createSmart.emit, "Make an album that fills itself: it always shows the photos "
+                                     "that fit the filters, the search and the Show list as they are now"))
         name = QtWidgets.QLabel("Albums")
         name.setStyleSheet("font-weight: 600;")
-        head = hbox(name, None, self.new_btn)
+        head = hbox(name, None, self.new_btn, self.smart_btn, spacing=0)
         head.setContentsMargins(12, 0, 6, 0)
         lay.addWidget(head)
         self.note = hint("Select photos, then click 'Add to album...' or drag them onto an album here. "
-                         "The photos stay in their folders.")
+                         "The photos stay in their folders. A smart album fills itself from the filters you choose.")
         self.note.setContentsMargins(12, 6, 8, 6)
         lay.addWidget(self.note)
         self.tree = _Tree()
@@ -144,8 +154,8 @@ class AlbumList(QtWidgets.QWidget):
         self.tree.deleteKey.connect(self.delete)
         lay.addWidget(self.tree, 1)
 
-    def fill(self, current=None, together=True):
-        """The albums there are now, with how many photos each has."""
+    def fill(self, current=None, together=True, counts=None):
+        """The albums there are now, with how many photos each has. counts: {smart album: how many it had when last opened}."""
         store = AL.store()
         self.tree.clear()
         for id_, name in store.all():
@@ -153,7 +163,17 @@ class AlbumList(QtWidgets.QWidget):
             it = QtWidgets.QTreeWidgetItem([name, str(n)])
             it.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
             it.setData(0, ID, id_)
+            it.setIcon(0, icon("album", 16))
             it.setToolTip(0, f"{name}: {n} photo{'s' if n != 1 else ''}. Right-click to rename or delete it.")
+            self.tree.addTopLevelItem(it)
+        for id_, name in SA.store().all():
+            n = (counts or {}).get(id_)
+            it = QtWidgets.QTreeWidgetItem([name, "" if n is None else str(n)])
+            it.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+            it.setData(0, ID, id_)
+            it.setIcon(0, icon("smart", 16, on="accent"))
+            it.setToolTip(0, f"{name}, a smart album: it fills itself." + ("" if n is None else
+                          f" {n} photo{'s' if n != 1 else ''} when it was last opened.") + " Right-click to change or delete it.")
             self.tree.addTopLevelItem(it)
         self.note.setVisible(not self.tree.topLevelItemCount())
         self.select(current)
@@ -161,6 +181,11 @@ class AlbumList(QtWidgets.QWidget):
     def item_for(self, id_):
         return next((it for it in map(self.tree.topLevelItem, range(self.tree.topLevelItemCount()))
                      if it.data(0, ID) == id_), None)
+
+    def set_count(self, id_, n):
+        it = self.item_for(id_)
+        if it is not None:
+            it.setText(1, str(n))
 
     def select(self, id_):
         self.tree.setCurrentItem(self.item_for(id_) if id_ else None)
@@ -170,6 +195,17 @@ class AlbumList(QtWidgets.QWidget):
         menu = QtWidgets.QMenu(self)
         if it is None:
             menu.addAction("New album...", self.create.emit)
+            menu.addAction("New smart album...", self.createSmart.emit)
+        elif SA.store().has(it.data(0, ID)):
+            id_ = it.data(0, ID)
+            menu.addAction("Open", lambda: self.opened.emit(id_))
+            menu.addAction("Name and folder...", lambda: self.change.emit(id_))
+            if it is self.tree.currentItem() and self.changed:
+                menu.addAction("Save the filters as they are now", self.saveChanges.emit)
+            elif self.place:
+                menu.addAction("Use its filters on the open photos", lambda: self.useFilters.emit(id_))
+            menu.addSeparator()
+            menu.addAction("Delete album...", lambda: self.delete.emit(id_))
         else:
             id_ = it.data(0, ID)
             menu.addAction("Open", lambda: self.opened.emit(id_))

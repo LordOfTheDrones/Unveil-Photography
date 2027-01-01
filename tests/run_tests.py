@@ -13951,6 +13951,306 @@ def _():
         w.deleteLater()
 
 
+@check("smart albums: rules kept and compared, in words, names, a full disk and a damaged file")
+def _():
+    from unveil import albums as AL, library_tab as LT, smart_albums as SA
+    assert len(SA.SHOW) == len(LT.SHOW) - 1 and LT.SHOW[-1].startswith("Similar"), "the Show list and its keys"
+    f, was = TMP / "smart_logic.json", AL._STORE
+    AL._STORE = AL.AlbumStore(TMP / "smart_logic_albums.json")
+    try:
+        s = SA.SmartStore(f)
+        rules = {"where": "", "show": "stars3", "search": "  tree   lake ", "names": {"wide": "Wide 20mm", "gone": "x"},
+                 "choice": {"filter": {"on": ["720", "nonsense"]}, "lens": {"on": ["wide"], "hide": True}, "date": "2026:12", "off": True}}
+        a = s.create(" Winter  trees ", rules)
+        assert s.name(a) == "Winter trees" and s.rules(a)["search"] == "tree lake" and s.rules(a)["names"] == {"wide": "Wide 20mm"}
+        assert s.rules(a)["choice"]["off"] is False and s.rules(a)["choice"]["filter"]["on"] == ["720"]
+        words = SA.in_words(s.rules(a), LT.SHOW)
+        assert words == ["Rated 3+ stars", "Filter: 720nm", "Lens, all except: Wide 20mm", "Taken: December 2026", "Search: tree lake"], words
+        assert SA.same(rules, s.rules(a)) and not SA.same(rules, dict(rules, show="")) and SA.same({}, {"choice": {}})
+        AL.store().create("Best")
+        for bad in ("", "WINTER trees", "best"):
+            try:
+                s.create(bad, {})
+                assert False, f"{bad!r} was allowed"
+            except ValueError:
+                pass
+        s.change(a, "winter Trees", {"search": "x"})
+        assert SA.SmartStore(f).all() == [(a, "winter Trees")] and SA.SmartStore(f).rules(a)["search"] == "x"
+        real = SA.write_json
+
+        def full(*_a, **_k):
+            raise OSError(28, "No space left on device")
+        SA.write_json = full
+        try:
+            for change in (lambda: s.create("n", {}), lambda: s.delete(a), lambda: s.change(a, "n")):
+                try:
+                    change()
+                    assert False, "a failed save wasn't reported"
+                except OSError:
+                    pass
+        finally:
+            SA.write_json = real
+        assert s.all() == [(a, "winter Trees")]
+        s.delete(a)
+        assert not s.all() and not SA.SmartStore(f).all()
+        f.write_text(json.dumps({"albums": [1, {"id": "x", "name": "no"}, {"id": "smart-1", "name": 3, "rules": [2]},
+                                            {"id": "smart-2", "name": "b", "rules": {"show": 5, "search": None, "choice": "?", "names": 1}}]}))
+        s = SA.SmartStore(f)
+        assert s.all() == [("smart-2", "b"), ("smart-1", "Smart album")] and SA.same(s.rules("smart-1"), {}) and SA.same(s.rules("smart-2"), {})
+    finally:
+        AL._STORE = was
+
+
+@check("stacks: made, merged, taken apart, renamed, bursts by time, and where they are shown")
+def _():
+    from unveil import albums as AL, rename as RN, stacks as ST
+    f = TMP / "stacks_logic.json"
+    p = lambda *n: [str(TMP / "stk" / x) for x in n]  # noqa: E731
+    s = ST.StackStore(f)
+    assert s.make([p("a.NEF", "a.jpg")]) == [] and not f.exists(), "a RAW and its JPEG are one photo"
+    a, b = s.make([p("a.NEF", "a.jpg", "b.jpg", "b.jpg"), p("c.jpg", "d.jpg", "e.jpg")])
+    k = lambda x: AL.key(p(x)[0])  # noqa: E731
+    assert s.files(a) == p("a.NEF", "a.jpg", "b.jpg") and s.place(k("a.jpg"), k("a.NEF")) == (a, 0) and s.place(k("zz.jpg")) is None
+    c, = s.make([p("b.jpg", "c.jpg")])                            # they leave the stacks they were in
+    assert s.files(a) == [] and s.files(b) == p("d.jpg", "e.jpg") and s.files(c) == p("b.jpg", "c.jpg"), "one photo left is no stack"
+    s.put_on_top(p("e.jpg"))
+    assert s.files(b) == p("e.jpg", "d.jpg")
+    was, ST._STORE = ST._STORE, s
+    try:
+        RN.follow({p("e.jpg")[0]: p("d.jpg")[0], p("d.jpg")[0]: p("e.jpg")[0], p("b.jpg")[0]: p("new.jpg")[0]})     # two swapped names
+    finally:
+        ST._STORE = was
+    assert s.files(b) == p("d.jpg", "e.jpg") and s.files(c) == p("new.jpg", "c.jpg") and ST.StackStore(f).files(c) == s.files(c)
+    kept = s.kept()
+    s.take_out(p("c.jpg"))
+    assert len(s) == 1 and s.of(p("new.jpg")[0]) is None
+    s.put_back(kept)
+    assert ST.StackStore(f).files(c) == p("new.jpg", "c.jpg")
+    f.write_text(json.dumps({"stacks": [1, {"id": "x"}, {"id": "y", "photos": ["a", "b", 3]}, {"id": "z", "photos": ["b", "c"]}]}))
+    s = ST.StackStore(f)
+    assert s.files("y") == ["a", "b"] and s.files("z") == [], "a photo is in one stack only"
+    # bursts: by folder and camera, over midnight, and nothing for photos that don't say when they were taken
+    t = lambda x: "2026:12:31 " + x  # noqa: E731
+    photos = [("a", t("10:00:00"), 1), ("c", t("10:00:03"), 1), ("b", t("10:00:02"), 1), ("other", t("10:00:01"), 2), ("late", t("10:00:10"), 1),
+              ("m", t("23:59:59"), 1), ("n", "2027:01:01 00:00:00", 1), ("x", "", 1), ("y", "", 1), ("z", "2026:99:99 10:00:00", 1)]
+    assert ST.bursts(photos) == [["a", "b", "c"], ["m", "n"]] and ST.bursts(photos, 10)[0] == ["a", "b", "c", "late"] and ST.bursts([]) == []
+    # shown: at the top photo's place, in the stack's own order
+    es = {x: {"n": x} for x in "abcdef"}
+    where = {"b": ("s", 1), "d": ("s", 0), "f": ("s", 2), "e": ("t", 0)}
+
+    def see(some, open_=()):
+        rows, hidden, starts, _tops = ST.fold([es[x] for x in some], lambda e: where.get(e["n"]), open_)
+        return "".join(e["n"] for e in rows), hidden, starts
+    assert see("abcdef") == ("acde", 2, [0, 1, 2, 3]) and es["d"]["stack"] == {"id": "s", "n": 3, "at": 0, "open": False} and es["e"]["stack"] is None
+    assert see("abcdef", {"s"}) == ("acdbfe", 0, [0, 1, 2, 5]) and es["f"]["stack"]["at"] == 2
+    assert see("abcf") == ("abc", 1, [0, 1, 2]), "the top one is filtered out"
+    assert see("abc") == ("abc", 0, [0, 1, 2]) and es["b"]["stack"] is None
+
+
+@check("library window: smart albums fill themselves and give the filters back; stacks by mouse, keys and menu (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtCore, QtTest, QtWidgets
+    except ImportError as e:
+        raise _Skip(f"not installed here: {e}")
+    QTest, Qt = QtTest.QTest, QtCore.Qt
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import albums as AL, core, lenses as LN, library as LB, library_tab as LT, smart_albums as SA, stacks as ST
+    from unveil.app import MainWindow
+    d = TMP / "smartlib"
+    for sub in ("one", "two"):
+        (d / sub).mkdir(parents=True)
+    fs = [d / ("one" if i < 4 else "two") / f"{n}.jpg" for i, n in enumerate("abcdef")]
+    when = ["10:00:00", "10:00:01", "10:00:02", "11:00:00", "10:00:00", "10:00:01"]
+    for f, t in zip(fs, when):
+        cv2.imwrite(str(f), scene(300, 200, 900 + len(t) + ord(f.stem)))
+        LN._META[(str(f), f.stat().st_mtime)] = {"camera": "Cam", "lens": "Wide 20mm", "taken": f"2026:01:05 {t}"}
+    LB.tags().set([fs[0], fs[4]], "720")
+    AL._STORE = SA._STORE = ST._STORE = None
+    question, real = QtWidgets.QMessageBox.question, LT.SmartDialog.exec
+    QtWidgets.QMessageBox.question = staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Yes)
+    w, typed = MainWindow(), []
+
+    def fill_in(dialog):
+        name, where = typed.pop(0)
+        dialog.name.setText(name)
+        dialog.where.setCurrentIndex(dialog.where.findData(where))
+        dialog.accept()
+        return dialog.result()
+    LT.SmartDialog.exec = fill_in
+
+    def wait(done, what=""):
+        t0 = time.time()
+        while not done() and time.time() - t0 < 30:
+            app.processEvents()
+            time.sleep(0.01)
+        assert done(), what
+    try:
+        lib = w.library
+        bar_ = lib.lens_bar
+        w.resize(1100, 760)
+        w.show()
+        w.tabs.setCurrentWidget(lib)
+        lib.show_box.setCurrentIndex(0)
+        lib.search.clear()
+        lib.sort_by("")
+        lib.set_roots([str(d)])
+        shown = lambda: "".join(e["path"].stem for e in lib.view)  # noqa: E731
+        opened = lambda n: lambda: len(getattr(lib, "entries", [])) == n and all("lens" in e for e in lib.entries) and "Reading" not in lib.count_lbl.text()  # noqa: E731,E501
+        row = lambda name: next((it for it in map(lib.albums.tree.topLevelItem, range(lib.albums.tree.topLevelItemCount())) if it.text(0) == name), None)  # noqa: E731,E501
+        lib.open_folder(d / "one")
+        wait(opened(4), "read")
+        lib.show_lens_bar(True)
+        assert not bar_.save_btn.isVisibleTo(bar_)
+        bar_.buttons["filter"]["720"].click()
+        assert shown() == "a" and bar_.save_btn.isVisibleTo(bar_) and not bar_.keep_btn.isVisibleTo(bar_)
+        # made from the buttons; it looks in every folder
+        typed[:] = [("Deep red", "")]
+        bar_.save_btn.click()
+        wait(opened(6), "smart album")
+        red = SA.store().find("deep red")
+        assert shown() == "ae" and lib.smart() == red and lib.folder is None and row("Deep red").text(1) == "2" and not lib._changed()
+        assert not lib.unalbum_btn.isEnabled() and lib.sort_box.itemText(0) == "Name" and lib.open_work() is None
+        # a photo that is tagged joins at the next look
+        LB.tags().set([fs[1]], "720")
+        lib._refresh_now()
+        wait(lambda: shown() == "abe", "joined: " + shown())
+        assert row("Deep red").text(1) == "3"
+        # other filters: offered to be saved, or forgotten when it is clicked again
+        lib.search.setText("two")
+        lib.refresh()
+        assert shown() == "e" and "own filters" in lib.count_lbl.text() and bar_.keep_btn.isVisibleTo(bar_), (shown(), lib.count_lbl.text())
+        assert lib.open_work()["album"] == red
+        lib.open_album(red)
+        wait(lambda: shown() == "abe", "its own filters")
+        assert not lib.search.text() and not bar_.keep_btn.isVisibleTo(bar_)
+        bar_.buttons["filter"][""].click()
+        bar_.keep_btn.click()
+        assert SA.store().rules(red)["choice"]["filter"]["on"] == ["", "720"] and not lib._changed() and row("Deep red").text(1) == "6"
+        bar_.buttons["filter"][""].click()
+        bar_.keep_btn.click()
+        # one folder only, by its menu
+        typed[:] = [("Deep red two", str(d / "two"))]
+        lib.folder = d / "two"                                      # (what the window offers besides the whole Library)
+        try:
+            lib.change_smart(red)
+        finally:
+            lib.folder = None
+        wait(opened(2), "one folder")
+        assert shown() == "e" and row("Deep red two")
+        # nothing can be put in, or taken out by hand
+        lib._select_rows([0])
+        lib.remove_from_album()
+        assert SA.store().has(red) and shown() == "e"
+        into = QtWidgets.QMenu(lib)
+        assert "Deep red two" not in [a.text() for a in lib._fill_album_menu(into).actions()]
+        # the folder is shown as it was before
+        lib.open_folder(d / "one")
+        wait(opened(4), "folder")
+        assert shown() == "ab" and lib.lens_btn.text() == "Lens and filter (1)", shown()      # (b has the tag now)
+        bar_.clears["filter"].click()
+        lib.albums._menu(lib.albums.tree.visualItemRect(row("Deep red two")).center())
+        next(a for a in lib.albums.menu.actions() if a.text().startswith("Use its filters")).trigger()
+        lib.albums.menu.close()
+        assert shown() == "ab" and lib.folder == d / "one"
+        bar_.clears["filter"].click()
+        # a folder that isn't there is said
+        SA.store().change(red, rules={"where": str(d / "gone")})
+        lib.open_album(red)
+        wait(lambda: lib.entries == [] and "can't be found" in lib.count_lbl.text(), lib.count_lbl.text())
+        # it opens again after a restart, and is deleted without touching a photo
+        SA.store().change(red, rules={"search": "two"})
+        SA._STORE = None
+        w2 = MainWindow()
+        try:
+            w2.library.set_roots([str(d)])
+            w2.library.open_album(red)
+            wait(lambda: "".join(e["path"].stem for e in w2.library.view) == "ef", "restart")
+        finally:
+            w2.server.close()
+            w2.close()
+            w2.deleteLater()
+        lib.open_album(red)
+        wait(lambda: shown() == "ef", "search by folder")
+        lib.delete_album(red)
+        assert row("Deep red two") is None and not lib.entries and not lib.search.text() and all(f.is_file() for f in fs)
+
+        # ---- stacks
+        lib.open_folder(d / "one")
+        wait(opened(4), "folder again")
+        lib.stack_bursts()
+        wait(lambda: not lib.bursting, "bursts")
+        assert shown() == "ad" and "2 more in closed stacks" in lib.count_lbl.text() and "1 stack of 3" in lib.stack_lbl.text()
+        g, vp = lib.grid, lib.grid.viewport()
+        click = lambda r: QTest.mouseClick(vp, Qt.LeftButton, Qt.NoModifier, g._badge(g.visualRect(g.model().index(r, 0)), lib.view[r]).center())  # noqa: E731,E501
+        click(0)
+        assert shown() == "abcd" and [e["path"].stem for e in lib._selected()] == ["a"]
+        # the top one is rated only; another one goes on top
+        lib._select_rows([2])
+        lib.stack_top()
+        assert shown() == "cabd" and [e["path"].stem for e in lib._selected()] == ["c"]
+        w.activateWindow()
+        g.setFocus()
+        app.processEvents()
+        QTest.keyClick(g, Qt.Key_S)
+        assert shown() == "cd" and [e["path"].stem for e in lib._selected()] == ["c"]
+        lib.rate(4)
+        assert LB.read_sidecar(fs[2])[0] == 4 and not LB.read_sidecar(fs[0])[0]
+        # by rating the stack is where its top photo is, under one heading
+        lib.sort_by("rating")
+        QTest.keyClick(g, Qt.Key_S, Qt.ShiftModifier)
+        assert shown() == "cabd" and [r for r, _t in g.heads] == [0, 3], g.heads
+        lib.sort_by("")
+        # off in the View menu, and on again
+        lib.set_look("stacks", False)
+        assert shown() == "abcd" and not any(e["stack"] for e in lib.view)
+        lib.set_look("stacks", True)
+        # one leaves, all are selected, apart, and back
+        lib._select_rows([2])
+        lib.unstack()
+        assert ST.store().of(fs[1]) is None and len(ST.store()) == 1 and shown() == "bcad" and lib.view[1]["stack"]["n"] == 2
+        lib.toggle_stacks()
+        lib._select_rows([next(i for i, e in enumerate(lib.view) if e["stack"])])
+        lib.select_stack()
+        assert {e["path"].stem for e in lib._selected()} == {"a", "c"}
+        lib.unstack()
+        assert not len(ST.store()) and shown() == "abcd"
+        lib.undo_stacks()
+        lib.undo_stacks()
+        assert ST.store().files(ST.store().of(fs[0])) == [str(fs[i]) for i in (2, 0, 1)]
+        # a closed stack joins a new one with all its photos; the large photo goes past it in one step
+        lib.open_stacks.clear()
+        lib.refresh()
+        lib.grid.selectAll()
+        QTest.keyClick(g, Qt.Key_G, Qt.ControlModifier)
+        assert len(lib.view) == 1 and lib.view[0]["stack"]["n"] == 4
+        lib.show_view("one")
+        lib.toggle_selected_stacks()
+        assert len(lib.look_page.photos) == 4
+        lib.show_view("grid")
+        # renamed photos stay in it, and the order to undo by old names is gone
+        new = fs[0].with_name("z.jpg")
+        fs[0].rename(new)
+        from unveil import rename as RN
+        RN.follow({str(fs[0]): str(new)})
+        lib._renamed({str(fs[0]): str(new)})
+        assert ST.store().of(new) and not lib._stack_undo
+        wait(lambda: "Reading" not in lib.count_lbl.text() and any(e["path"] == new and e["stack"] for e in lib.view), "renamed")
+        # a set of similar photos
+        lib.sim_groups = [[{"path": new}, {"path": fs[3]}]]
+        lib.stack_similar()
+        assert ST.store().files(ST.store().of(new)) == [str(new), str(fs[3])]
+    finally:
+        QtWidgets.QMessageBox.question, LT.SmartDialog.exec = question, real
+        core.save_state({"library_album": "", "library_lens_bar": False, "library_sort": "", "library_look": dict(LT.LOOK)})
+        ST.store().put_back({})
+        AL._STORE = SA._STORE = ST._STORE = None
+        w.server.close()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
 @check("filmstrip: follows the Library's order, filters and albums, else the folder; decodes the next photo; size, hiding")
 def _():
     try:

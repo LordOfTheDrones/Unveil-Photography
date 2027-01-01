@@ -6,6 +6,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from . import library as LB
 from . import library_grid as LG
 from . import library_view as LV
+from . import shortcuts as SC
 from .skins import readable
 from .widgets import COLORS, ElideLabel, WrapBar, button, guard_wheel, hbox, hint, set_icon, set_style, set_tip, tool_button
 
@@ -130,6 +131,11 @@ class BottomBar(QtWidgets.QWidget):
         tick(then, "Nothing else", "then", "")
         for k, name in LV.sorts(False)[1:]:
             tick(then, name, "then", k).setEnabled(k != lib._sort)
+        m.addSeparator()
+        tick(m, "Stacks as one photo", "stacks", tip=SC.fill("Photos in a stack, such as a burst, show as one until you click its number "
+                                                             "({library.open_stack}). Off: every photo by itself"))
+        a = m.addAction("Open or close all stacks", lib.toggle_stacks)
+        a.setEnabled(lib.look["stacks"] and any(e.get("stack") for e in lib.view))
         m.addSeparator()
         tick(m, "File names and filters", "names")
         tick(m, "Stars and marks", "marks")

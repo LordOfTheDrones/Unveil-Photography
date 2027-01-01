@@ -40,6 +40,7 @@ ICONS = {
     "sort_up": "M12 20V4M6 10l6-6 6 6", "sort_down": "M12 4v16M6 14l6 6 6-6",
     "panel_left": "M3 5h18v14H3zM9 5v14", "panel_right": "M3 5h18v14H3zM15 5v14",
     "small": "M8 8h8v8H8z", "large": "M4 4h16v16H4z", "few": "M3 5h5v14H3zM9.5 5h5v14h-5zM16 5h5v14h-5z",
+    "album": "M6 7h15v13H6zM3 17V4h15", "smart": "M4 5h16l-6.5 7.5V19l-3-2v-4.5z",
     "chev_right": "m9 5 7 7-7 7", "chev_down": "m5 9 7 7 7-7",
 }
 
