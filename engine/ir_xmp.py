@@ -256,13 +256,28 @@ def _heic(fh, a, b, out):
         start = bits[0][0] + (inner if how else 0)
         if wanted[num] == b"Exif":           # (never in pieces; its TIFF starts a few bytes in)
             fh.seek(start)
-            _tiff(fh, start + 4 + struct.unpack(">I", fh.read(4))[0], out)
+            start += 4 + struct.unpack(">I", fh.read(4))[0]
+            if "exif" in out:
+                out["exif"] = start
+            _tiff(fh, start, out)
             continue
         d = b""
         for o, n in bits[:100]:
             fh.seek(o + (inner if how else 0))
             d += fh.read(min(n, MOST - len(d)))
         out["xmp"] = out["xmp"] or _text(d)
+
+
+def heic_exif(fh):
+    """Where the TIFF block with a HEIC photo's EXIF starts in the open file, or None."""
+    out = {"xmp": "", "iptc": [], "windows": [], "rating": None, "exif": None}
+    fh.seek(0, 2)
+    end = fh.tell()                          # (an mmap's seek says nothing before Python 3.13)
+    for kind, a, b in _boxes(fh, 0, end):
+        if kind == b"meta":
+            _heic(fh, a + 4, b, out)
+            break
+    return out["exif"]
 
 
 def read(path):

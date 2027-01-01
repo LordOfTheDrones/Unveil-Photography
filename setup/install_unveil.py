@@ -221,11 +221,14 @@ def libraries_for_window():
 def check_libraries():
     ok = True
     for name, mod in (("PySide6 (Qt)", "PySide6"), ("numpy", "numpy"), ("OpenCV", "cv2"),
-                      ("rawpy", "rawpy"), ("Pillow", "PIL"), ("Send2Trash", "send2trash")):
+                      ("rawpy", "rawpy"), ("Pillow", "PIL"), ("pillow-heif", "pillow_heif"),
+                      ("Send2Trash", "send2trash")):
         r = subprocess.run([sys.executable, "-c", f"import {mod}; print(getattr({mod}, '__version__', 'ok'))"],
                            capture_output=True, text=True)
         if r.returncode == 0:
             print(f"   {name:14} {r.stdout.strip()}")
+        elif mod == "pillow_heif":                      # everything else works without it
+            print(f"   {name:14} MISSING, so HEIC and HIF photos won't open")
         else:
             ok = False
             last = r.stderr.strip().splitlines()[-1] if r.stderr.strip() else ""

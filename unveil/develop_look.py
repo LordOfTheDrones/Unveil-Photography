@@ -496,6 +496,7 @@ class LookPart:
             h, w = an.shape[:2]
             f = min(1.0, LOOK_THUMB / max(w, h))
             small = cv2.resize(an, (max(1, round(w * f)), max(1, round(h * f))), interpolation=cv2.INTER_AREA)
+            small = np.minimum(small, 1)                     # (made smaller, white can come out a hair above it)
             for name, p, steps in jobs:
                 if token != self._looks_token or self.closing:
                     return

@@ -20,6 +20,7 @@ GOOD_PHOTOS = (
     ("1 photo of two or more people", "facing the camera (People)"),
     ("1 RAW file with its JPEG", "with the same name, such as DSC_0001.NEF and DSC_0001.JPG (renaming)"),
     ("1 RAW file in bright sun", "with shining leaves or clouds (HDR)"),
+    ("1 HEIC or HIF photo", "if your phone or camera makes them"),
     ("1 JPEG with a place in it", "from a phone or a camera with GPS (map)"),
 )
 FIRST_AFTER = 20                           # seconds after the window opened: by then it has settled

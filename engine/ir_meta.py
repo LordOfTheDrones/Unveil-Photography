@@ -2,7 +2,8 @@
 
   * TIFF-based RAW files (NEF, DNG, CR2, ARW, ORF, PEF, RW2...), TIFF
   * Canon CR3 (ISO base media: the TIFF blocks CMT1-CMT3 inside the 'uuid' box)
-  * JPEG / PNG / HEIF via Pillow's EXIF reader
+  * HEIC and HIF (the TIFF block of their Exif item)
+  * JPEG / PNG via Pillow's EXIF reader
 
 read(path) -> {"make", "model", "camera" (e.g. "NIKON D90", "Canon EOS R6m2"), "iso",
 "fnumber", "focal", "focal35", "exposure", "lens", "lens_range" ((min focal, max focal,
@@ -193,6 +194,16 @@ def _from_cr3(d, meta):
         break
 
 
+def _heic_exif(fh):
+    """The EXIF block of a HEIC or HIF photo, or None."""
+    import ir_xmp
+    at = ir_xmp.heic_exif(fh)
+    if at is None:
+        return None
+    fh.seek(at)
+    return _Tiff(fh.read(1024 * 1024))
+
+
 def read(path):
     path = Path(path)
     meta = {k: None for k in ("make", "model", "iso", "fnumber", "focal", "focal35", "exposure", "lens",
@@ -203,6 +214,11 @@ def read(path):
             fh.seek(0)
             if head[4:8] == b"ftyp" and head[8:12] in (b"crx ", b"CRX "):
                 _from_cr3(_cr3_head(fh), meta)
+            elif head[4:8] == b"ftyp":
+                t = _heic_exif(fh)
+                if t is not None:
+                    _from_tiff(t, meta)
+                meta["orientation"] = 1                      # (they come out upright; the tag doesn't count)
             elif head[:2] in (b"II", b"MM") and head[2:4] in (b"\x2a\x00", b"\x00\x2a", b"RO", b"U\x00",
                                                                  b"\x00U", b"OR", b"\x52\x4f"):
                 d = fh.read(4 * 1024 * 1024)
@@ -286,7 +302,11 @@ def _place_in(d):
                             t = _Tiff(d[a3:b3])
                             return _gps(t.ifd(t.first_ifd()))
         return None
-    if d[:2] == b"\xff\xd8":
+    if d[4:8] == b"ftyp":
+        t = _heic_exif(d)
+        if t is None:
+            return None
+    elif d[:2] == b"\xff\xd8":
         i = d.find(b"Exif\x00\x00", 0, 256 * 1024)
         if i < 0:
             return None

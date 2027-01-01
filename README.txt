@@ -1,7 +1,7 @@
 Unveil - clean, review, develop and colour infrared photos and videos
 ===================================================================
 Made for a full-spectrum Nikon D90 (also handles other cameras' RAW, JPEG,
-TIFF and video files).
+HEIC, HIF, TIFF and video files).
 
 Setting up on a computer (Windows 10/11)
   1. Copy this whole Unveil folder anywhere you like (e.g. Documents\Unveil).
@@ -22,6 +22,17 @@ Setting up on a computer (Windows 10/11)
 
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
+
+New in 1.50
+  HEIC and HIF photos open like any other photo
+  - Photos from phones (HEIC) and the HIF files that Canon, Sony and other cameras save show in the Library, Review
+    and Combine, and Develop can edit them. They are saved as JPEG, TIFF or PNG. Clean doesn't take them yet.
+  - Canon's HIF files (HDR PQ) have 10 bits per colour and are made for an HDR screen; shown as they are, they look
+    flat and grey. Unveil gives them ordinary brightness and colours, and fits the brightest parts in below
+    white, so that clouds and lights keep their detail.
+  - A RAW and its HIF show as one photo, as a RAW and its JPEG do.
+  - This needs one more library, pillow-heif. Run Install_Unveil.bat again (on Linux: install.sh) to add it. Without
+    it, Unveil works as before and says what is missing when you open such a photo.
 
 New in 1.46
   Clean takes the hotspot out of dark parts too
@@ -787,6 +798,7 @@ What's in this folder
     ir_astro.py           night sky: star alignment, stacking, astro Develop steps
     ir_ndvi.py            NDVI plant-health maps
     ir_redeye.py          red-eye correction
+    ir_heif.py            reading HEIC and HIF photos
     ir_hdr.py             HDR: what gets brighter than white, and HDR JPEG files
     ir_xmp.py             keywords and stars inside photo files
     ir_film.py            film looks: colour shifts, grain, halation
@@ -882,6 +894,8 @@ Credits
   Sky masks: YOLO26 by Ultralytics, one of the two trained further for Unveil, AGPL-3.0
   (Models/sky_yolo26s_LICENSE.txt), with photos from Open Images (CC BY 2.0). Subject
   masks: Silueta / U-2-Net. Object masks: Segment Anything 2.1 by Meta. Both Apache 2.0.
+  HEIC and HIF photos: pillow-heif (BSD-3-Clause) with libheif and libde265 (LGPL-3.0)
+  and x265 (GPL-2.0 or later), installed from PyPI.
   README.md lists the other sources.
   Unveil is not affiliated with or endorsed by Kolari Vision, LifePixel, Rob Shea,
   Adobe or anyone else it names; the names only describe a filter, method or style.

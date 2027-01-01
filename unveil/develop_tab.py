@@ -327,7 +327,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             return
         if not self.accepts(path):
             QtWidgets.QMessageBox.information(self, "Develop", f"{path.name} isn't a photo or video this tab can "
-                                                               "open (TIFF, DNG, NEF and other RAW, JPEG, PNG, "
+                                                               "open (TIFF, DNG, NEF and other RAW, JPEG, HEIC, HIF, PNG, "
                                                                "AVI, MOV, MP4).")
             return
         if self.loading:

@@ -22,6 +22,7 @@ import numpy as np
 
 from . import core
 from .core import F, H
+import ir_heif
 from ir_files import patiently, read_json, write_json
 
 # filter tag -> (label, RAW white balance choice in Clean/Develop, look family)
@@ -538,7 +539,7 @@ def list_media(folder):
 
 
 def pair_up(files):
-    """[(main file, twin or None)]: a RAW with its same-named JPEG is one photo."""
+    """[(main file, twin or None)]: a RAW with its same-named JPEG (or HIF) is one photo."""
     by = {}
     for f in files:
         by.setdefault(f.stem.lower(), []).append(f)
@@ -546,13 +547,18 @@ def pair_up(files):
     for f in files:
         grp = by[f.stem.lower()]
         raws = [g for g in grp if g.suffix.lower() in F.RAW_EXT]
-        jpgs = [g for g in grp if g.suffix.lower() in F.JPEG_EXT]
+        jpgs = [g for g in grp if g.suffix.lower() in F.JPEG_EXT | ir_heif.EXTS]
         if raws and jpgs and len(grp) == 2:
             if f is raws[0]:
                 out.append((f, jpgs[0]))
             continue                                       # the JPEG twin goes with its RAW
         out.append((f, None))
     return out
+
+
+def twin_kind(twin):
+    """What the photo beside a RAW is called on its thumbnail: JPG, HIF..."""
+    return "JPG" if twin.suffix.lower() in F.JPEG_EXT else twin.suffix[1:].upper()
 
 
 # ================================================================ SD-card import

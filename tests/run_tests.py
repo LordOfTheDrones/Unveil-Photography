@@ -394,6 +394,111 @@ def _():
     assert all(p.read_bytes() == b for p, b in keep.items()), "a photo was changed"
 
 
+@check("HEIC and HIF photos: upright, right colours, Canon's HDR at ordinary brightness, and their camera data")
+def _():
+    import importlib.util
+    import struct
+    import ir_export as E
+    import ir_heif as I
+    import ir_meta
+    from unveil import batch as BT
+    from unveil import library as LB
+    from unveil import review_util as RU
+    d = TMP / "heif"
+    d.mkdir()
+    # without the library: says what to do, and nothing else breaks
+    keep = sys.modules.get("pillow_heif")
+    sys.modules["pillow_heif"] = None
+    try:
+        (d / "none.HEIC").write_bytes(b"x")
+        for read in (lambda: C.load_photo(d / "none.HEIC"), lambda: RU.load_rgb(d / "none.HEIC", 300)):
+            try:
+                read()
+                raise AssertionError("no error")
+            except ValueError as e:
+                assert "nstall" in str(e), e
+    finally:
+        sys.modules.pop("pillow_heif")
+        if keep is not None:
+            sys.modules["pillow_heif"] = keep
+    (d / "none.HEIC").unlink()
+    assert {p.suffix for p, _t in LB.pair_up([Path("A.CR3"), Path("A.HIF"), Path("B.HIF")])} == {".CR3", ".HIF"}
+    assert LB.pair_up([Path("A.CR3"), Path("A.HIF")]) == [(Path("A.CR3"), Path("A.HIF"))]
+    assert LB.twin_kind(Path("A.HIF")) == "HIF" and LB.twin_kind(Path("A.jpeg")) == "JPG"
+    if importlib.util.find_spec("pillow_heif") is None:
+        raise _Skip("pillow-heif isn't installed")
+    import pillow_heif as P
+    if not P.libheif_info()["HEIF"]:
+        raise _Skip("this pillow-heif can't write test photos")
+
+    def save(name, img, **how):
+        kind = "RGB" if img.dtype == np.uint8 else "RGB;16"
+        P.encode(kind, img.shape[1::-1], np.ascontiguousarray(img).tobytes(), str(d / name), **{"quality": -1, "chroma": 444, **how})
+        return d / name
+
+    # taken in portrait: the file says twice how to turn it (to HEIC programs, and in the EXIF), and it is turned once
+    tags = E.exif_block([(0x010F, 2, 6, b"Canon\0"), (0x0110, 2, 15, b"Canon EOS R6m2\0"), (0x0112, 3, 1, struct.pack("<H", 6))],
+                        [(0x8827, 3, 1, struct.pack("<H", 400))])
+    pic = scene(600, 400, 5)
+    f = save("plain.HEIC", pic, exif=tags)
+    img, info = C.load_photo(f)
+    pic = cv2.rotate(pic, cv2.ROTATE_90_CLOCKWISE)
+    assert img.dtype == np.uint8 and img.shape == pic.shape and cv2.absdiff(img, pic).max() <= 3 and info["kind"] == "image", (img.shape, img.dtype)
+    m = ir_meta.read(f)
+    assert m["camera"] == "Canon EOS R6m2" and m["iso"] == 400 and m["orientation"] == 1 == C.exif_orientation(f), m
+    small = RU.load_rgb(f, 150)
+    assert small.shape == (150, 100, 3) and small.dtype == np.uint8
+    assert F.load_grey(f, 300).shape == (300, 200)
+    assert f in LB.list_photos(d)
+
+    # 10 bits: white stays white
+    ramp = np.repeat(np.repeat(np.linspace(0, 65535, 64).astype(np.uint16)[None], 16, 0), 4, 1)[..., None].repeat(3, 2)
+    got = C.load_photo(save("ten.hif", ramp))[0]
+    assert got.dtype == np.uint16 and got.max() == 65535 and np.abs(got.astype(int) - ramp).max() < 300
+
+    # Canon's HDR: brightness in nits, BT.2020 colours
+    def hdr(light):                          # linear sRGB colours, 1 = 203 nits
+        x = np.maximum(light @ np.linalg.solve(I._to_xyz(I._XYZ[9]), I._to_xyz(I._XYZ[1])).T, 0) * 203 / 10000
+        y = x ** (2610 / 16384)
+        return (((3424 / 4096 + 2413 / 128 * y) / (1 + 2392 / 128 * y)) ** (2523 / 32) * 65535 + 0.5).astype(np.uint16)
+    cols = np.array([(0.1, 0.1, 0.1), (0.5, 0.5, 0.5), (0.4, 0.3, 0.15), (1, 1, 1), (2, 2, 2), (4.9, 4.9, 4.9), (4, 2, 1)], float)
+    f = save("CANON.HIF", hdr(np.repeat(np.repeat(cols[None], 32, 0), 32, 1)), color_primaries=9, transfer_characteristics=16,
+             matrix_coefficients=9, full_range_flag=1)
+    img, info = C.load_photo(f)
+    assert info["hdr"] and info["bits"] == 10 and img.dtype == np.uint16
+    got = I._srgb_light()[img[16, 16::32]]
+    assert np.abs(got[:3] - cols[:3]).max() < 0.01, got
+    assert (np.diff(got[[1, 3, 4, 5], 1]) > 0.02).all() and got[5].min() > 0.99, "lights keep their detail"
+    assert np.abs(got[6] / got[6].max() - (1, 0.5, 0.25)).max() < 0.03, "lights keep their colour"
+    assert abs(float(I.to_srgb(np.full((4, 4, 3), 49151, np.uint16), {"nclx_profile": {"transfer_characteristics": 18, "color_primaries": 9}}).mean())
+               / 65535 - 0.907) < 0.01, "HLG: 75% is white"
+
+    # a phone's wider colours, by its profile
+    def s15(*v):
+        return b"".join(struct.pack(">i", round(x * 65536)) for x in v)
+    parts = {b"rXYZ": b"XYZ " + bytes(4) + s15(.51512, .24120, -.00105), b"gXYZ": b"XYZ " + bytes(4) + s15(.29198, .69225, .04189),
+             b"bXYZ": b"XYZ " + bytes(4) + s15(.15710, .06657, .78407),
+             b"rTRC": b"para" + bytes(4) + struct.pack(">HH", 3, 0) + s15(2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045)}
+    table, data, at = b"", b"", 132 + 12 * len(parts)
+    for k, v in parts.items():
+        table, data = table + struct.pack(">4sII", k, at + len(data), len(v)), data + v
+    icc = bytes(128) + struct.pack(">I", len(parts)) + table + data
+    grey_red = np.zeros((2, 2, 3), np.uint8) + np.uint8([[[128, 128, 128], [200, 100, 100]]])
+    out = I.to_srgb(grey_red, {"icc_profile": icc})[0] / 257
+    assert np.abs(out[0] - 128).max() < 1 and out[1][0] > 210 and out[1][1] < 97, out
+    assert I.to_srgb(grey_red, {"icc_profile": b"nonsense"}) is grey_red
+
+    # develop and save one; a damaged one says so
+    done = BT.develop_one(f, {"params": dict(C.default_params(), exposure=0.5), "steps": []}, d / "done.tif")
+    assert done and cv2.imread(str(d / "done.tif"), -1).shape[:2] == img.shape[:2]
+    (d / "cut.hif").write_bytes(f.read_bytes()[:300])
+    try:
+        C.load_photo(d / "cut.hif")
+        raise AssertionError("no error")
+    except ValueError as e:
+        assert "cut.hif" in str(e), e
+
+
 @check("keywords and stars inside CR3 and HEIC, and stars from other programs; taking them away sticks and changes no photo")
 def _():
     import struct
