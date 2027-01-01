@@ -48,6 +48,16 @@ class Photos(private val context: Context) {
         return file
     }
 
+    /** Whether this is a file with edits (a zip file) and not a photo. */
+    fun holdsEdits(uri: Uri): Boolean = (context.contentResolver.openInputStream(uri) ?: error("The file can't be read")).use {
+        it.read() == 'P'.code && it.read() == 'K'.code && it.read() == 3 && it.read() == 4
+    }
+
+    /** Copy a file with edits into the app; the open photo's copy stays. */
+    fun copyEdits(uri: Uri): File = File(context.cacheDir, "taken.unveil").also { file ->
+        (context.contentResolver.openInputStream(uri) ?: error("The file can't be read")).use { from -> file.outputStream().use { from.copyTo(it) } }
+    }
+
     /** Ask Android to let the app open this photo again later; false when it isn't that kind of link. */
     fun keepAccess(uri: Uri): Boolean = uri.scheme == "file" || runCatching {
         context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -86,26 +96,34 @@ class Photos(private val context: Context) {
 
     // ---- out
     /** Put a finished JPEG in Pictures/Unveil, where the gallery finds it. */
-    fun publish(jpeg: File, name: String): Uri {
+    fun publish(jpeg: File, name: String) =
+        publish(jpeg, name, "image/jpeg", "Pictures/Unveil", MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+
+    /** Put a file with edits in Download/Unveil, where a PC finds it over a cable. */
+    fun publishEdits(file: File, name: String) =
+        publish(file, name, EDITS, "Download/Unveil", MediaStore.Downloads.EXTERNAL_CONTENT_URI)
+
+    private fun publish(file: File, name: String, type: String, folder: String, collection: Uri): Uri {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, name)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Unveil")
-            put(MediaStore.Images.Media.IS_PENDING, 1)               // other apps see it once it is complete
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, type)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)               // other apps see it once it is complete
         }
-        val to = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("Android has no place for the photo")
+        val to = resolver.insert(collection, values) ?: error("Android has no place for the file")
         try {
-            (resolver.openOutputStream(to) ?: error("The photo can't be written")).use { out -> jpeg.inputStream().use { it.copyTo(out) } }
+            (resolver.openOutputStream(to) ?: error("The file can't be written")).use { out -> file.inputStream().use { it.copyTo(out) } }
         } catch (e: Throwable) {
             resolver.delete(to, null, null)
             throw e
         }
-        resolver.update(to, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+        resolver.update(to, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
         return to
     }
 
     companion object {
         private const val MOST = 60
+        const val EDITS = "application/octet-stream"
     }
 }
