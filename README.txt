@@ -23,6 +23,21 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.51.1
+  Clean: Stop works at once, a log with pictures, and no sleep while it works
+  - Stop ends the photos in progress straight away. Before, it could go on for as long as two whole
+    rounds of photos, and those were saved without being counted. Now each photo is either finished,
+    counted and remembered, or not touched at all and cleaned again next time. A photo that is just
+    being saved is still finished, which takes a few seconds at most.
+  - The Log page shows the photos themselves: which are being cleaned now, what is being done to them
+    and how far they are, and below those what was done to each finished photo, or why it couldn't be
+    cleaned. Click a finished photo to see its cleaned copy large; click it again to follow the work.
+    Show the full log has every line as text, as before.
+  - Options > Keep the computer awake while cleaning: the computer doesn't go to sleep by itself until
+    the photos are done. It is on to begin with. On Windows the screen may still go dark; on Linux it
+    stays on. While a folder is watched it only counts when a photo is being cleaned.
+  - The diagnostics log ends with how many photos were done and whether it was stopped.
+
 New in 1.51
   Take your edits from the phone to the PC, and back
   - Save edit file puts the edit of a photo in a small file that ends in .unveil, with its masks. On the PC the button is in

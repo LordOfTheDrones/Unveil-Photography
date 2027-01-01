@@ -74,6 +74,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import cv2
@@ -142,6 +143,46 @@ def _discard(part):
             os.remove(str(part))
     except OSError:
         pass
+
+
+class Stopped(BaseException):
+    """The photo being cleaned was given up, because the user pressed Stop. (Not an Exception, so that
+    nothing takes it for a photo that can't be read.)"""
+
+
+class _Now(threading.local):
+    """What this thread is cleaning for: how it hears of Stop, and whom it tells how far it is."""
+    stop = None                                     # () -> True once Stop was pressed
+    tell = None                                     # (what it does, part done 0..1)
+    gate = None                                     # cleaning processes: shared [stop pressed, photos that began to save]
+    told = None                                     # what it was told last
+    saving = False                                  # from here on the photo is finished whatever happens
+
+
+_NOW = _Now()
+
+
+def got_to(what, part, always=False):
+    """A photo or video being cleaned got this far. Gives it up here if Stop was pressed, unless it is
+    being saved already (always: even then, for the frames of a video)."""
+    if _NOW.stop is not None and (always or not _NOW.saving) and _NOW.stop():
+        raise Stopped
+    now = (what, round(part, 2))                    # (not every frame of a video)
+    if _NOW.tell is not None and now != _NOW.told:
+        _NOW.told = now
+        _NOW.tell(what, part)
+
+
+def _may_save():
+    """Call before the first file of a photo gets its final name: from here on nothing stops it, so a photo
+    has all its files (with their metadata) or none."""
+    got_to("saving", 0.9)
+    if _NOW.gate is not None and not _NOW.saving:
+        with _NOW.gate.get_lock():                  # (whoever ends the processes waits for those counted here)
+            if _NOW.gate[0]:
+                raise Stopped
+            _NOW.gate[1] += 1
+    _NOW.saving = True
 
 
 def save_rgb(path, rgb, info, quality):
@@ -1401,6 +1442,11 @@ class DiagLog:
             rec.update(diag)
         self.write(rec)
 
+    def end(self, done, total, stopped):
+        import datetime
+        self.write({"record": "end", "at": datetime.datetime.now().strftime("%Y%m%d-%H%M%S"), "done": done, "total": total,
+                    "stopped": bool(stopped)})
+
     def close(self):
         try:
             self.fh.close()
@@ -1972,7 +2018,10 @@ def fix_video(f, maps, args, out_dir):
     label = display_name(f, args)
     n, fps, w, h = video_info(f)
     print(f"  {label}: {w}x{h}, {n} frames @ {fps:.2f} fps - learning hot pixels...")
-    samples = [fr for _, fr in sample_video_frames(f, args.video_samples)]
+    samples = []
+    for _, fr in sample_video_frames(f, args.video_samples):
+        got_to("hot pixels", 0.15 * len(samples) / max(1, args.video_samples))
+        samples.append(fr)
     if not samples:
         print(f"  {label}: skipped (no readable frames)")
         return None
@@ -1998,6 +2047,7 @@ def fix_video(f, maps, args, out_dir):
     dst = out_dir / expected_output(f, args, out_dir).name
     part = _partial(dst)
     if n_defects == 0:                              # nothing to fix: keep the original, untouched
+        _may_save()
         shutil.copy2(f, part)
         _finish(part, dst)
         print(f"  {label}: no hot pixels found - copied unchanged -> {dst.name}")
@@ -2014,6 +2064,7 @@ def fix_video(f, maps, args, out_dir):
     print(f"  {label}: {n_defects} hot pixels found - cleaning {n} frames...")
 
     ff = _ffmpeg()
+    _may_save()                                      # (it can still be stopped, but tidies up after itself)
     import tempfile
     tmp_dir = Path(tempfile.mkdtemp(prefix="hotpixel_"))   # scratch space, not the output folder
     tmp = tmp_dir / f"video{f.suffix.lower() if f.suffix.lower() in ('.avi', '.mkv') else '.mp4'}"
@@ -2034,18 +2085,31 @@ def fix_video(f, maps, args, out_dir):
     windows = _mask_windows(mask > 0, args.radius + 4)     # same windows for every frame
     cap = cv2.VideoCapture(str(f))
     done, step = 0, max(1, n // 10)
-    while True:
-        ok, fr = cap.read()
-        if not ok:
-            break
-        if fr.shape[:2] != (h, w):
-            fr = cv2.resize(fr, (w, h))
-        if windows:
-            fr = inpaint_windows(fr, mask, args.radius, windows)
-        write(np.ascontiguousarray(fr).tobytes())
-        done += 1
-        if done % step == 0:
-            print(f"    {done}/{n} frames", end="\r", flush=True)
+    try:
+        while True:
+            got_to("frames", 0.15 + 0.8 * min(1.0, done / max(1, n)), always=True)
+            ok, fr = cap.read()
+            if not ok:
+                break
+            if fr.shape[:2] != (h, w):
+                fr = cv2.resize(fr, (w, h))
+            if windows:
+                fr = inpaint_windows(fr, mask, args.radius, windows)
+            write(np.ascontiguousarray(fr).tobytes())
+            done += 1
+            if done % step == 0:
+                print(f"    {done}/{n} frames", end="\r", flush=True)
+    except Stopped:
+        cap.release()
+        if ff:
+            proc.kill()
+            proc.stdin.close()
+            proc.wait()
+        else:
+            vw.release()
+            _discard(part)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
     cap.release()
     print(" " * 40, end="\r")
 
@@ -2553,7 +2617,7 @@ def outputs_renamed(moved):
         History(d).renamed(names)
 
 
-def split_done(files, args, out_dir, history=None):
+def split_done(files, args, out_dir, history=None, go_on=iter):
     """(to_do, already_done). A file counts as already cleaned when the history
     knows its content and that cleaned copy still exists, or when a cleaned
     copy sits exactly where this run would write it (older runs without a
@@ -2562,7 +2626,7 @@ def split_done(files, args, out_dir, history=None):
     give_own_names(files, args, out_dir)
     todo, done = [], []
     only = {}
-    for f in files:
+    for f in go_on(files):
         missing = missing_outputs(f, args, out_dir, history)
         if not missing:
             done.append(f)
@@ -2592,6 +2656,8 @@ def is_inside(path, folder):
 
 def fix_one(f, maps, args, out_dir):
     """Clean one file; returns the output path (or None if skipped)."""
+    _NOW.saving, _NOW.told = False, None
+    got_to("reading", 0.0)
     label = display_name(f, args)
     out_dir = output_dir_for(f, args, out_dir)
     if is_video(f):
@@ -2606,6 +2672,7 @@ def fix_one(f, maps, args, out_dir):
         print(f"  {label}: skipped ({plain_reason(e, f)})")
         return None
 
+    got_to("hot pixels", 0.2)
     if kind == "raw":
         fr = obj
         m = maps.get(fr.key)
@@ -2628,6 +2695,7 @@ def fix_one(f, maps, args, out_dir):
                 dg = diag_raw(fr, m, args, f)
             except Exception as e:
                 dg = {"kind": "raw", "diag_error": str(e)}
+        got_to("hot pixels", 0.35)
         repair_raw(fr, mask)
         import ir_fixes as FX
         todo = FX.of(args, f)
@@ -2641,35 +2709,53 @@ def fix_one(f, maps, args, out_dir):
         fmts = getattr(args, "only_formats", {}).get(str(f)) or raw_formats(args)
         names = {p.suffix.lstrip("."): p.name for p in expected_outputs(f, args, out_dir)}
         outputs, notes = [], []
-        if "dng" in fmts:                           # stays raw: only the hot pixels are changed
-            dst = out_dir / names["dng"]
-            write_dng(dst, fr, f, resolve_wb(fr.raw, parse_raw_wb(getattr(args, "raw_wb", "as-shot"))))
-            if copy_metadata(f, dst, keep_orientation=True):
-                notes.append("metadata")
-            outputs.append(dst)
         rendered = [x for x in fmts if x != "dng"]
-        if rendered:
-            if args.nr > 0:
-                clamp_impulses(fr.mosaic)              # kill single-photosite noise spikes
-            bps = 16 if any(x in ("tif", "png") for x in rendered) else 8
-            out = fr.render(bps, args)
-            b = args.raw_border                     # sensor edge rows/cols are much noisier;
-            if b > 0 and min(out.shape[:2]) > 4 * b:    # the camera crops them from its JPEGs too
-                out = np.ascontiguousarray(out[b:-b, b:-b])
-            fixed.append(FX.take_hotspot(out, todo, args))
-            if dg is not None:
-                dg["hotspot_fix"] = fixed[-1] or None
-            if args.nr > 0 or args.nr_chroma > 0:
-                if getattr(args, "nr_method", "pyramid") == "nlm":
-                    out = denoise_hq(out, args.nr, args.nr_chroma)
-                else:
-                    out = denoise(out, args.nr, args.nr_chroma)
-            for x in rendered:
-                dst = out_dir / names[x]
-                save_rgb(dst, out, None, args.quality)
-                if copy_metadata(f, dst):
-                    notes.append("metadata")
-                outputs.append(dst)
+        wait = None
+
+        def finish_dng():
+            _finish(wait, dng)
+            if copy_metadata(f, dng, keep_orientation=True):
+                notes.append("metadata")
+            outputs.append(dng)
+        if "dng" in fmts:                           # stays raw: only the hot pixels are changed
+            dng = out_dir / names["dng"]
+            if not rendered:
+                _may_save()
+            wait = _partial(dng)                    # (gets its name when the picture is ready too)
+            write_dng(wait, fr, f, resolve_wb(fr.raw, parse_raw_wb(getattr(args, "raw_wb", "as-shot"))))
+            if not rendered:
+                finish_dng()
+        try:
+            if rendered:
+                if args.nr > 0:
+                    clamp_impulses(fr.mosaic)              # kill single-photosite noise spikes
+                got_to("colours", 0.45)
+                bps = 16 if any(x in ("tif", "png") for x in rendered) else 8
+                out = fr.render(bps, args)
+                b = args.raw_border                     # sensor edge rows/cols are much noisier;
+                if b > 0 and min(out.shape[:2]) > 4 * b:    # the camera crops them from its JPEGs too
+                    out = np.ascontiguousarray(out[b:-b, b:-b])
+                fixed.append(FX.take_hotspot(out, todo, args))
+                if dg is not None:
+                    dg["hotspot_fix"] = fixed[-1] or None
+                got_to("noise", 0.6)
+                if args.nr > 0 or args.nr_chroma > 0:
+                    if getattr(args, "nr_method", "pyramid") == "nlm":
+                        out = denoise_hq(out, args.nr, args.nr_chroma, lambda p: got_to("noise", 0.6 + 0.3 * p))
+                    else:
+                        out = denoise(out, args.nr, args.nr_chroma)
+                _may_save()
+                if wait:
+                    finish_dng()
+                for x in rendered:
+                    dst = out_dir / names[x]
+                    save_rgb(dst, out, None, args.quality)
+                    if copy_metadata(f, dst):
+                        notes.append("metadata")
+                    outputs.append(dst)
+        finally:
+            if wait:
+                _discard(wait)
         fr.close()
         n = int(mask.sum())
         dst = outputs
@@ -2698,6 +2784,7 @@ def fix_one(f, maps, args, out_dir):
                 dg = diag_rgb(rgb, m, args, f)
             except Exception as e:
                 dg = {"kind": "image", "diag_error": str(e)}
+        got_to("hot pixels", 0.5)
         out, mask = repair_rgb(rgb, core, args.grow, args.radius, args.reach)
         if dg is not None:
             diag_rgb_after(dg, out)
@@ -2708,6 +2795,7 @@ def fix_one(f, maps, args, out_dir):
         if is_raw(f):                               # non-Bayer raw (e.g. X-Trans): no DNG, one image
             img_fmts = [x for x in raw_formats(args) if x != "dng"] or ["tif"]
             dst = dst.with_suffix(f".{img_fmts[0]}")
+        _may_save()
         save_rgb(dst, out, info, args.quality)
         meta_note = " (+metadata)" if is_raw(f) and copy_metadata(f, dst) else ""
         n = int(core.sum())
@@ -2776,7 +2864,10 @@ def auto_workers(files, cores=None):
 _W = {}
 
 
-def _worker_init(maps, args, out_dir, threads=1):
+def _worker_init(maps, args, out_dir, threads=1, gate=None, steps=None):
+    if gate is not None:
+        _NOW.gate, _NOW.stop = gate, lambda: bool(gate.get_obj()[0])
+        _NOW.tell = lambda what, part: steps.put((_W.get("file"), what, part))
     _W.update(maps=maps, args=args, out_dir=out_dir)
     global ARGS
     ARGS = args
@@ -2785,73 +2876,120 @@ def _worker_init(maps, args, out_dir, threads=1):
 
 
 def _worker_run(f):
-    """Process one file in a worker; returns (path, ok, captured log text)."""
+    """Process one file in a worker; returns (path, ok, captured log text, seconds,
+    files made, diagnostics, whether it got as far as saving). ok None: given up because of Stop."""
     import io
     import contextlib
     import time as _t
     t0 = _t.time()
     buf = io.StringIO()
     ok, dst = True, None
+    _W["file"], _NOW.saving = f, False
     _diag_take()
     try:
         with contextlib.redirect_stdout(buf):
             dst = fix_one(f, _W["maps"], _W["args"], _W["out_dir"])
             ok = bool(dst)
+    except Stopped:
+        ok = None
     except Exception as e:
         buf.write(f"  {f.name}: failed ({plain_reason(e, f)})\n")
         ok = False
     dsts = [str(p) for p in (dst if isinstance(dst, list) else [dst] if dst else [])]
-    return f, ok, buf.getvalue(), _t.time() - t0, dsts, _diag_take()
+    return f, ok, buf.getvalue(), _t.time() - t0, dsts, _diag_take(), _NOW.saving
 
 
 def process_files(files, maps, args, out_dir, workers=None, on_event=None, cancel=None):
     """Clean a list of files, in parallel when worthwhile.
-    on_event(kind, payload) receives ("start", total), ("file", (done, total, path, ok, text))
-    and ("end", (done, total, cancelled)). cancel: a threading.Event-like object."""
-    import concurrent.futures as cf
+    on_event(kind, payload) receives ("start", total), ("step", (path, what it is doing, part done 0..1)),
+    ("file", (done, total, path, ok, text, seconds, files made, diagnostics)) and ("end", (done, total, cancelled)).
+    cancel: a threading.Event-like object. Once it is set, photos in progress are given up at once; only
+    those already being saved are finished, and they count."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     files = list(files)
     give_own_names(files, args, out_dir)
-    total = len(files)
+    total, done = len(files), 0
     emit = on_event or (lambda kind, p: print(p[4], end="") if kind == "file" else None)
+    stopped = lambda: cancel is not None and cancel.is_set()
     emit("start", total)
     n, threads = plan_cores(files, workers or getattr(args, "workers", 0), getattr(args, "cpu_cores", 0))
-    done = 0
+
+    def take(result):
+        """Report a photo that is ready. Returns whether it had begun to save."""
+        nonlocal done
+        f, ok, text, secs, dst, dg, saving = result
+        if ok is not None:
+            done += 1
+            emit("file", (done, total, f, ok, text, secs, dst, dg))
+        return saving
     if n <= 1:
         keep = THREADS[0], cv2.getNumThreads()
         _worker_init(maps, args, out_dir, threads)
-        for f in files:
-            if cancel is not None and cancel.is_set():
-                break
-            f, ok, text, secs, dst, dg = _worker_run(f)
-            done += 1
-            emit("file", (done, total, f, ok, text, secs, dst, dg))
-        THREADS[0] = keep[0]
-        cv2.setNumThreads(keep[1])
-    else:
-        import multiprocessing as mp
-        # "spawn" starts each worker fresh (Windows always does this). Forking a
-        # process whose OpenCV thread pool is already running can deadlock.
-        with cf.ProcessPoolExecutor(max_workers=n, initializer=_worker_init, initargs=(maps, args, out_dir, threads),
-                                    mp_context=mp.get_context("spawn")) as ex:
-            pending = {ex.submit(_worker_run, f) for f in files}
-            try:
-                while pending:
-                    finished, pending = cf.wait(pending, timeout=0.5, return_when=cf.FIRST_COMPLETED)
-                    for fut in finished:
-                        f, ok, text, secs, dst, dg = fut.result()
-                        done += 1
-                        emit("file", (done, total, f, ok, text, secs, dst, dg))
-                    if cancel is not None and cancel.is_set():
-                        for p in pending:
-                            p.cancel()
-                        break
-            finally:
-                ex.shutdown(wait=True, cancel_futures=True)
-    cancelled = cancel is not None and cancel.is_set()
-    emit("end", (done, total, cancelled))
+        _NOW.stop, _NOW.tell = stopped, lambda what, part: emit("step", (_W["file"], what, part))
+        try:
+            for f in files:
+                if stopped():
+                    break
+                take(_worker_run(f))
+        finally:
+            _NOW.stop = _NOW.tell = None
+            THREADS[0] = keep[0]
+            cv2.setNumThreads(keep[1])
+    elif not stopped():
+        _in_processes(files, (maps, args, out_dir, threads), n, take, emit, stopped)
+    emit("end", (done, total, stopped() and done < total))
     return done
+
+
+def _in_processes(files, what, n, take, emit, stopped):
+    """process_files' work on n photos at once, each in a process of its own."""
+    import concurrent.futures as cf
+    import multiprocessing as mp
+    # "spawn" starts each worker fresh (Windows always does this). Forking a
+    # process whose OpenCV thread pool is already running can deadlock.
+    ctx = mp.get_context("spawn")
+    gate, steps = ctx.Array("i", 2), ctx.SimpleQueue()
+    ex = cf.ProcessPoolExecutor(max_workers=n, initializer=_worker_init, initargs=(*what, gate, steps), mp_context=ctx)
+    pending, saved, ready = set(), 0, set()
+
+    def look(wait):
+        nonlocal pending, saved
+        finished, pending = cf.wait(pending, timeout=wait, return_when=cf.FIRST_COMPLETED)
+        for fut in finished:
+            res = fut.result()
+            if res[1] is not None:
+                ready.add(res[0])
+            saved += bool(take(res))
+    try:
+        for f in files:
+            if stopped():
+                break
+            pending.add(ex.submit(_worker_run, f))
+        while pending and not stopped():
+            look(0.1)
+            while not steps.empty():
+                got = steps.get()
+                if got[0] not in ready:
+                    emit("step", got)
+        if stopped():
+            with gate.get_lock():                    # after this no photo begins to save
+                gate[0] = 1
+                begun = gate[1]
+            while pending and saved < begun:         # those that did are nearly ready, and count
+                look(0.1)
+            for p in list((ex._processes or {}).values()):
+                p.terminate()
+    finally:
+        ex.shutdown(wait=True, cancel_futures=True)
+    if stopped():
+        args, out_dir = what[1:3]
+        for f in files:
+            if f not in ready and is_raw(f):         # a DNG that waited for its picture
+                for p in expected_outputs(f, args, out_dir):
+                    if p.suffix == ".dng":
+                        _discard(_partial(p))
+                        _discard(_partial(_partial(p)))
 
 
 def do_fix(files, maps, args):
@@ -2899,10 +3037,13 @@ def do_fix(files, maps, args):
     sizes.save()
 
 
-def watch(args, maps, stop=None):
+def watch(args, maps, stop=None, on_event=None):
     """Poll a folder and clean each new image as soon as it has finished
     arriving (size unchanged between two polls). Runs until Ctrl+C, or until
-    `stop` (a threading.Event) is set."""
+    `stop` (a threading.Event) is set. on_event: as in process_files, "step" and "file"
+    (with the number cleaned so far, and 0 as the total)."""
+    import contextlib
+    import io
     import time
     folder, out_dir = Path(args.folder), Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2932,7 +3073,8 @@ def watch(args, maps, stop=None):
     handled = {}                                    # path -> (size, mtime) when last processed/failed
     if args.new_only:                               # ignore what is already there
         handled = dict(scan())
-    pending = {}
+    pending, count = {}, 0
+    emit = on_event or (lambda kind, p: None)
     print(f"Watching {folder} -> {out_dir}  (checking every {args.interval:g}s"
           + (", Ctrl+C to stop)" if stop is None else ")"))
     try:
@@ -2953,10 +3095,14 @@ def watch(args, maps, stop=None):
                     continue
                 pending.pop(p, None)
                 handled[p] = sig
+                said, t_file, dst = io.StringIO(), time.time(), None
+                _NOW.stop = stop.is_set if stop is not None else None
+                _NOW.tell = lambda what, part, p=p: emit("step", (p, what, part))
                 try:
                     _diag_take()
-                    t_file = time.time()
-                    dst = fix_one(p, maps, args, out_dir)
+                    with contextlib.redirect_stdout(said):
+                        dst = fix_one(p, maps, args, out_dir)
+                    print(said.getvalue(), end="")
                     if dlog:
                         dlog.file(p, args, bool(dst), time.time() - t_file, dst, _diag_take())
                     if not dst:
@@ -2964,8 +3110,16 @@ def watch(args, maps, stop=None):
                     else:
                         history.fps.pop(str(p), None)          # fingerprint the finished file
                         history.record(p, dst, hotspot=_spot_off(args, p))
+                except Stopped:
+                    break
                 except Exception as e:          # keep watching whatever happens
+                    said.write(f"  {p.name}: failed ({plain_reason(e, p)})\n")
                     print(f"  {p.name}: failed ({plain_reason(e, p)}); will retry if the file changes")
+                finally:
+                    _NOW.stop = _NOW.tell = None
+                count += bool(dst)
+                emit("file", (count, 0, p, bool(dst), said.getvalue(), time.time() - t_file,
+                              [str(d) for d in (dst if isinstance(dst, list) else [dst] if dst else [])], None))
             t_end = time.time() + args.interval
             while time.time() < t_end and not (stop is not None and stop.is_set()):
                 time.sleep(0.1)

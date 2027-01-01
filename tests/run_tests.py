@@ -13250,7 +13250,7 @@ def _():
         clean(output=str(d / "plain"), fix_hotspot=False)
         with gzip.open(next((d / "out").rglob("diagnostics_*.jsonl.gz")), "rt", encoding="utf-8") as fh:
             head, *recs = map(json.loads, fh)
-        recs = {Path(x["file"]).stem: x for x in recs}
+        recs = {Path(x["file"]).stem: x for x in recs if x["record"] == "file"}
         assert head["unveil_version"] == core.VERSION and head["fixes_on"] == {"hotspot": True, "light_leak": False}, head
         assert "of the nearest" in recs["near"]["hotspot_fix"] and recs["near"]["flat_field"] == name and recs["near"]["lens"] == "lens a"
         assert recs["clean"]["hotspot_fix"] is None and recs["clean"]["flat_field"] == name, "tried, but it didn't show"
@@ -14401,6 +14401,212 @@ def _():
     for password in ("", long[:-1]):
         assert not run("unlock", "locked", "wrong", password=password) and not (d / "wrong").exists()
     assert not run("unlock", "locked", "wrong", ours="0" * 64) and not (d / "wrong").exists()
+
+
+_STOP = r'''
+import gzip, json, sys
+from pathlib import Path
+prog, data, d = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+sys.path[:0] = [prog, prog + "/engine"]
+import ir_hotpixel_fix as H
+H.app_data_dir = lambda: data
+from unveil import cleaner_logic as CL
+
+def run(when, out):
+    r, got = CL.Runner(), []
+    def hear(x):
+        got.append(x)
+        if when(x):
+            r.stop.set()
+    r.q.put = hear
+    r._run(dict(CL.DEFAULTS, input=str(d / "in"), output=str(d / out), map="", skip_existing=False, find_training=False,
+                diagnostics=True), "fix")
+    made = sorted(p.name for p in (d / out).rglob("*.png"))
+    known = {Path(e["output"]).name for e in H.History(d / out).entries.values()}
+    return got, made, known, [v for k, v in got if k == "summary"][-1]
+
+if __name__ == "__main__":                       # (the processes that clean read this file too)
+    H.plan_cores = lambda *a, **k: (2, 1)
+    got, made, known, said = run(lambda x: x[0] == "photo" and x[1]["state"] == "done", "one")
+    assert 1 <= len(made) < 14 and set(made) == known and not any("partial" in m for m in made), (made, known, said)
+    assert said == f"Stopped after {len(made)} of 14 files.", said
+    assert {x["state"] for k, x in got if k == "photo"} == {"working", "done"}
+    with gzip.open(next((d / "one").rglob("diagnostics_*.jsonl.gz")), "rt", encoding="utf-8") as fh:
+        *_more, end = map(json.loads, fh)
+    assert end["record"] == "end" and end["stopped"] and (end["done"], end["total"]) == (len(made), 14), end
+    got, made, known, said = run(lambda x: False, "all")
+    assert len(made) == 14 and said.startswith("Finished 14 files"), said
+    H._in_processes = None                       # nothing may be started any more
+    got, made, known, said = run(lambda x: x[0] == "log" and "Cleaning 14 files" in str(x[1]), "none")
+    assert not made and not known and said == "Stopped before anything was cleaned.", (made, said)
+    print("all well")
+'''
+
+
+@check("clean: Stop ends the processes at once; every photo is counted and remembered, or leaves nothing")
+def _():
+    d = TMP / "clean_stop"
+    for x in ("in", "data"):
+        (d / x).mkdir(parents=True)
+    for i in range(14):
+        cv2.imwrite(str(d / "in" / f"p{i:02}.png"), scene(1500, 1000, seed=i))
+    (d / "stop.py").write_text(_STOP, encoding="utf-8")
+    r = subprocess.run([sys.executable, str(d / "stop.py"), str(HERE.parent), str(d / "data"), str(d)], capture_output=True, text=True, timeout=120)
+    assert "all well" in r.stdout, r.stdout[-600:] + r.stderr[-1500:]
+
+
+@check("clean: Stop between the steps of one photo or video leaves no file behind, but one that is being saved is finished")
+def _():
+    import threading
+    from unveil import cleaner_logic as CL
+    d = TMP / "clean_stop_one"
+    (d / "in").mkdir(parents=True)
+    _small_raw(d / "in" / "a.dng", np.full((420, 640, 3), 0.2, np.float32))
+    vw = cv2.VideoWriter(str(d / "v.avi"), cv2.VideoWriter_fourcc(*"MJPG"), 25, (320, 240))
+    for i in range(40):
+        fr = np.roll(scene(320, 240), i * 3, 1)
+        fr[100:102, 100:102] = 255
+        vw.write(fr)
+    vw.release()
+
+    def run(f, at, out):
+        s = dict(CL.DEFAULTS, input=str(d), output=str(d / out), map="", raw_format="TIFF + DNG (both)", fix_hotspot=False, fix_leaks=False)
+        args = CL.build_args(s, set_global=False)
+        stop, steps = threading.Event(), []
+
+        def hear(kind, p):
+            if kind == "step":
+                steps.append(p[1])
+                if p[1] == at:
+                    stop.set()
+        cores, H.plan_cores = H.plan_cores, lambda *a, **k: (1, 1)
+        try:
+            n = H.process_files([f], {}, args, d / out, on_event=hear, cancel=stop)
+        finally:
+            H.plan_cores = cores
+        assert H._NOW.stop is None and H._NOW.tell is None
+        return n, sorted(p.suffix for p in (d / out).rglob("*") if p.is_file()), steps
+    raw = d / "in" / "a.dng"
+    for at in ("hot pixels", "colours", "noise"):
+        got = run(raw, at, f"o {at}")
+        assert got[:2] == (0, []), (at, got)
+    n, made, steps = run(raw, "never", "o whole")
+    assert (n, made) == (1, [".dng", ".tif"]) and list(dict.fromkeys(steps)) == ["reading", "hot pixels", "colours", "noise", "saving"], (made, steps)
+    H._NOW.saving = True                                               # being saved: Stop doesn't count any more
+    H._NOW.stop = lambda: True
+    try:
+        H.got_to("saving", 0.9)
+        try:
+            H.got_to("frames", 0.5, always=True)
+            raise AssertionError("a video goes on after Stop")
+        except H.Stopped:
+            pass
+    finally:
+        H._NOW.saving, H._NOW.stop = False, None
+    import tempfile as tf
+    left = lambda: set(Path(tf.gettempdir()).glob("hotpixel_*"))  # noqa: E731
+    before = left()
+    got = run(d / "v.avi", "frames", "o video")
+    assert got[:2] == (0, []) and "frames" in got[2] and left() == before, got
+
+
+@check("clean: what is said about each photo is short and plain")
+def _():
+    from unveil import clean_words as CW
+    assert CW.result("  a.CR3: repaired 255 pixels, hotspot taken off, light leak of 10.2% taken out -> a.tif (+metadata)\n", True) == \
+        "255 hot pixels repaired, hotspot taken off, light leak of 10.2% taken out"
+    assert CW.result("  a.CR3: no map for raw_1x1, using per-image detection\n  a.CR3: repaired 1 pixels -> a.tif", True) == \
+        "1 hot pixel repaired, no hot-pixel map for this camera"
+    assert CW.result("  v.mp4: repaired 3 hot pixels in 40 frames -> v.mp4 (no audio - install ffmpeg to keep sound)", True) == \
+        "3 hot pixels repaired in 40 frames, without sound"
+    assert CW.result("  v.mp4: no hot pixels found - copied unchanged -> v.mp4", True) == "No hot pixels, copied as it is"
+    assert CW.result("  a.CR3: skipped (the file is damaged (cut off))", False) == "The file is damaged (cut off)"
+    assert CW.result("", False) and CW.result("", True) == "Cleaned"
+    assert CW.is_note("Hotspot: 1 photo needs it taken off.") and not CW.is_note("Free space on the output drive: 3 GB")
+
+
+@check("keep awake: each reason is let go on its own, and the screen only stays on for those that need it")
+def _():
+    from unveil import awake
+    asked, old = [], (awake._windows, awake._linux, dict(awake._WHY), awake._STATE["on"])
+    awake._windows = awake._linux = lambda on: asked.append(on)
+    awake._WHY.clear()
+    awake._STATE["on"] = ""
+    try:
+        awake.keep(True, "Cleaning photos", screen=False)
+        awake.keep(True, "Cleaning photos", screen=False)
+        awake.keep(True)
+        awake.keep(False)
+        awake.keep(False, "Cleaning photos")
+        awake.keep(False)
+        asked = [x for i, x in enumerate(asked) if i == 0 or x != asked[i - 1]]
+        now = [x for x in asked if x]
+        assert now == ["computer", "screen", "computer"] and asked[-1] == "", asked
+    finally:
+        awake._windows, awake._linux = old[:2]
+        awake._WHY.clear()
+        awake._WHY.update(old[2])
+        awake._STATE["on"] = old[3]
+
+
+@check("Clean tab: the log shows photos in progress first, then the finished ones, and the computer stays awake (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import awake
+    from unveil.app import MainWindow
+    d = TMP / "clean_log"
+    d.mkdir()
+    a, b = (str(d / n) for n in ("a.png", "b.png"))
+    for f in (a, b):
+        cv2.imwrite(f, scene(300, 200))
+    w = MainWindow()
+    c, asked, real = w.clean, [], awake.keep
+    awake.keep = lambda on, *_a, **_k: asked.append(bool(on))
+    work = lambda p, what, part: ("photo", {"path": p, "state": "working", "what": what, "part": part})  # noqa: E731
+    try:
+        assert c.awake_chk.isChecked() and c.settings()["keep_awake"]
+        c._set_running(True, "fix")
+        assert asked[-1] is True
+        for x in (work(a, "reading", 0.0), work(b, "reading", 0.0), work(a, "noise", 0.6), ("log", "Hotspot: 1 photo needs it taken off.")):
+            c.runner.q.put(x)
+        c._poll()
+        page, m = c.photos, c.photos.model
+        words = lambda: [m.data(m.index(i)) for i in range(m.rowCount())]  # noqa: E731
+        assert words() == ["a.png: Reducing noise", "b.png: Reading the photo"] and page.shown == a, words()
+        assert "1 photo needs" in page.note_lbl.text() and page.head.text() == "2 in progress"
+        c.runner.q.put(("photo", {"path": a, "state": "done", "text": "  a.png: repaired 4 pixels -> a.png", "seconds": 1.0, "made": [b]}))
+        c._poll()
+        assert words() == ["b.png: Reading the photo", "a.png: 4 hot pixels repaired"] and page.shown == b, words()
+        page._pick(m.index(1))
+        assert page.shown == a and page.caption.text() == "a.png: 4 hot pixels repaired"
+        page._pick(m.index(1))
+        assert page.shown == b and page.picked is None
+        c.awake_chk.setChecked(False)
+        assert asked[-1] is False
+        c.awake_chk.setChecked(True)
+        assert asked[-1] is True
+        c.runner.q.put(("done", "fix"))
+        c._poll()
+        assert words() == ["a.png: 4 hot pixels repaired"] and page.head.text() == "1 cleaned" and asked[-1] is False
+        page.resize(500, 500)
+        page.grab()
+        c._set_running(True, "estimate")
+        assert asked[-1] is False and page.stack.currentIndex() == 1 and m.rowCount() == 0
+        c._set_running(False)
+        c._set_running(True, "watch")
+        assert asked[-1] is False and page.stack.currentIndex() == 0
+        c.runner.q.put(work(a, "reading", 0.0))
+        c._poll()
+        assert asked[-1] is True
+        c._set_running(False)
+    finally:
+        awake.keep = real
+        w.close()
+        app.processEvents()
 
 
 def main():
