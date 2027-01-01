@@ -205,6 +205,26 @@ class OnPhoneTest {
             assertEquals(wide, it.getInt(1))
         }
         Log.i("UnveilTest", model.results.joinToString("; "))
+
+        // the edit as a file where a PC finds it, and from there back onto the photo
+        val masks = model.edit!!.masks.size
+        screen.runOnUiThread { model.note = null; model.saveEdits(false) }
+        settle("edit file")
+        val file = model.note!!.share
+        assertNotNull(model.note!!.text, file)
+        app.contentResolver.query(file!!, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)!!.use {
+            assertTrue(it.moveToFirst())
+            assertEquals("scene.unveil", it.getString(0))
+            assertEquals("Download/Unveil/", it.getString(1))
+        }
+        screen.runOnUiThread { model.reset() }
+        settle()
+        assertEquals(0, model.edit!!.masks.size)
+        screen.runOnUiThread { model.openFile(file) }
+        settle("edit file back")
+        assertEquals(masks, model.edit!!.masks.size)
+        assertEquals(wide, model.edit!!.width)
+        assertEquals(0.75f, model.edit!!.values["exposure"])
         screen.runOnUiThread { model.close() }
         settle("recent")
         assertEquals(1, model.recent.size)

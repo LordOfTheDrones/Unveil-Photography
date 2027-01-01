@@ -10,6 +10,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
 from . import develop_store as DS
+from . import edit_file as EF
 from . import edit_history as EH
 from . import library as LB
 from . import shortcuts as SC, smart_masks as SM
@@ -29,14 +30,17 @@ class EditsPart:
         return {"params": copy.deepcopy(self.params), "steps": copy.deepcopy(self.action_steps),
                 "action_label": self.action_label, "look": self.preset_box.currentText(),
                 "raw_wb": self.rawwb_box.currentText(), "engine": self.engine_box.currentText(),
-                "highlights": self.hl_box.currentText(), "trim": copy.deepcopy(self.trim())}
+                "highlights": self.hl_box.currentText(), "trim": copy.deepcopy(self.trim()), "kept": self.kept}
 
     def _apply_snapshot(self, d, path=None, reprep=True):
         """Put a saved edit back into the controls (no reload, no preview). path: the
         photo or video the edit belongs to (its own saved video cut comes back too)."""
+        if (d.get("kept") or {}).get("params"):    # an older Unveil had no use for these: perhaps this one has
+            d = EF.incoming(EF.outgoing(d), EF.PC)
         self.params = C.merge_params(copy.deepcopy(d.get("params") or {}))
         self.action_steps = copy.deepcopy(d.get("steps") or [])
         self.action_label = d.get("action_label", "")
+        self.kept = copy.deepcopy(d.get("kept"))
         if path is not None:
             if d.get("trim"):
                 self._trims[str(Path(path))] = list(d["trim"])

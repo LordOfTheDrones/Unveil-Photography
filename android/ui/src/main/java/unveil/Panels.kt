@@ -271,7 +271,7 @@ private fun Masks(model: Model, choices: Choices, edit: Edit) {
         OutlinedButton({ model.removeMask() }) { Text("Remove mask") }
         if (mask.shapes.any { it.at == model.shape }) OutlinedButton({ model.removeShape() }) { Text("Remove shape") }
         if (mask.smart.size + mask.shapes.size + mask.strokes > 1) mask.smart.forEach { s ->
-            OutlinedButton({ model.removeShape(s.at) }) { Text("Remove ${choices.smart.first { it.first == s.kind }.second.lowercase()}") }
+            OutlinedButton({ model.removeShape(s.at) }) { Text("Remove ${(choices.smart.find { it.first == s.kind }?.second ?: "found part").lowercase()}") }
         }
     }
 }

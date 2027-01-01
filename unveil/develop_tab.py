@@ -67,6 +67,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
         self.main = main
         self.params = C.default_params()
         self.action_steps, self.action_label = [], ""
+        self.kept = None                 # settings of an edit from a file that have no use here (edit_file.py)
         self.atn_actions, self.atn_path = [], ""
         self._pick_point = False         # the next click picks a single colour to change
         self._pick_skin = False          # the next click picks skin that the look leaves alone
@@ -374,6 +375,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                 self.params.update({k: neutral[k] for k in RETOUCH})
                 self.params["gamut"] = LB.gamut_for(tag)
                 self.params["mono_raw"], self.params["nr_method"] = False, "standard"
+                self.kept = None
                 self.sync_controls()
         raw_wb = self._raw_wb_value()
         how = self._decoding()
