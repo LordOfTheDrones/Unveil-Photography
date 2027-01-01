@@ -10667,6 +10667,12 @@ def _():
     # another photo's mask starts anew; an edit from before this has nothing to say
     there = SM.for_another_photo({"local": [a]})["local"][0]["shapes"][0]
     assert there == SM.new_shape("walls") and sh["mask"] == "x"
+    # an edit file takes along what is said about it, and the phone doesn't take it for something newer
+    from unveil import edit_file as EF
+    where, walls = SM.keep(where), SM.keep(out["walls"])
+    edit = EF.outgoing({"params": dict(C.default_params(), local=[
+        {"name": "Walls", "on": True, "soften": 0.2, "grow": 0.1, "color": 50, "color_hue": 20, "shapes": [dict(sh, mask=walls, doubts=where)]}])})
+    assert EF._mask_names(edit) == {where, walls} and EF.differs(edit, True) == ([], []), EF.differs(edit, True)
     SM.say_right(a)
     assert not SM.why(a) and not SM.places([a])
     assert SM.why({"shapes": [SM.took(sh, {"mask": "x", "unsure": 0.9})]}), "found again: not looked at yet"

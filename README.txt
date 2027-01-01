@@ -23,7 +23,7 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
-New in 1.53
+New in 1.54
   Unveil tells you which masks may be wrong (Develop > Masks)
   - After finding masks, those Unveil isn't sure about get a warning sign in the list. Pick one to
     read why, such as "about 65% of this mask is doubtful and may be plants".
