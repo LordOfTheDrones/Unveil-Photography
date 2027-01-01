@@ -137,7 +137,7 @@ class LibraryTab(QtWidgets.QWidget):
         self.show_box.setMaxVisibleItems(20)
         self.pair_chk = QtWidgets.QCheckBox("RAW+JPEG as one")
         self.pair_chk.setChecked(bool(core.load_state().get("library_pairs", True)))
-        self.pair_chk.setToolTip("A RAW and the JPEG the camera saved with it show as one photo; tags, "
+        self.pair_chk.setToolTip("A RAW and the JPEG or HIF the camera saved with it show as one photo; tags, "
                                  "ratings and labels go to both")
         self.ir_chk = QtWidgets.QCheckBox("Infrared thumbnails")
         self.ir_chk.setChecked(IT.enabled())
@@ -1005,7 +1005,7 @@ class LibraryTab(QtWidgets.QWidget):
         return color
 
     def _look(self, it, e):
-        name = e["path"].name + (" +JPG" if e["twin"] else "")
+        name = e["path"].name + (f" +{LB.twin_kind(e['twin'])}" if e["twin"] else "")
         bits = []
         if e["tag"]:
             bits.append(e["tag"].upper() if e["tag"] in ("uv", "vis") else e["tag"])
@@ -2280,6 +2280,11 @@ class LibraryTab(QtWidgets.QWidget):
         sel = self._selected()
         if not sel:
             return
+        cleanable = {f for e in sel for f in (e["path"], e["twin"]) if f and Path(f).suffix.lower() in core.CLEANABLE_EXTS}
+        if not cleanable:
+            self.status.emit("Clean can't be used on this kind of photo yet." if len(sel) == 1 else
+                             "Clean can't be used on these kinds of photos yet.")
+            return
         clean = self.main.clean
         base = clean.settings()
         if not base.get("output"):
@@ -2311,7 +2316,7 @@ class LibraryTab(QtWidgets.QWidget):
         def groups_now():
             groups = {}
             for e in sel:
-                files = [e["path"]] + ([e["twin"]] if e["twin"] else [])
+                files = [f for f in (e["path"], e["twin"]) if f in cleanable]
                 if raw_only.isChecked():
                     files = [f for f in files if H.is_raw(Path(f))]
                 if files:
@@ -2689,6 +2694,7 @@ class LibraryTab(QtWidgets.QWidget):
 
     def _queue_import(self, done, tag, msg):
         """The imported photos go to the Clean queue once their lens is known."""
+        done = [f for f in done if Path(f).suffix.lower() in core.CLEANABLE_EXTS]
         if done:
             clean = self.main.clean
             s = clean.settings()

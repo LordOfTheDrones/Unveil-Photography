@@ -38,6 +38,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import ir_heif
 from ir_files import read_json, write_text
 
 VERSION = 4
@@ -62,7 +63,7 @@ STRUCTURE_AT = 0.25       # contrast of large shapes that makes "no detail" mean
 
 JPEG_EXT = {".jpg", ".jpeg"}
 RAW_EXT = {".nef", ".nrw", ".dng", ".cr2", ".cr3", ".arw", ".orf", ".rw2", ".pef", ".raf"}
-OTHER_EXT = {".tif", ".tiff", ".png"}
+OTHER_EXT = {".tif", ".tiff", ".png"} | ir_heif.EXTS
 IMAGE_EXT = JPEG_EXT | RAW_EXT | OTHER_EXT
 
 
@@ -99,6 +100,8 @@ def load_grey(path, long_side=WORK_SIZE):
             img = _largest_preview_scan(p.read_bytes())
     elif ext in JPEG_EXT:
         img = _decode(np.fromfile(str(p), np.uint8), long_side)
+    elif ext in ir_heif.EXTS:
+        img = cv2.cvtColor(ir_heif.load(p, long_side)[0], cv2.COLOR_RGB2GRAY)
     else:
         img = cv2.imdecode(np.fromfile(str(p), np.uint8), cv2.IMREAD_ANYDEPTH | cv2.IMREAD_GRAYSCALE)
     if img is None:

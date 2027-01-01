@@ -15,6 +15,7 @@ import numpy as np
 
 from . import core
 from .core import C, F, H
+import ir_meta
 from ir_files import read_json, write_json
 
 FILE = "dust_maps.json"
@@ -59,6 +60,9 @@ def camera_model(path):
                             fh.seek(pos)
                         vals[tag] = s.split(b"\0")[0].decode("ascii", "ignore").strip()
                 return _join(vals.get(0x010F, ""), vals.get(0x0110, ""))
+            if head[4:8] == b"ftyp":                          # HEIC and HIF
+                m = ir_meta.read(path)
+                return _join(m.get("make") or "", m.get("model") or "")
         from PIL import Image
         with Image.open(path) as im:
             ex = im.getexif()

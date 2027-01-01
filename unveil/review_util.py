@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from .core import F, H
+import ir_heif
 
 VIDEO_EXTS = H.VIDEO_EXTS
 
@@ -64,6 +65,11 @@ def load_rgb(path, long_side):
         if s < 1:
             rgb = cv2.resize(rgb, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
         return rgb
+    if ext in ir_heif.EXTS:
+        rgb = ir_heif.load(p, long_side)[0]
+        if rgb.dtype != np.uint8:
+            rgb = cv2.convertScaleAbs(rgb, alpha=1 / 257)
+        return fit(rgb, long_side, long_side) if max(rgb.shape[:2]) > long_side else rgb
     buf = None
     if ext in F.RAW_EXT:
         b = F.raw_preview_bytes(p)

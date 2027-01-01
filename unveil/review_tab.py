@@ -15,6 +15,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import core
 from .core import F
+import ir_heif
 from ir_files import plain_reason
 from .widgets import (Bridge, COLORS, ElideLabel, FillSlider, PhotoCanvas, Section, ThumbCache, ThumbLoader, accent, bar,
                       bind_key, button, even, hbox, hint, np_to_qimage, photo_grid, photo_hub, scrolled, set_key_text,
@@ -390,7 +391,7 @@ class ReviewTab(QtWidgets.QWidget):
         for r in recs:                            # a JPEG shot together with a RAW: the same photo twice
             p = Path(r["src"])
             k = (str(p.parent).lower(), p.stem.lower())
-            r["_twin"] = p.suffix.lower() in F.JPEG_EXT and k in raws
+            r["_twin"] = p.suffix.lower() in F.JPEG_EXT | ir_heif.EXTS and k in raws
             # hidden when its RAW is listed for the same reason; decisions on the RAW apply to it too
             r["_hide"] = r["_twin"] and raw_flag.get(k) == (r["status"] in F.FLAGGED)
             if r["_twin"]:

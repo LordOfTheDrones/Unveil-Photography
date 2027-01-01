@@ -53,6 +53,7 @@ Unveil is free software under the GNU General Public License v3.0; see [LICENSE]
 - `unveil/world.npz`: coasts, lakes, borders and towns from [Natural Earth](https://www.naturalearthdata.com), public domain.
 - The detailed map, off until turned on, is loaded from [OpenStreetMap](https://www.openstreetmap.org/copyright), © OpenStreetMap contributors, available under the Open Database License.
 - The Python libraries in [requirements.txt](requirements.txt) are installed separately, each under its own licence. So is [isal](https://github.com/pycompression/python-isal) (PSF licence, with Intel's ISA-L, BSD licence), which makes saving TIFFs quicker and is optional.
+- HEIC and HIF photos are read by [pillow-heif](https://github.com/bigcat88/pillow_heif) (BSD-3-Clause), installed from PyPI. Its packages hold [libheif](https://github.com/strukturag/libheif) and [libde265](https://github.com/strukturag/libde265) (LGPL-3.0) and [x265](https://www.videolan.org/developers/x265.html) (GPL-2.0 or later), which fit Unveil's GPL-3.0.
 
 ## Credits
 

@@ -24,6 +24,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import ir_heif
 from ir_files import jpeg_cut_off, read_picture, write_failed, write_picture
 
 # ============================================================== tone curves
@@ -59,7 +60,7 @@ def luma(img):
 
 
 # ================================================================== loading
-IMAGE_EXTS = {".tif", ".tiff", ".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+IMAGE_EXTS = {".tif", ".tiff", ".jpg", ".jpeg", ".png", ".bmp", ".webp"} | ir_heif.EXTS
 
 
 RAW_HEADROOM = 4.0          # Develop renders RAW photos 2 stops darker, so nothing above white is lost
@@ -140,6 +141,9 @@ def load_photo(path, hotpixel_map=None, log=None, raw_wb="as-shot", headroom=1.0
         reached(4)
         info["kind"] = "raw"
         return out, info
+    if ir_heif.is_heif(path):
+        img, more = ir_heif.load(path)
+        return img, {**info, **more, "kind": "image"}
     img = read_picture(path, cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH | cv2.IMREAD_ANYCOLOR)
     if img is None:
         from PIL import Image
@@ -200,7 +204,10 @@ def raw_stats(fr, step=4):
 
 def exif_orientation(path):
     """EXIF Orientation (1-8) of a JPEG/TIFF/PNG, or 1. The camera stores portrait
-    photos sideways and sets this tag to say how to turn them."""
+    photos sideways and sets this tag to say how to turn them. HEIC photos come out upright
+    whatever it says."""
+    if ir_heif.is_heif(path):
+        return 1
     try:
         from PIL import Image
         with Image.open(path) as im:

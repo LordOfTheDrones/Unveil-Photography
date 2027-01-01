@@ -116,6 +116,8 @@ if [[ "$OFFLINE" != 1 ]]; then
         warn "    sudo dnf install python3.13 && PYTHON=python3.13 bash install.sh"
         exit 1
     fi
+    "$VPY" -m pip install --upgrade pillow-heif || \
+        warn "pillow-heif couldn't be installed, so HEIC and HIF photos won't open. Everything else works."
     "$VPY" -m pip uninstall -y opencv-python >/dev/null 2>&1 || true
     # isal saves TIFFs quicker; Unveil works without it
     "$VPY" -m pip install --quiet --upgrade --only-binary=:all: isal || echo "Note: isal has no build for this computer. Saving TIFFs takes a little longer."
@@ -169,18 +171,18 @@ case ":$PATH:" in *":$BIN:"*) ;; *) echo "Note: $BIN is not on your PATH; the me
 say "Check"
 "$VPY" - <<'PY'
 import importlib
-for name in ("PySide6", "numpy", "cv2", "rawpy", "PIL", "send2trash"):
+for name in ("PySide6", "numpy", "cv2", "rawpy", "PIL", "pillow_heif", "send2trash"):
     try:
         m = importlib.import_module(name)
-        print(f"  {name:8} ok  {getattr(m, '__version__', '')}")
+        print(f"  {name:11} ok  {getattr(m, '__version__', '')}")
     except Exception as e:
-        print(f"  {name:8} MISSING ({e})")
+        print(f"  {name:11} MISSING ({e})")
 PY
 "$VPY" - "$APP" <<'PY' || warn "Unveil's own modules didn't load - see the message above."
 import sys
 sys.path.insert(0, sys.argv[1])
 import unveil.core as core
-print(f"  Unveil   ok  {core.VERSION}  (settings in {core.data_dir()})")
+print(f"  Unveil      ok  {core.VERSION}  (settings in {core.data_dir()})")
 PY
 if command -v ffmpeg >/dev/null; then
     enc="$(ffmpeg -hide_banner -encoders 2>/dev/null || true)"
