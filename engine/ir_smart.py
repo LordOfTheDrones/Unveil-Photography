@@ -94,13 +94,17 @@ def find_sky(x, run):
     return redraw_edge(x, _up(cv2.GaussianBlur(m, (0, 0), 0.8), x))
 
 
-def find_subject(x, run):
-    """0..1 mask of what the photo is of."""
+def find_subject(x, run, doubts=None):
+    """0..1 mask of what the photo is of. doubts: a dict that gets "map" and "about", as in ir_parts."""
     y = run(SUBJECT_MODEL, {"input.1": _blob(balanced(x), 320)})[0].squeeze()
     lo, hi = float(y.min()), float(y.max())
     if hi < 0.3:                                           # nothing stands out
         return np.zeros(x.shape[:2], np.float32)
-    return snap_edge(x, _up((y - lo) / max(hi - lo, 1e-6), x))
+    y = (y - lo) / max(hi - lo, 1e-6)
+    if doubts is not None:                                 # neither on it nor beside it, and compared with its size
+        half = ((y > 0.15) & (y < 0.85)).astype(np.float32)
+        doubts["map"], doubts["about"] = half, {"subject": (min(1.0, float(half.sum() / max((y > 0.5).sum(), 1))), "")}
+    return snap_edge(x, _up(y, x))
 
 
 def look_at(x, run):
@@ -109,9 +113,10 @@ def look_at(x, run):
     return o[6] + _no_memory(), o[4], o[5]
 
 
-def find_object(x, seen, run, box=None, points=()):
+def find_object(x, seen, run, box=None, points=(), doubts=None):
     """0..1 mask of one thing. seen: look_at()'s answer. box: (x0, y0, x1, y1) around it, points:
-    [(x, y, 1 on it / 0 not part of it)], all as fractions of the photo."""
+    [(x, y, 1 on it / 0 not part of it)], all as fractions of the photo. doubts: as in find_subject,
+    from the mark that the model gives its own answer."""
     at, label = [], []
     if box is not None:
         at += [box[:2], box[2:]]
@@ -129,6 +134,8 @@ def find_object(x, seen, run, box=None, points=()):
         "dense_prompt_embeddings": dense, "high_res_features1": seen[1], "high_res_features2": seen[2]})
     # one answer when several clicks say what is meant, otherwise the likeliest of three
     best = 0 if box is None and len(at) > 1 else 1 + int(score[0, 1:].argmax())
+    if doubts is not None:
+        doubts["about"] = {"object": (min(max(1 - float(score[0, best]), 0.0), 1.0), "")}
     logits = cv2.resize(m[0, best], (x.shape[1], x.shape[0]), interpolation=cv2.INTER_CUBIC)
     return snap_edge(x, _sigmoid(logits))
 

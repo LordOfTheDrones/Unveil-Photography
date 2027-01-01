@@ -23,6 +23,16 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.53
+  Unveil tells you which masks may be wrong (Develop > Masks)
+  - After finding masks, those Unveil isn't sure about get a warning sign in the list. Pick one to
+    read why, such as "about 65% of this mask is doubtful and may be plants".
+  - "Show doubtful places" puts orange stripes on the places it isn't sure about. Take what is wrong
+    out with the brush, and its stripes go too. "This mask is right" takes the warning away.
+  - Subject, Background and Object masks are checked too, and masks found again on other photos.
+    "Develop selected" in the Library says how many photos have masks to check; the log has their names.
+  - It is an estimate: some marked masks are right, and a mask without a sign can still be wrong.
+
 New in 1.51
   Take your edits from the phone to the PC, and back
   - Save edit file puts the edit of a photo in a small file that ends in .unveil, with its masks. On the PC the button is in

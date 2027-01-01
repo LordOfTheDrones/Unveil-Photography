@@ -49,6 +49,7 @@ class MasksPart:
         for wdg in (self.inv_chk, self.range_ch_box, self.show_mask_chk, self.mask_look_btn, self.mask_preset_btn):
             wdg.setEnabled(enabled)
         self._show_mask_look(a)
+        self._mark_doubtful(a)
         if a is None:
             self.adj_lbl.setText("Add an adjustment, then draw its shape on the photo and move its sliders. "
                                  "Several can be combined." if not self._adjs() else "Pick an adjustment above.")

@@ -167,6 +167,8 @@ Lightcraft IR does these with AI models. To be decided separately: model size, l
 
 - [x] Object, subject, sky and background masks (Develop > Masks)
 - [x] Masks for every part of an outdoor photo: clear sky, clouds, plants, ground, walls, poles and wires, water, people, with the sky model Unveil already has (L, asked for by Nemo, 1.48)
+- [x] Mark the masks that may be wrong, with the doubtful places on the photo (M, asked for by Nemo, 1.53)
+- [ ] One click on a doubtful place to give it to another mask, such as from walls to plants (M)
 - [ ] The same masks in the Android app (M)
 - [ ] Split a part further: one tree from the next, a road from the path beside it, a fence from a house (M)
 - [ ] Follow wires where they cross trees and buildings, not only against the sky (M)

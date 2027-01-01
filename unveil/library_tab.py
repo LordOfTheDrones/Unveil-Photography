@@ -2525,12 +2525,14 @@ class LibraryTab(QtWidgets.QWidget):
         core.alog(f"Batch develop: {len(todo)} photos -> {o['out_dir']} ({o['mode']}, {o['fmt']})")
         n = len(todo)
 
+        self._batch_unsure = unsure = []
+
         def work():
             done, failed = BT.develop_many(
                 todo, mp, dt, self.batch_stop,
                 lambda i, n_, src, err: self.bridge.message.emit("batch_progress", (i, n_, str(src), err, n_ - i)),
                 workers=o["workers"], quality=o["quality"], long_edge=BT.SIZES.get(o["size"], 0),
-                options=o["export"])
+                options=o["export"], unsure=unsure)
             self.bridge.message.emit("batch_done", (done, failed, n))
         threading.Thread(target=work, daemon=True, name="batch-develop").start()
 
@@ -2546,6 +2548,9 @@ class LibraryTab(QtWidgets.QWidget):
         stopped = len(done) + len(failed) < n
         text = f"Developed {len(done)} of {n} photos" + (" (stopped)" if stopped else "") + \
             (f", {len(failed)} failed - see the log" if failed else "") + "."
+        odd = len(getattr(self, "_batch_unsure", ()))
+        if odd:
+            text += f" {odd} {'has' if odd == 1 else 'have'} masks that may be wrong - see the log."
         self.batch_lbl.setText(text + f" Saved in {getattr(self, '_batch_out', '')}")
         self.status.emit(text)
         core.alog(f"Batch develop: {text}")

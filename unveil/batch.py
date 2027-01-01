@@ -140,10 +140,11 @@ def resize_long(img, long_edge):
     return cv2.resize(img, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
 
 
-def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quality=95, long_edge=0, options=None):
+def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quality=95, long_edge=0, options=None,
+                unsure=None):
     """Load, colour and save one photo (full size unless long_edge is set; JPEG at
     `quality`), with the export choices in options (export_opts; not for videos).
-    Returns the saved path."""
+    unsure: a list that gets (photo, names of its masks that may be wrong). Returns the saved path."""
     src, out = Path(src), Path(out)
     if out.resolve() == src.resolve():
         raise ValueError("would overwrite the photo itself")
@@ -157,6 +158,10 @@ def develop_one(src, settings, out, hotpixel_map=None, dt=None, stop=None, quali
     out.parent.mkdir(parents=True, exist_ok=True)
     EO.save_photo(out, result, src, options, quality, hdr=info.get("hdr"))
     save_legends(out, info)
+    if info.get("unsure"):
+        core.alog(f"Batch develop: {src}: check these masks, they may be wrong: {', '.join(info['unsure'])}", "warning")
+        if unsure is not None:
+            unsure.append((src, info["unsure"]))
     return out
 
 
@@ -210,7 +215,8 @@ def render(base, params, action_steps, src, headroom=1.0, meta=None, dust=None, 
     work = C.prepare(base, params, dust, ex, stages)
     if HL.is_corrected(params):
         HL.corrected(src, meta, params, ex.get("flat_note"), base, stages.get("lens", base))
-    params = SM.ready_to_render(params, stages.get("lens", base))
+    unsure = []
+    params = SM.ready_to_render(params, stages.get("lens", base), unsure)
     steps = C.build_steps(params, action_steps, headroom)
     h, w = work.shape[:2]
     s = min(1.0, 900 / max(w, h))
@@ -220,12 +226,12 @@ def render(base, params, action_steps, src, headroom=1.0, meta=None, dust=None, 
         ctx["nlf"] = LN.noise_model(stages.get("lens", work), meta)   # measured before spots and crop, as Develop
     out = C.render_full(work, steps, ctx, progress=progress)
     if info is not None:
-        info.update(params=params, steps=steps, ctx=ctx, hdr=HD.gain_map(work, out, params, headroom) if params.get("hdr") else None)
+        info.update(params=params, steps=steps, ctx=ctx, unsure=unsure, hdr=HD.gain_map(work, out, params, headroom) if params.get("hdr") else None)
     return out
 
 
 def develop_many(todo, hotpixel_map=None, dt=None, stop=None, progress=None, workers=1, quality=95, long_edge=0,
-                 options=None):
+                 options=None, unsure=None):
     """Develop every (src, settings, out), `workers` at a time. progress(i, n, src,
     error_or_None) as each finishes. Returns (done, failed) where failed is
     [(src, error text)], both in the order given."""
@@ -244,7 +250,7 @@ def develop_many(todo, hotpixel_map=None, dt=None, stop=None, progress=None, wor
             return
         err = None
         try:
-            results[i] = (True, develop_one(src, settings, out, hotpixel_map, dt, stop, quality, long_edge, options))
+            results[i] = (True, develop_one(src, settings, out, hotpixel_map, dt, stop, quality, long_edge, options, unsure))
         except Exception as e:                     # one bad photo doesn't stop the rest
             err = plain_reason(e, src)
             results[i] = (False, (src, err))

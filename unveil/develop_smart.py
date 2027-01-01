@@ -2,12 +2,16 @@
 in a background thread by smart_masks.Finder; the answers come back through the tab's Bridge."""
 from __future__ import annotations
 
+import copy
 import threading
+
+from PySide6 import QtCore, QtGui
 
 import ir_smart as S
 
 from . import core, smart_masks as SM
 from .model_download import ensure
+from .widgets import icon
 
 FINDING = {"parts": "Finding the parts of the photo...", "sky": "Finding the sky...", "clouds": "Finding the clouds...",
            "plants": "Finding the plants...", "ground": "Finding the ground...", "walls": "Finding the walls...",
@@ -35,6 +39,7 @@ class SmartPart:
         self._smart_finder = None             # (photo it is for, Finder), used only by the thread
         self._smart_failed = set()            # what couldn't be found on this photo: not tried again and again
         self._object = None                   # {"box", "points", "adj"} while an object is being picked
+        self._doubts_shown_for = False        # "Show doubtful places" was turned on by itself
         self._all_shown_for = False           # "Show all masks" was turned on by itself
         self._mask_shown_for = None           # the adjustment "Show mask" was turned on for by itself
 
@@ -83,7 +88,11 @@ class SmartPart:
         self._all_shown_for = True
         self.selected_adj = len(self._adjs()) - len(new)
         self._fill_adj_list()
-        self.status.emit(f"{len(new)} part{'s' if len(new) != 1 else ''} found. Pick one in the list and give it a look, a preset or a colour.")
+        self.show_doubts(True)
+        odd = [a["name"] for a in self._adjs()[-len(new):] if SM.doubtful(a)]
+        self.status.emit(f"{len(new)} part{'s' if len(new) != 1 else ''} found. " + (
+            f"Check {', '.join(odd)}: {'this mask' if len(odd) == 1 else 'these masks'} may be wrong." if odd else
+            "Pick one in the list and give it a look, a preset or a colour."))
         self.request(True)
 
     def _start_object_tool(self):
@@ -181,11 +190,11 @@ class SmartPart:
                     self._smart_finder = (img, SM.Finder(img))
                 f = self._smart_finder[1]
                 if job["for"] == "parts":
-                    got = [(k, {"mask": name, "size": list(f.size)}, share) for k, name, share in f.parts()]
+                    got = [(k, {"mask": name, "size": list(f.size), **f.doubt(k)}, share) for k, name, share in f.parts()]
                     self.bridge.message.emit("smart", (job, got, 1.0, None))
                     continue
                 name, share = f.find(job["kind"], job.get("box"), job.get("points") or ())
-                self.bridge.message.emit("smart", (job, {"mask": name, "size": list(f.size)}, share, None))
+                self.bridge.message.emit("smart", (job, {"mask": name, "size": list(f.size), **f.doubt(job["kind"])}, share, None))
             except Exception as e:
                 core.alog(f"Develop: finding the {job['kind']} failed: {e}", "warning", exc=True)
                 self.bridge.message.emit("smart", (job, None, 0.0, str(e)))
@@ -214,8 +223,10 @@ class SmartPart:
         if share < (SM.LEAST["poles"] if kind == "poles" else LEAST):
             self.status.emit(NOT_FOUND[kind])
             return
-        self._smart_place(dict(SM.new_shape(kind), **found), job.get("adj"))
-        self.status.emit(f"{SM.NAMES[kind]} found. Move the sliders to change it.")
+        sh = dict(SM.new_shape(kind), **found)
+        self._smart_place(sh, job.get("adj"))
+        why = SM.why({"shapes": [sh]})
+        self.status.emit(f"{SM.NAMES[kind]} found. " + (why or "Move the sliders to change it."))
 
     def _smart_place(self, shape, into):
         """Put a found mask in its adjustment, or in a new one. The adjustment, or None if it's gone."""
@@ -229,6 +240,7 @@ class SmartPart:
         a.setdefault("shapes", []).append(shape)
         self.selected_adj = next(i for i, x in enumerate(self._adjs()) if x is a)
         self._show_mask_for(a)
+        self.show_doubts(True)
         self._fill_adj_list()
         self.request(True)
         return a
@@ -252,10 +264,12 @@ class SmartPart:
             if sh is None or not any(x is a for x in self._adjs()):
                 self._object = None
                 return
-            sh.update(now)
+            SM.took(sh, now)
             self._show_adj()
             self.request(True)
         self.show_tool_hint(True)
+        if SM.doubtful(o["adj"]):
+            self.status.emit("This object may not be right. Click on what is missing, right-click what is too much.")
 
     # ---- masks that are still to be found: pasted from another photo
     def _find_waiting(self):
@@ -280,12 +294,49 @@ class SmartPart:
                          *(v["settings"].get("params") for v in self._versions)):
             for sh in SM.waiting(settings):
                 if SM.key(sh) == key:
-                    sh.update(found)
+                    SM.took(sh, found)
         self._history_unsaved = True
         self._smart_failed.discard(key)
-        self.status.emit("")
+        odd = [a.get("name", "Mask") for a in self._adjs() if any(SM.key(s) == key for s in SM.doubtful(a))]
+        self.status.emit(f"Check {', '.join(odd)}: the mask found on this photo may be wrong." if odd else "")
         self._show_adj()
         self.request(True)
+
+    # ---- masks that may be wrong
+    def show_doubts(self, on):
+        """Tick "Show doubtful places", when there are any."""
+        self.doubts_chk.blockSignals(True)
+        self.doubts_chk.setChecked(bool(on and SM.places(self._adjs())))
+        self.doubts_chk.blockSignals(False)
+        self._doubts_shown_for = self.doubts_chk.isChecked()
+
+    def _doubts_shown(self):
+        on = self.doubts_chk.isChecked() and self.tool == "masks"
+        return copy.deepcopy(SM.places(self._adjs())) if on else None
+
+    def _mark_doubtful(self, a=None):
+        """The warning signs in the list, and what is said about the selected mask."""
+        self.adj_list.blockSignals(True)
+        for i, x in enumerate(self._adjs()):
+            it = self.adj_list.item(i)
+            if it is not None:
+                why = SM.why(x)
+                it.setIcon(icon("warn", 16, on="warn", usual="warn") if why else QtGui.QIcon())
+                it.setToolTip(why)
+                it.setData(QtCore.Qt.AccessibleDescriptionRole, why)
+        self.adj_list.blockSignals(False)
+        why = SM.why(a)
+        self.doubt_lbl.setText(why + " The stripes on the photo show where. Correct it with Add shape > Brush strokes."
+                               if why and any(s.get("doubts") for s in SM.doubtful(a)) else why)
+        self.doubt_box.setVisible(bool(why))
+        self.doubts_chk.setEnabled(bool(SM.places(self._adjs())))
+
+    def mask_is_right(self, *_):
+        a = self._cur_adj()
+        if a is not None:
+            SM.say_right(a)
+            self._show_adj()
+            self.request(True)
 
     # ---- "Show mask" is on until the first change, to show what was found
     def _show_mask_for(self, a):
@@ -296,6 +347,8 @@ class SmartPart:
             self.show_mask_chk.blockSignals(False)
 
     def _mask_seen(self):
+        if self._doubts_shown_for:
+            self.show_doubts(False)
         if self._all_shown_for:
             self._all_shown_for = False
             self.show_all_chk.blockSignals(True)

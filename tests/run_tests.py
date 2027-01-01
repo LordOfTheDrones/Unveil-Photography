@@ -10548,9 +10548,9 @@ def _():
     half[:200] = 1
     calls = []
     S.find_sky = lambda x, run: calls.append("sky") or half
-    S.find_subject = lambda x, run: calls.append("subject") or half[::-1].copy()
+    S.find_subject = lambda x, run, *_: calls.append("subject") or half[::-1].copy()
     S.look_at = lambda x, run: calls.append("look") or "seen"
-    S.find_object = lambda x, seen, run, box, points: half * (0.5 if points else 1.0)
+    S.find_object = lambda x, seen, run, box, points, *_: half * (0.5 if points else 1.0)
     MD.Pack.ready = lambda self: True
     try:
         # brush strokes and drawn shapes without a smart mask come out as they always did
@@ -10641,6 +10641,36 @@ def _():
     img = np.clip(np.where(yy < ridge, sky, 0.015) + rng.normal(0, 0.008, (h, w)), 0, 1)
     m = S.find_sky(np.repeat(img[..., None], 3, 2).astype(np.float32), MD.run)
     assert m[yy < ridge].mean() > 0.9 and m[yy > ridge].mean() < 0.1, (m[yy < ridge].mean(), m[yy > ridge].mean())
+
+
+@check("Masks: those that may be wrong are marked, until somebody says they are right")
+def _():
+    import ir_parts as P
+    from unveil import smart_masks as SM
+    # a model that is sure of the left and not of the right, where it says 55% wall and 45% plant
+    h, w = 400, 600
+    p = np.zeros((len(P.PARTS), h, w), np.float32)
+    sky, plants, walls = (P.PARTS.index(k) for k in ("sky", "plants", "walls"))
+    p[sky, :200], p[plants, 200:, :300], p[walls, 200:, 300:], p[plants, 200:, 300:] = 1, 1, 0.55, 0.45
+    out = {k: (p.argmax(0) == P.PARTS.index("other" if k == "rest" else k)).astype(np.float32) for k in ("sky", "plants", "walls", "rest")}
+    where, about = P._doubts(p, out, np.zeros((h, w), np.float32))
+    assert about["walls"][0] > 0.95 and about["walls"][1] == "plants" and about["sky"][0] < 0.05 and about["plants"][0] < 0.05, about
+    assert where[300, 450] == 1 and where[100, 300] == 0 and where[300, 100] == 0
+    # what was traced in the photo itself isn't the model's doubt
+    line = np.zeros((h, w), np.float32)
+    line[300:] = 1
+    assert P._doubts(p, out, line)[0][380, 450] == 0
+    sh = SM.took(SM.new_shape("walls"), {"mask": "x", "unsure": about["walls"][0], "maybe": "plants", "doubts": "y"})
+    a, sure = {"on": True, "shapes": [sh]}, {"on": True, "shapes": [dict(SM.new_shape("sky"), mask="z", unsure=0.1)]}
+    assert SM.doubtful(a) == [sh] and "may be plants" in SM.why(a) and not SM.why(sure) and not SM.doubtful(None)
+    assert [m[0]["mask"] for m in SM.places([a, sure])[0]] == ["x", "y"] and len(SM.places([a, sure])) == 1
+    # another photo's mask starts anew; an edit from before this has nothing to say
+    there = SM.for_another_photo({"local": [a]})["local"][0]["shapes"][0]
+    assert there == SM.new_shape("walls") and sh["mask"] == "x"
+    SM.say_right(a)
+    assert not SM.why(a) and not SM.places([a])
+    assert SM.why({"shapes": [SM.took(sh, {"mask": "x", "unsure": 0.9})]}), "found again: not looked at yet"
+    assert not SM.why({"shapes": [dict(SM.new_shape("walls"), mask="x")]})
 
 
 @check("Masks: the parts of a photo add up, with wires, clouds and borders found in the photo itself")
@@ -10786,8 +10816,11 @@ def _():
     from unveil.app import MainWindow
     real = P.find_parts, MD.Pack.ready, MD.RUNNER
 
-    def parts(x, run):
+    def parts(x, run, doubts=None):
         h, w = x.shape[:2]
+        where = np.zeros((h, w), np.float32)
+        where[h // 2:] = 1
+        doubts.update(map=where, about={"clearsky": (0.1, "plants"), "clouds": (0.1, "plants"), "ground": (0.8, "walls")})
         out = {k: np.zeros((h, w), np.float32) for k in ("clearsky", "clouds", "plants", "ground", "walls", "poles", "water", "people", "rest")}
         out["clearsky"][:h // 2, :w // 2] = out["clouds"][:h // 2, w // 2:] = out["ground"][h // 2:] = 1
         return out
@@ -10824,7 +10857,21 @@ def _():
         dv.parts_btn.click()                                # a second time: nothing twice
         wait(lambda: "already" in w.status_text())
         assert len(dv._adjs()) == 3
+        # the ground may be wrong: a sign in the list, why, and stripes on that half of the photo
+        assert not dv.adj_list.item(2).icon().isNull() and dv.adj_list.item(0).icon().isNull() and dv.doubt_box.isHidden()
         dv.adj_list.setCurrentRow(2)
+        assert not dv.doubt_box.isHidden() and "about 80%" in dv.doubt_lbl.text() and "walls" in dv.doubt_lbl.text()
+        assert dv.doubts_chk.isChecked()
+        flat, ctx = np.full((40, 60, 3), 0.5, np.float32), {"origin": (0, 0), "scale": 0.1, "full_width": 600, "full_height": 400}
+        marked = np.abs(dv._stripes_over(flat, dv._doubts_shown(), dict(ctx, **dv._mask_ctx()), (40, 60)) - flat).max(2) > 0.2
+        assert marked[22:].mean() > 0.1 and not marked[:18].any()
+        dv._commit_edit()
+        dv.mask_is_right()
+        assert dv.doubt_box.isHidden() and dv.adj_list.item(2).icon().isNull() and len(dv._doubts_shown()) == 2
+        dv._commit_edit()
+        dv.undo()
+        dv.adj_list.setCurrentRow(2)
+        assert not dv.doubt_box.isHidden()
         name = next(p["name"] for p in C.BUILTIN_PRESETS if p["name"].startswith("Infrared black & white"))
         dv.mask_look_btn.click()
         assert dv.mask_looks.isVisible() and len(dv.mask_looks.looks) == len(dv.looks.looks)
@@ -10860,6 +10907,7 @@ def _():
         dv.paste_settings()
         wait(lambda: dv._adjs() and not SM.waiting(dv.params))
         assert [s["shapes"][0]["kind"] for s in dv._adjs()] == ["clearsky", "clouds", "ground"] and dv._adjs()[2]["look"]["name"] == name
+        assert SM.doubtful(dv._adjs()[2]) and "Check Ground" in w.status_text(), "said on the other photo too"
         dv.adj_list.setCurrentRow(2)
         dv.clear_mask_look()
         assert not dv._cur_adj()["look"]
@@ -10897,7 +10945,7 @@ def _():
             return m
         return f
 
-    def obj(x, seen, run, box, points):
+    def obj(x, seen, run, box, points, *_):
         asked.append((box, [tuple(p) for p in points]))
         return find(0.2 + 0.1 * len(points))(x)
     import threading
@@ -12185,6 +12233,9 @@ def _together_waits():
         def find(self, *_a):
             slow.wait(20)
             return SM.keep(np.eye(self.size[1], self.size[0], dtype=np.float32)), 0.5
+
+        def doubt(self, _kind):
+            return {}
 
     def until(what, why):
         t0 = time.time()

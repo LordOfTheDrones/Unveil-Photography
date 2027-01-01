@@ -581,6 +581,15 @@ class LayoutPart:
         s.row(self.adj_list)
         self.adj_lbl = hint("")
         s.row(self.adj_lbl)
+        self.doubt_lbl = hint("")
+        self.doubt_lbl.setProperty("warn", True)
+        self.doubt_box = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(self.doubt_box)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(self.doubt_lbl)
+        v.addWidget(button("This mask is right", self.mask_is_right, "Takes the warning away. Unveil only guesses where it may be wrong"))
+        self.doubt_box.hide()
+        s.row(self.doubt_box)
         s.row(even(3, button("Add shape", self.add_shape_menu,
                              "Add a shape, brush strokes or something found for you to this adjustment. "
                              "The brush also erases from what was found"),
@@ -596,6 +605,11 @@ class LayoutPart:
         self.show_all_chk.setToolTip("Every mask in a colour of its own, to see what is covered")
         self.show_all_chk.toggled.connect(lambda _: self.request(True))
         s.row(self.show_all_chk)
+        self.doubts_chk = QtWidgets.QCheckBox("Show doubtful places")
+        set_tip(self.doubts_chk, "Orange stripes where Unveil wasn't sure what it sees. About half of these places are wrong. "
+                                 "It can also be wrong where there are no stripes")
+        self.doubts_chk.toggled.connect(lambda _: self.request(True))
+        s.row(self.doubts_chk)
 
         self.adj_rows = {}
 

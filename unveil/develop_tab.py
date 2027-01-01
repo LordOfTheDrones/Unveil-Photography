@@ -1013,7 +1013,7 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
                         "visualize": self.vis_chk.isChecked(), "an": self.analysis,
                         "hdr_show": self.hdr_show_chk.isChecked(),
                         "headroom": self.headroom, "nlf": self.nlf, "maskctx": self._mask_ctx(),
-                        "mask_show": self._mask_shown(), "masks_all": self._all_shown(), "mask_index": self.selected_adj or 0,
+                        "mask_show": self._mask_shown(), "masks_all": self._all_shown(), "doubts": self._doubts_shown(), "mask_index": self.selected_adj or 0,
                         "skin_show": self.skin_show_chk.isChecked()}
         self.req_event.set()
         if not full:
@@ -1125,6 +1125,8 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             out = self._masks_over(out, [(a, mask_of(a, i)) for i, a in r["masks_all"]])
         elif r.get("mask_show") and not r.get("visualize"):
             out = self._red_over(out, mask_of(r["mask_show"], r.get("mask_index", 0)))
+        if r.get("doubts") and not r.get("visualize"):
+            out = self._stripes_over(out, r["doubts"], dict(ctx, origin=(sx0, sy0)), (sy1 - sy0, sx1 - sx0))
         fi = next((i for i, st in enumerate(steps) if st.get("op") == "foliage"), None)
         if r.get("skin_show") and fi is not None and not r.get("visualize"):
             pre = self._run_range(C.to_float(lv[b0:b1, a0:a1]), steps, ctx, 0, fi)
@@ -1165,6 +1167,20 @@ class DevelopTab(LayoutPart, AdjustPart, LookPart, EditsPart, RawPart, VideoPart
             tinted = np.float32(col) * (0.3 + 0.7 * grey[..., None])
             out = out + (tinted - out) * (0.8 * m[..., None])
         return out.astype(np.float32)
+
+    @staticmethod
+    def _stripes_over(out, places, ctx, size):
+        """The view with orange stripes on the doubtful places of the masks (see smart_masks.places)."""
+        import ir_tone as T
+        h, w = out.shape[:2]
+        empty, m = np.zeros((*size, 3), np.float32), np.zeros(size, np.float32)
+        for pair in places:
+            m = np.maximum(m, np.minimum(*(T.mask_preview({"shapes": s}, empty, ctx) for s in pair)))
+        if m.shape != (h, w):
+            m = cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR)
+        y, x = np.ogrid[:h, :w]
+        m = (m > 0.5) * np.clip(2.5 - np.abs((x + y) % 14 - 7.0), 0, 1).astype(np.float32)
+        return out + (np.float32([1, 0.55, 0.05]) - out) * (0.9 * m[..., None])
 
     @staticmethod
     def _red_over(out, m):

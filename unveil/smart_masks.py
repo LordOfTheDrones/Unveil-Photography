@@ -45,6 +45,10 @@ SOFT = {"poles": 0.05}                                     # how soft a part's e
 SOFT_USUAL = 0.2
 LEAST = {"poles": 0.0004, "water": 0.015, "people": 0.002}     # a smaller share of the photo isn't worth a mask
 LEAST_USUAL = 0.005
+# With more doubt than this a mask is marked as one to check. Measured on photos with parts and things marked by hand
+# (COCO): of 37 parts that were more than a fifth wrong it marked 27, and 20 of 145 good ones
+UNSURE = {"subject": 0.25, "object": 0.2}
+UNSURE_USUAL = 0.35
 
 
 # ---------------------------------------------------------------- finished masks
@@ -91,11 +95,13 @@ class Finder:
         self.size = [int(img.shape[1]), int(img.shape[0])]
         self.x = S.working_copy(img)
         self._found, self._seen = {}, None
+        self._about = {}                                   # kind -> (how doubtful, what it may be instead, the places' name)
 
     def parts(self):
         """Find every part at once: [(kind, the finished mask's name, share)], those worth a mask."""
         if "parts" not in self._found:
-            got = P.find_parts(self.x, models.run)
+            doubts = {}
+            got = P.find_parts(self.x, models.run, doubts)
             whole = got.get("sky") if "sky" in got else got["clearsky"] + got["clouds"]
             got.pop("rest")
             self._found["parts"] = [k for k in S.PARTS if k in got and
@@ -105,7 +111,23 @@ class Finder:
             got.setdefault("clouds", whole * 0)
             for k, m in got.items():
                 self._found[k] = keep(m), float(m.mean())
+            self._note(doubts)
+            if "sky" not in self._about:                   # clouds and clear sky are one to the model
+                parts = [self._about[k] for k in ("clearsky", "clouds") if k in self._about]
+                if parts:
+                    self._about["sky"] = max(parts)
         return [(k, *self._found[k]) for k in self._found["parts"]]
+
+    def _note(self, doubts):
+        where = keep(doubts["map"]) if doubts.get("map") is not None and doubts["map"].any() else ""
+        for k, (much, other) in (doubts.get("about") or {}).items():
+            self._about[k] = much, other, where
+
+    def doubt(self, kind):
+        """What a shape of this kind, just found, keeps about how sure that was: {} or "unsure" (0..1),
+        "maybe" (the kind it may be instead) and "doubts" (a mask of the doubtful places)."""
+        much, other, where = self._about.get("subject" if kind == "background" else kind, (0, "", ""))
+        return {k: v for k, v in (("unsure", round(float(much), 3)), ("maybe", other), ("doubts", where)) if v}
 
     def find(self, kind, box=None, points=()):
         """The finished mask's name, and how much of the photo it covers (0..1). For a background
@@ -113,7 +135,9 @@ class Finder:
         if kind == "object":
             if self._seen is None:
                 self._seen = S.look_at(self.x, models.run)
-            m = S.find_object(self.x, self._seen, models.run, box, points)
+            doubts = {}
+            m = S.find_object(self.x, self._seen, models.run, box, points, doubts)
+            self._note(doubts)
             return keep(m), float(m.mean())
         kind = "subject" if kind == "background" else kind
         if kind not in self._found:
@@ -122,7 +146,9 @@ class Finder:
             else:
                 if kind not in ONE:
                     raise RuntimeError(f"{NAMES.get(kind, kind)} can't be found here")
-                m = (S.find_sky if kind == "sky" else S.find_subject)(self.x, models.run)
+                doubts = {}
+                m = S.find_sky(self.x, models.run) if kind == "sky" else S.find_subject(self.x, models.run, doubts)
+                self._note(doubts)
                 self._found[kind] = keep(m), float(m.mean())
         return self._found[kind]
 
@@ -130,11 +156,57 @@ class Finder:
         """Find the mask of a smart shape and write it into the shape."""
         shape["mask"], share = self.find(shape.get("kind"), shape.get("box"), shape.get("points") or ())
         shape["size"] = list(self.size)
+        took(shape, self.doubt(shape.get("kind")))
         return share
 
 
 def new_shape(kind):
     return {"type": "smart", "kind": kind, **({"invert": True} if kind == "background" else {})}
+
+
+# ---------------------------------------------------------------- masks that may be wrong
+def took(shape, found):
+    """Put what was found in the shape; what it kept about an earlier mask goes."""
+    for k in ("unsure", "maybe", "doubts", "checked"):
+        shape.pop(k, None)
+    shape.update(found)
+    return shape
+
+
+def doubtful(a):
+    """The smart shapes of an adjustment that may be wrong and that nobody has said are right."""
+    return [s for s in (a or {}).get("shapes") or [] if s.get("type") == "smart" and s.get("mask") and not s.get("checked")
+            and float(s.get("unsure") or 0) > UNSURE.get("subject" if s.get("kind") == "background" else s.get("kind"), UNSURE_USUAL)]
+
+
+def why(a):
+    """What to say about a mask that may be wrong, or ""."""
+    out = []
+    for s in doubtful(a):
+        kind = s.get("kind")
+        if kind == "object":
+            out.append("This object may not be right. Use Edit shapes to click on what is missing and right-click what is too much.")
+        elif kind in ("subject", "background"):
+            out.append("It isn't clear what the subject of this photo is, so this mask may be wrong.")
+        else:
+            other = s.get("maybe")
+            other = {"other": "something else"}.get(other, NAMES.get(other, "").lower())
+            out.append(f"{NAMES.get(kind, 'Mask')} may be wrong: about {max(5, round(float(s['unsure']) * 20) * 5)}% of this mask is doubtful"
+                       + (f" and may be {other}." if other else "."))
+    return " ".join(dict.fromkeys(out))
+
+
+def say_right(a):
+    """Somebody has looked at the mask, and it is right."""
+    for s in doubtful(a):
+        s["checked"] = True
+
+
+def places(local):
+    """[(the shapes of a mask, its doubtful places as shapes)] for what hasn't been checked. What the
+    brush takes out of the mask isn't doubtful any more."""
+    return [(a["shapes"], [dict(s, mask=s["doubts"])]) for a in local or [] if a.get("on", True) for s in a.get("shapes") or []
+            if s.get("type") == "smart" and s.get("mask") and s.get("doubts") and not s.get("checked")]
 
 
 def key(shape):
@@ -152,9 +224,10 @@ def waiting(params, only_on=False):
     return [s for a in (params or {}).get("local") or [] if a.get("on", True) or not only_on for s in S.missing(a)]
 
 
-def ready_to_render(params, img):
+def ready_to_render(params, img, unsure=None):
     """params with every smart mask found on this photo. img: as for Finder. Raises an error that
-    can be shown when that needs models that aren't here."""
+    can be shown when that needs models that aren't here. unsure: a list that gets the names of those
+    found now that may be wrong."""
     if not waiting(params, True):
         return params
     if not PACK.works_here:
@@ -163,8 +236,11 @@ def ready_to_render(params, img):
         raise RuntimeError("this edit has a smart mask, and the models for it aren't downloaded (Develop > Masks)")
     params = copy.deepcopy(params)
     f = Finder(img)
-    for s in waiting(params, True):
+    todo = waiting(params, True)
+    for s in todo:
         f.fill(s)
+    if unsure is not None:
+        unsure += [a.get("name", "Mask") for a in params.get("local") or [] if a.get("on", True) and any(s is t for s in doubtful(a) for t in todo)]
     return params
 
 
@@ -175,6 +251,7 @@ def for_another_photo(params):
         params = copy.deepcopy(params)
         for s in _smart(params):
             if s.get("kind") in S.AUTO:
+                took(s, {})
                 s.pop("mask", None)
                 s.pop("size", None)
     return params

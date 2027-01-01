@@ -211,9 +211,41 @@ def cloudiness(g, sky):
 
 
 # ---------------------------------------------------------------- all of it
-def find_parts(x, run):
+# Checked on photos whose parts were marked by hand (COCO's, seen as grey ones like infrared): of the
+# places with this much doubt nearly half are wrong, against a tenth of all places
+DOUBT = 0.3
+SIDE = 640                                     # the long side of the picture of doubts
+
+
+def _doubts(p, out, traced):
+    """Where the model wasn't sure: (0/1 picture, {kind: (share of its mask that is doubtful, the kind it may be instead)}).
+    p: the model's shares, out: the finished parts, traced: what was found without the model."""
+    h, w = p.shape[1:]
+    s = min(1, SIDE / max(h, w))
+    size = (max(1, round(w * s)), max(1, round(h * s)))
+    small = lambda m: cv2.resize(m, size, interpolation=cv2.INTER_AREA)
+    p = np.stack([small(c) for c in p])
+    mine = {k: small(m) for k, m in out.items()}
+    at = {k: PARTS.index({"clearsky": "sky", "clouds": "sky", "rest": "other"}.get(k, k)) for k in out}
+    # how little the model gave to what the place has become. Beside every border that is so: too narrow to count
+    d = 1 - sum(m * p[at[k]] for k, m in mine.items()) - small(traced)
+    r = max(1, round(max(size) / 100))
+    d = (cv2.GaussianBlur(d, (0, 0), 2) > DOUBT).astype(np.uint8)
+    d = cv2.morphologyEx(d, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2))
+    about = {}
+    for k, m in mine.items():
+        if k != "rest" and m.sum() > 0:
+            here = m * d
+            other = (p * here).sum((1, 2))
+            other[at[k]] = -1
+            about[k] = float(here.sum() / m.sum()), PARTS[int(other.argmax())]
+    return d.astype(np.float32), about
+
+
+def find_parts(x, run, doubts=None):
     """{kind: mask 0..1} of what is in the photo. x: a working_copy(). They add up to 1 together with
-    "rest" (vehicles, signs, things). Without clouds to tell apart there is "sky" instead of "clearsky"."""
+    "rest" (vehicles, signs, things). Without clouds to tell apart there is "sky" instead of "clearsky".
+    doubts: a dict that gets "map" and "about", see _doubts()."""
     g = cv2.cvtColor(S.balanced(x), cv2.COLOR_RGB2GRAY)
     at = {k: i for i, k in enumerate(PARTS)}
     # (the sky is asked of the same copy of the model, so it is in memory only once)
@@ -225,9 +257,11 @@ def find_parts(x, run):
         p[at["water"]] = 0
     p /= p.sum(0) + 1e-6
     wires, twigs = thin_things(g, p[at["sky"]]) if night < 0.5 else (0, 0)      # (between stars everything looks like a twig)
+    said, traced = p, np.zeros_like(g)
     p = share_out(x, p)
     for k, m in (("poles", wires), ("plants", twigs)):
         m = m * p[at["sky"]]
+        traced += m
         p[at["sky"]] -= m
         p[at[k]] += m
     out = {k: p[i] for k, i in at.items()}
@@ -236,4 +270,6 @@ def find_parts(x, run):
     if c is not None:
         out["clouds"] = out["sky"] * c
         out["clearsky"] = out.pop("sky") - out["clouds"]
+    if doubts is not None:
+        doubts["map"], doubts["about"] = _doubts(said, out, traced)
     return out
