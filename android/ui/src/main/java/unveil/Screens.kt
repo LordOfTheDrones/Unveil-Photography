@@ -38,6 +38,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -75,7 +76,7 @@ fun App(model: Model) = UnveilTheme {
         if (note == null) return@LaunchedEffect
         val done = notes.showSnackbar(note.text, if (note.share != null) "Share" else null, duration = SnackbarDuration.Long)
         if (done == SnackbarResult.ActionPerformed && note.share != null) context.startActivity(Intent.createChooser(
-            Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, note.share)
+            Intent(Intent.ACTION_SEND).setType(note.type).putExtra(Intent.EXTRA_STREAM, note.share)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
         if (model.note === note) model.note = null
     }
@@ -84,9 +85,25 @@ fun App(model: Model) = UnveilTheme {
             if (model.edit == null) Start(model) else Editor(model)
             model.busy?.let { Busy(it, model.progress, model.edit != null, model::stopDownload.takeIf { model.stoppable }) }
             SnackbarHost(notes, Modifier.align(Alignment.BottomCenter))
+            model.letter?.let { EditFileLetter(it) { model.letter = null } }
+            model.other?.let { (from, name) -> OtherPhoto(model, from, name) { model.other = null } }
         }
     }
 }
+
+/** What came of an edit file, when there is something to know about it. */
+@Composable
+private fun EditFileLetter(text: String, close: () -> Unit) =
+    AlertDialog(close, title = { Text("Edit file") }, text = { Text(text, Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = { TextButton(close) { Text("OK") } })
+
+@Composable
+private fun OtherPhoto(model: Model, from: android.net.Uri, name: String, close: () -> Unit) =
+    AlertDialog(close, title = { Text("An edit of another photo") },
+        text = { Text("This edit was made for $name, and it waits for that photo. The open photo isn't the same file. Use it here as well? " +
+            "Masks, spots and the crop only fit if it is the same picture.") },
+        confirmButton = { TextButton({ close(); model.takeAnyway(from) }) { Text("Use it here") } },
+        dismissButton = { TextButton(close) { Text("No") } })
 
 /** Covers the screen while there is something to wait for. */
 @Composable
@@ -136,7 +153,7 @@ private fun Start(model: Model) {
     var about by rememberSaveable { mutableStateOf(false) }
     var forget by remember { mutableStateOf<Recent?>(null) }
     // every kind of file: Android doesn't know all RAW files as pictures
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::open) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::openFile) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Image(androidx.compose.ui.res.painterResource(R.drawable.icon), null, Modifier.size(32.dp))
@@ -146,13 +163,19 @@ private fun Start(model: Model) {
         Button({ pick.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth().padding(16.dp).height(52.dp), enabled = model.choices != null) {
             Text("Open photo")
         }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+            OutlinedButton({ pick.launch(arrayOf("*/*")) }, Modifier.weight(1f), enabled = model.choices != null) { Text("Open edit file") }
+            OutlinedButton({ model.saveEdits(true) }, Modifier.weight(1f), enabled = model.choices != null && model.recent.isNotEmpty()) {
+                Text("Save all edits")
+            }
+        }
         if (model.recent.isEmpty()) Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
             Text("Infrared photos, developed on your phone", textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             Text("Open a RAW photo or a JPEG. Your photos are never changed: edits are kept in the app, and Save makes a new JPEG.",
                 textAlign = TextAlign.Center, color = Skin.muted)
         } else {
-            Text("Recent", Modifier.padding(start = 16.dp), style = MaterialTheme.typography.titleSmall)
+            Text("Recent", Modifier.padding(start = 16.dp, top = 12.dp), style = MaterialTheme.typography.titleSmall)
             RecentPhotos(model, { model.open(android.net.Uri.parse(it.uri)) }) { forget = it }
         }
     }
@@ -237,6 +260,7 @@ private fun TopBar(model: Model, save: () -> Unit) {
     val edit = model.edit ?: return
     var menu by remember { mutableStateOf(false) }
     var details by rememberSaveable { mutableStateOf(false) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::openFile) }
     Row(Modifier.fillMaxWidth().height(56.dp).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Action(Icons.back, "Back to the start") { model.close() }
         Text(edit.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
@@ -246,6 +270,8 @@ private fun TopBar(model: Model, save: () -> Unit) {
             Action(Icons.more, "More") { menu = true }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text("Reset photo") }, { menu = false; model.reset() }, enabled = edit.changed)
+                DropdownMenuItem({ Text("Save edit file for the PC") }, { menu = false; model.saveEdits(false) })
+                DropdownMenuItem({ Text("Open edit file") }, { menu = false; pick.launch(arrayOf("*/*")) })
                 DropdownMenuItem({ Text("Time and memory") }, { menu = false; details = true })
             }
         }

@@ -4,7 +4,7 @@ name: Android app
 on:
   push:
     branches: ['claude/**']
-    paths: ['android/**', 'engine/**', 'unveil/core.py', 'unveil/recipe.py', 'unveil/batch.py', 'unveil/library.py', 'unveil/lenses.py', 'unveil/on_photo.py', 'unveil/smart_masks.py', 'unveil/models.py', '.github/workflows/android.yml']
+    paths: ['android/**', 'engine/**', 'unveil/core.py', 'unveil/recipe.py', 'unveil/batch.py', 'unveil/library.py', 'unveil/lenses.py', 'unveil/on_photo.py', 'unveil/smart_masks.py', 'unveil/edit_file.py', 'unveil/models.py', '.github/workflows/android.yml']
   workflow_dispatch:
 permissions:
   contents: read

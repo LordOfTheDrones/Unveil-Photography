@@ -582,6 +582,80 @@ class ScreensTest {
         }
     }
 
+    /** What the PC would send for the open photo (the engine writes the same kind of file). */
+    private fun editFile(change: (org.json.JSONObject) -> Unit): File {
+        val out = File(screen.activity.cacheDir, "from the pc.unveil")
+        val engine = (screen.activity.application as TestApp).engine
+        engine.call("write_edits", out.path, false)
+        val all = java.util.zip.ZipFile(out).use { z -> z.entries().toList().associate { it.name to z.getInputStream(it).readBytes() } }.toMutableMap()
+        val j = org.json.JSONObject(String(all.getValue("edits.json")))
+        change(j.getJSONArray("edits").getJSONObject(0))
+        all["edits.json"] = j.toString().toByteArray()
+        java.util.zip.ZipOutputStream(out.outputStream()).use { z -> all.forEach { (n, d) -> z.putNextEntry(java.util.zip.ZipEntry(n)); z.write(d) } }
+        return out
+    }
+
+    @Test
+    fun editFiles() {
+        open()
+        screen.runOnUiThread { model.slid(model.choices!!.section("Light").sliders[1], 10f); model.show(Tab.MASKS); model.addMask("gradient") }
+        settle()
+        val file = editFile {
+            it.getJSONObject("edit").put("engine", "Darktable")
+            it.getJSONObject("edit").getJSONObject("params").put("contrast", 33).put("local", org.json.JSONArray())
+                .put("teq", org.json.JSONArray(listOf(1, 0, 0, 0, 0, 0, 0)))
+        }
+        screen.runOnUiThread { model.openFile(Uri.fromFile(file)) }
+        settle()
+        assertEquals(33f, model.edit!!.values["contrast"])
+        assertTrue(model.edit!!.masks.isEmpty() && model.mask == -1)
+        assertTrue(model.letter!!, "Darktable" in model.letter!! && "tone equalizer" in model.letter!!)
+        shot("40 edit file")
+        tap("OK")
+        screen.onNodeWithContentDescription("Undo").performClick()
+        settle()
+        assertEquals(10f, model.edit!!.values["contrast"])
+        assertEquals(1, model.edit!!.masks.size)
+        screen.onNodeWithContentDescription("More").performClick()
+        shot("41 menu")
+        tap("Save edit file for the PC")
+        settle()
+        assertTrue(model.note!!.text, "Download/Unveil" in model.note!!.text && model.note!!.share != null)
+        shot("42 saved")
+
+        // made for another photo: asked first
+        val other = editFile {
+            it.getJSONObject("photo").put("id", "c".repeat(32)).put("name", "4E2A0001.CR3")
+            it.getJSONObject("edit").getJSONObject("params").put("contrast", -20)
+        }
+        screen.runOnUiThread { model.openFile(Uri.fromFile(other)) }
+        settle()
+        assertEquals(10f, model.edit!!.values["contrast"])
+        shot("43 another photo")
+        tap("Use it here")
+        settle()
+        assertEquals(-20f, model.edit!!.values["contrast"])
+
+        // from the start screen: the photo it belongs to opens with it
+        val mine = editFile { it.getJSONObject("edit").getJSONObject("params").put("contrast", 44) }
+        screen.runOnUiThread { model.close() }
+        settle()
+        shot("44 start")
+        screen.runOnUiThread { model.openFile(Uri.fromFile(mine)) }
+        settle()
+        assertEquals(44f, model.edit!!.values["contrast"])
+        assertTrue("the edit it had is one step back", model.edit!!.undo)
+        screen.runOnUiThread { model.close() }
+        settle()
+        tap("Save all edits")
+        settle()
+        assertTrue(model.note!!.text, "Saved Edits" in model.note!!.text)
+        // a photo through the same door
+        screen.runOnUiThread { model.openFile(photo) }
+        settle()
+        assertNotNull(model.edit)
+    }
+
     @Test
     fun aFileThatIsNoPhoto() {
         settle()

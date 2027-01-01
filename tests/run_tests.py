@@ -4740,18 +4740,20 @@ def _():
     return "same result as the one-plane-at-a-time version"
 
 
-@check("Android app: the same photo as the PC for the same settings; undo, and edits kept for each photo")
-def _():
+def _phone_app():
+    """What the Android app asks of the engine (unveil_phone.py)."""
     import importlib.util
-    import json
-    import math
-    import types
-    from unveil import batch as B
-    where = Path(__file__).resolve().parents[1] / "android/app/src/main/python/unveil_phone.py"
+    where = PROG / "android/app/src/main/python/unveil_phone.py"
     spec = importlib.util.spec_from_file_location("unveil_phone", where)
     P = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(P)
-    rng = np.random.default_rng(3)
+    return P
+
+
+def _phone_raw(src, seed=3):
+    """A made-up RAW photo of 640 x 420."""
+    import types
+    rng = np.random.default_rng(seed)
     h, w = 420, 640
     m = np.clip(cv2.GaussianBlur(rng.normal(3000, 9000, (h, w)), (0, 0), 9) + rng.normal(0, 60, (h, w)), 0, 4000).astype(np.uint16)
     m[rng.integers(0, h, 90), rng.integers(0, w, 90)] = 4095
@@ -4760,8 +4762,18 @@ def _():
         color_desc=b"RGBG", black_level_per_channel=[100] * 4, white_level=4095, camera_whitebalance=[1.9, 1.0, 1.5, 1.0],
         daylight_whitebalance=[1.9, 1.0, 1.5, 1.0], sizes=types.SimpleNamespace(flip=0),
         rgb_xyz_matrix=np.array([[0.8, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.1, 0.2, 0.7], [0, 0, 0]]))
-    src = TMP / "phone.dng"
     H.write_dng(src, types.SimpleNamespace(raw=raw), src)
+    return src
+
+
+@check("Android app: the same photo as the PC for the same settings; undo, and edits kept for each photo")
+def _():
+    import math
+    import types
+    from unveil import batch as B
+    where = PROG / "android/app/src/main/python/unveil_phone.py"
+    P = _phone_app()
+    src = _phone_raw(TMP / "phone.dng")
     names = [k["name"] for k in json.loads(P.choices())["looks"]]
     assert names[0].startswith("Original") and len(names) > 50
     phone = P.Phone(TMP / "phone")
@@ -14295,6 +14307,307 @@ def _():
         w.server.close()
         w.close()
         w.deleteLater()
+
+
+@check("Edit files: from the PC to the phone and back, nothing lost, and what can't be done is said")
+def _():
+    import zipfile
+    from unveil import develop_store as DS, edit_copy as EC, edit_file as EF, edit_history as EH, library as LB, smart_masks as SM
+    P = _phone_app()
+    d = TMP / "editfile"
+    d.mkdir()
+    src = _phone_raw(d / "4E2A0001.dng", 11)
+    there = d / "on the phone" / "IMG-7.dng"                          # the same photo under another name
+    there.parent.mkdir()
+    shutil.copy(src, there)
+    data = SM.S.encode(np.tile(np.linspace(0, 1, 620, dtype=np.float32), (400, 1)))
+    mask = SM.take(hashlib.sha256(data).hexdigest()[:20], data)
+    own_wb = LB.filter_wb().add("Test camera", "590", [2.5, 1.0, 1.7])
+    try:
+        pc = EC.fresh(src, "590")
+        pc.update(look="My look: Evening", raw_wb=own_wb, engine="Darktable", highlights="Rebuild", action_label="Faux",
+                  steps=[{"op": "invert", "enabled": False, "supported": True}])
+        pc["params"].update(hue=40, exposure=0.5, nr_method="nind", lens_on=True, teq=[0.5] + [0.0] * 6, hdr=True, crop=[0.1, 0.1, 0.9, 0.8],
+                            spots=[{"x": 50, "y": 60, "r": 9, "sx": 90, "sy": 60, "kind": "heal"}], spots_ref=[620, 400],
+                            local=[{"name": "Sky 1", "on": True, "invert": False, "opacity": 80, "mask_blur": 0, "exposure": -1.0,
+                                    "glitter": 3, "shapes": [{"type": "smart", "kind": "clouds", "mask": mask, "size": [620, 400]}]}])
+        # a setting this Unveil doesn't know, from a newer one
+        pc["kept"] = {"params": {"sparkle": 7}}
+        DS.put(src, pc)
+        box = d / "to phone.unveil"
+        EF.write(box, EF.from_pc([(src, "590", DS.get(src))]), "pc")
+        with zipfile.ZipFile(box) as z:
+            assert sorted(z.namelist()) == ["edits.json", f"masks/{mask}.png"]
+            text = z.read("edits.json").decode()
+            assert str(d) not in text and "brightness" not in text, "no folders, and only what isn't as usual"
+        # the phone has neither the mask nor the white balance
+        (SM.folder() / f"{mask}.png").unlink()
+        SM.S._masks.clear()
+        gains = core.RAW_WB_CHOICES.pop(own_wb)
+        LB._FILTER_WB.saved = []
+        phone = P.Phone(d / "app")
+        got = json.loads(phone.take_edits(str(box)))
+        assert "id" not in got and got["file"]["count"] == 1 and not got["file"]["mine"] and not got["file"]["replaced"]
+        said = got["file"]["cant"]
+        for word in ("Darktable", "AI noise", "lens correction", "HDR", "newer Unveil"):
+            assert word in said, (word, said)
+        assert got["file"]["fixed"] == "tone equalizer"
+        st = json.loads(phone.open(there, "IMG-7.dng"))
+        e = phone.edit
+        assert st["edited"] and st["filter"] == "590" and st["white_balance"] == own_wb and st["cleaning"] == "High quality"
+        assert core.RAW_WB_CHOICES[own_wb] == gains and (SM.folder() / f"{mask}.png").read_bytes() == data
+        assert e["params"]["hue"] == 40 and len(st["spots"]) == 1 and st["masks"][0]["smart"] == [dict(kind="clouds", at=0, missing=False, points=[])]
+        assert phone.preview() and "sparkle" not in e["params"]
+        # changed on the phone, and back: the PC gets the change and has all its own things still
+        phone.slide("contrast", 20)
+        phone.close()
+        phone.open(there, "IMG-7.dng")
+        back = d / "back.unveil"
+        assert json.loads(phone.write_edits(str(back)))["count"] == 1
+        b = EF.read(back)
+        found = EF.find_photos(b.edits, [d / "nothing.dng", src])
+        assert [(Path(f), sure) for _e, f, sure in found] == [(src, True)]
+        res = EF.give(b, [(e, f) for e, f, _s in found])
+        assert not res["failed"] and len(res["done"]) == 1, res
+        want = json.loads(json.dumps(pc))
+        want["params"]["contrast"] = 20
+        now = EC._core(DS.get(src))
+        assert EH.same_edit(now, want), {k: (now.get(k), want.get(k)) for k in {*now, *want} if now.get(k) != want.get(k)}
+        assert LB.tags().get(src) == "590"
+        assert EF.differs(b.edits[0]["edit"], False, "9.9")[0] == ["settings of a newer Unveil (9.9)"]
+        # the edit before is in the photo's history, and Undo brings it back; a second time there is nothing to do
+        h = EH.read(src)
+        assert [s.what for s in h["steps"]] == ["Edit so far", "Edit from the phone"] and EH.same_edit(h["steps"][0], pc)
+        assert EF.give(b, [(b.edits[0], src)])["same"] == 1
+        back_, kept = EC.take_back(res["done"])
+        assert not kept and EH.same_edit(EC._core(DS.get(src)), pc)
+        # cleaning switched off on the phone: the PC says so, and it is still off when it comes back
+        phone.clean("Off")
+        phone.write_edits(str(back))
+        b = EF.read(back)
+        assert any("no cleaning" in w for w in EF.differs(b.edits[0]["edit"], False)[0])
+        s = EF.for_pc(b, b.edits[0], src)
+        assert s["kept"]["top"]["cleaning"] == "Off" and EF.cleaning_of(dict(s, params=dict(s["params"], nr_method="standard"))) == "Off"
+        phone.clean("Standard")
+        # the photo is open and gets an edit: one step to undo
+        EF.write(box, EF.from_pc([(src, "", dict(pc, params=dict(pc["params"], hue=-25)))]), "pc")
+        n = len(phone.history)
+        got = json.loads(phone.take_edits(str(box)))
+        assert got["file"]["mine"] and got["values"]["hue"] == -25 and len(phone.history) == n + 1
+        assert json.loads(phone.step(-1))["values"]["hue"] == 40
+        # an edit made on the phone that is replaced while its photo is closed can still be undone there
+        phone.close()
+        got = json.loads(phone.take_edits(str(box)))
+        assert got["file"]["replaced"] == 1
+        st = json.loads(phone.open(there))
+        assert st["values"]["hue"] == -25 and st["undo"] and json.loads(phone.step(-1))["values"]["hue"] == 40
+        # for another photo: it waits for that one, unless it is wanted here
+        other = _phone_raw(d / "4E2A0002.dng", 12)
+        json.loads(phone.open(other))
+        got = json.loads(phone.take_edits(str(box)))
+        assert "id" not in got and not got["file"]["mine"] and not phone._changed()
+        got = json.loads(phone.take_edits(str(box), True))
+        assert got["file"]["mine"] and got["values"]["hue"] == -25
+        # all of the phone's edits in one file; a photo without changes isn't in it
+        phone.close()
+        phone.open(_phone_raw(d / "4E2A0003.dng", 13))
+        phone.slide("hue", 10)
+        phone.reset()
+        phone.close()
+        assert json.loads(phone.write_edits(str(back), True))["count"] == 2
+        # the name alone isn't enough to be sure
+        same_name = d / "elsewhere" / "4E2A0002.dng"
+        same_name.parent.mkdir()
+        same_name.write_bytes(b"another photo")
+        b = EF.read(back)
+        e = next(x for x in b.edits if x["photo"]["name"] == "4E2A0002.dng")
+        assert EF.find_photos([e], [same_name]) == [(e, str(same_name), False)]
+        assert EF.find_photos([e], [same_name], lambda: [other]) == [(e, str(other), True)]
+    finally:
+        DS.forget(src)
+        LB.tags().set([src], "")
+        LB._FILTER_WB = None
+        (core.data_dir() / "filter_wb.json").unlink(missing_ok=True)
+        core.RAW_WB_CHOICES.pop(own_wb, None)
+
+
+@check("Edit files: damaged, changed and newer files are refused or left out, and can't write anywhere else")
+def _():
+    import zipfile
+    from unveil import edit_file as EF, smart_masks as SM
+    f = TMP / "bad.unveil"
+    good = {"photo": {"id": "a" * 32, "name": "a.cr3", "size": 5}, "edit": {"params": {"hue": 5}, "steps": []}, "when": ""}
+
+    def made(edits, kind=1, more=()):
+        with zipfile.ZipFile(f, "w") as z:
+            z.writestr("edits.json", json.dumps({"unveil_edits": kind, "version": "1.51.0", "from": "phone", "edits": edits}))
+            for name, data in more:
+                z.writestr(name, data)
+        return f
+
+    def refused(word):
+        try:
+            EF.read(f)
+        except ValueError as e:
+            assert word in str(e), e
+        else:
+            raise AssertionError(f"not refused: {word}")
+    f.write_bytes(b"hello")
+    refused("isn't an edit file")
+    with zipfile.ZipFile(f, "w") as z:
+        z.writestr("letter.txt", "hello")
+    refused("isn't an edit file")
+    made([good], 2)
+    refused("newer Unveil")
+    made([])
+    refused("no edit")
+    def bad(**k):
+        e = json.loads(json.dumps(good))
+        for a, v in k.items():
+            (e["photo"] if a in ("id", "name") else e["edit"]).update({a: v})
+        return e
+    wrong = [bad(id="../../../evil"), bad(params={"hue": "red"}), bad(params={"hue": float("nan")}), bad(params={"local": [{"shapes": [{}]}]}),
+             bad(params=None), bad(steps={}), bad(raw_wb_gains="1,2"), {"photo": {}}, 5]
+    data = SM.S.encode(np.ones((40, 60), np.float32))
+    name = hashlib.sha256(data).hexdigest()[:20]
+    made(wrong + [good], more=[(f"masks/{name}.png", data), (f"masks/{'b' * 20}.png", data), ("../out.png", data), ("masks/../../x.png", data)])
+    box = EF.read(f)
+    assert box.bad == len(wrong) and len(box.edits) == 1 and list(box.masks) == [name], (box.bad, list(box.masks))
+    # a file that couldn't be written completely leaves the old one
+    before, real = f.read_bytes(), zipfile.ZipFile.writestr
+    zipfile.ZipFile.writestr = lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))
+    try:
+        EF.write(f, [good], "pc")
+        raise AssertionError("no error")
+    except OSError:
+        pass
+    finally:
+        zipfile.ZipFile.writestr = real
+    assert f.read_bytes() == before and not f.with_name(f.name + ".tmp").exists()
+
+
+@check("Library and Develop: save an edit file, open one from the phone, questions, undo (needs Qt)")
+def _():
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        raise _Skip("PySide6 not installed here")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from unveil import core, develop_store as DS, edit_file as EF, library as LB
+    from unveil.app import MainWindow
+
+    def wait(cond, secs=30):
+        t = time.time()
+        while time.time() - t < secs:
+            app.processEvents()
+            if cond():
+                return
+            time.sleep(0.01)
+        raise AssertionError("timed out")
+    d = TMP / "editfileui"
+    d.mkdir()
+    files = [d / f"DSC_{1900 + i}.png" for i in range(3)]
+    for i, f in enumerate(files):
+        cv2.imwrite(str(f), cv2.cvtColor(scene(300, 200, 190 + i), cv2.COLOR_RGB2BGR))
+    box = d / "mine.unveil"
+    w = MainWindow()
+    lib, dv, work = w.library, w.develop, w.library.edit_files
+    asked, told, answers = [], [], []
+    FD, MB = QtWidgets.QFileDialog, QtWidgets.QMessageBox
+    real = FD.getSaveFileName, FD.getOpenFileName, MB.information
+    FD.getSaveFileName = staticmethod(lambda *a, **k: (asked.append(a[2]), (str(box)[:-7], ""))[1])
+    FD.getOpenFileName = staticmethod(lambda *a, **k: (str(box), ""))
+    MB.information = staticmethod(lambda _p, _t, text: told.append(text))
+    work._ask = lambda title, text, yes, no="": (asked.append(text), answers.pop(0))[1]
+    idle = lambda: not work.busy and not dv.loading
+    try:
+        w.show()
+        lib.open_folder(d)
+        wait(lambda: len(getattr(lib, "entries", [])) == 3)
+
+        def select(*names):
+            lib.grid.clearSelection()
+            for i in range(lib.grid.count()):
+                it = lib.grid.item(i)
+                it.setSelected(Path(lib._entry(it)["path"]) in names)
+        select(files[0])
+        work.save_selected()
+        assert not asked and not box.exists(), "nothing to save yet"
+        for i in (0, 1):
+            dv.load(files[i])
+            wait(lambda: not dv.loading and dv.src is not None and str(dv._settings_path) == str(files[i]))
+            dv._slider_moved("hue", 30 + i, False)
+            dv._commit_edit()
+        select(*files)
+        work.save_selected()
+        wait(idle)
+        assert asked[-1].endswith("Edits of 2 photos.unveil") and len(EF.read(box).edits) == 2
+        # as it would come back from the phone: both changed, and one of a photo that isn't here
+        edits = EF.read(box).edits
+        for e in edits:
+            e["edit"]["params"]["contrast"] = 15
+        gone = json.loads(json.dumps(edits[0]))
+        gone["photo"] = {"id": "c" * 32, "name": "DSC_7777.NEF", "size": 9}
+        EF.write(box, edits + [gone], "phone")
+        # the open photo isn't asked about: there it is a step to undo
+        answers[:] = [False]
+        w.tabs.setCurrentWidget(dv)
+        work.open()
+        wait(idle)
+        assert files[0].name in asked[-1] and files[1].name not in asked[-1], asked
+        assert dv.params["contrast"] == 15 and DS.get(files[1])["params"]["contrast"] == 15 and DS.get(files[0])["params"]["contrast"] == 0
+        assert "DSC_7777.NEF" in told[-1] and "1 photo got its edit" in told[-1], told
+        dv.undo()
+        assert dv.params["contrast"] == 0 and dv.params["hue"] == 31
+        dv.redo()
+        dv.flush_settings()
+        answers[:] = [True]
+        work.open()
+        wait(idle)
+        assert DS.get(files[0])["params"]["contrast"] == 15
+        assert lib.unpaste_btn.text() == "Undo edit file" and not lib.unpaste_btn.isHidden()
+        lib.undo_paste()
+        assert DS.get(files[0])["params"]["contrast"] == 0 and DS.get(files[0])["params"]["hue"] == 30
+        # made for another photo: only after asking
+        EF.write(box, [gone], "phone")
+        answers[:] = [None]
+        was = dv._snapshot()
+        work.open()
+        wait(idle)
+        assert "DSC_7777.NEF" in asked[-1] and DS.same(was, dv._snapshot())
+        gone["edit"]["params"]["hue"] = -40
+        gone["edit"]["params"]["sparkle"] = 1
+        gone["edit"]["filter"] = "590"
+        EF.write(box, [gone], "phone")
+        answers[:] = [True]
+        work.open()
+        wait(idle)
+        assert dv.params["hue"] == -40 and "newer Unveil" in told[-1], told[-1]
+        assert dv.filter_box.currentData() == "590" and LB.tags().get(files[1]) == "590"
+        # what has no use here stays with the edit, also when it is changed here, and goes out again
+        dv._slider_moved("hue", -41, False)
+        dv.flush_settings()
+        assert DS.get(files[1])["kept"] == {"params": {"sparkle": 1}}
+        work.save_open()
+        wait(idle)
+        assert EF.read(box).edits[0]["edit"]["params"]["sparkle"] == 1 and asked[-1].endswith("DSC_1901.unveil")
+        # another photo starts without it
+        dv.load(files[2])
+        wait(lambda: not dv.loading and str(dv._settings_path) == str(files[2]))
+        assert dv.kept is None
+        # no edit file
+        box.write_bytes(b"hello")
+        work.open(box)
+        wait(idle)
+        assert "isn't an edit file" in dv.toast.text.text().replace("This", "this"), dv.toast.text.text()
+    finally:
+        FD.getSaveFileName, FD.getOpenFileName, MB.information = (staticmethod(x) for x in real)
+        for f in files:
+            DS.forget(f)
+        LB.tags().set(files, "")
+        w.server.close()
+        w.deleteLater()
+        app.processEvents()
 
 
 @check("Android signing key: the locked key opens with its password only, and another key is refused")

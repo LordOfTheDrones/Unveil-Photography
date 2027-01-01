@@ -2,7 +2,6 @@
 save it. Nothing here is Android's own, so it runs and is tested on a computer too. One photo is open at
 a time, and the app calls from one background thread. Answers are JSON, pictures are JPEG bytes."""
 import copy
-import hashlib
 import json
 import os
 import pkgutil
@@ -35,7 +34,7 @@ import ir_retouch as R  # noqa: E402
 import ir_smart  # noqa: E402
 import ir_tone as T  # noqa: E402
 import numpy as np  # noqa: E402
-from unveil import batch as B, core, export_opts as EO, lenses as LN, library as LB, models, on_photo as OP, smart_masks as SM  # noqa: E402
+from unveil import batch as B, core, edit_file as EF, export_opts as EO, lenses as LN, library as LB, models, on_photo as OP, smart_masks as SM  # noqa: E402
 from unveil.recipe import ASPECTS, CAMERA, CURVE_NAMES, GRADE_ZONES, SWAPS, look_params  # noqa: E402
 
 PREVIEW, QUICK, THUMB, TILE = 1800, 900, 240, 2000     # long edges, in pixels
@@ -244,6 +243,7 @@ class Phone:
         self._unframe()
         self.edit, self.history, self.at, self.id = {}, [], 0, ""
         self._recipe, self._measured = None, {}
+        LB.filter_wb()                                         # the user's own white balances that came with edits
 
     # ---- how far a job is
     def report_to(self, listener):
@@ -268,8 +268,8 @@ class Phone:
         self.close()                   # two big photos at once would take twice the memory
         self._reached(0)
         path = Path(path)
-        self.id = hashlib.sha256(path.read_bytes()).hexdigest()[:32]
-        saved = self._saved()
+        self.id, self.size = EF.photo_id(path), path.stat().st_size
+        saved, before = self._saved()
         self.is_raw = H.is_raw(path)
         self.edit = saved or self._new_edit()
         self.name = name or path.name
@@ -286,8 +286,10 @@ class Phone:
                 saved, self.edit = None, self._new_edit()
                 self._load(path)
                 self._frame()
+            self._find_waiting()
         self.path = path
-        self.history, self.at = [copy.deepcopy(self.edit)], 0
+        self.history = [copy.deepcopy(e) for e in (before, self.edit) if e is not None]
+        self.at = len(self.history) - 1
         return self._state(took=w.result(), edited=saved is not None)
 
     def _new_edit(self, tag=""):
@@ -295,16 +297,20 @@ class Phone:
                 "raw_wb": LB.FILTERS[tag][1] or RAW_WB[0], "cleaning": "Standard"}
 
     def _saved(self):
-        """The edit of this photo from an earlier time; None if there is none that can be used."""
-        file = self.edits / f"{self.id}.json"
+        """(the edit of this photo from an earlier time, the one it had before an edit file replaced that);
+        None for what isn't there or can't be used."""
+        d = ir_files.read_json(self._file(self.id))
+        return self._usable(d), self._usable(d.get("before") or {})
+
+    def _usable(self, d):
+        """A stored edit as this version of the app works with it, or None."""
         try:
-            d = ir_files.read_json(file)
             if not isinstance(d.get("params"), dict):
                 return None
+            d = EF.incoming(EF.outgoing(d), EF.PHONE)          # what an older app had no use for is perhaps used now
             new = self._new_edit(d.get("filter") if d.get("filter") in LB.FILTERS else "")
-            d = {k: d.get(k, v) for k, v in new.items()}
-            d["params"] = C.merge_params(d["params"])
-            d["raw_wb"] = d["raw_wb"] if d["raw_wb"] in RAW_WB else RAW_WB[0]
+            d = {**{k: d.get(k, v) for k, v in new.items()}, **({"kept": d["kept"]} if d.get("kept") else {})}
+            d["raw_wb"] = d["raw_wb"] if d["raw_wb"] in core.RAW_WB_CHOICES else RAW_WB[0]
             d["cleaning"] = d["cleaning"] if d["cleaning"] in CLEANING else "Standard"
             _controls(d["params"])                   # (fails if it is damaged)
             C.build_steps(d["params"], d["steps"])
@@ -312,6 +318,20 @@ class Phone:
         except Exception as e:                       # noqa: BLE001  (a damaged edit must not keep a photo from opening)
             core.alog(f"Android: the edit of {self.id} can't be used: {e}", "warning")
             return None
+
+    def _find_waiting(self):
+        """An edit from the PC can have a sky or subject that nobody has looked for yet: find it, if its model is here."""
+        found = False
+        for s in SM.waiting(self.edit["params"]):
+            need = SM.NEEDS.get(s.get("kind"))
+            if need and SM.PACK.works_here and not SM.PACK.missing_bytes(need):
+                try:
+                    s.update(self._find(s["kind"], box=s.get("box"), points=s.get("points") or [])[0], invert=bool(s.get("invert")))
+                    found = True
+                except Exception as e:               # noqa: BLE001  (the mask says that it is lost)
+                    core.alog(f"Android: a mask can't be found: {e}", "warning")
+        if found:
+            self._recipe = None
 
     def _wanted(self):
         e = self.edit
@@ -768,8 +788,83 @@ class Phone:
         return self._state(reloaded=again, took=w.result() if again else None, **more)
 
     def _store(self):
-        ir_files.write_json(self.edits / f"{self.id}.json",
-                            dict(self.edit, name=self.name, when=time.strftime("%Y-%m-%d %H:%M:%S"), version=core.VERSION))
+        ir_files.write_json(self._file(self.id), dict(self.edit, name=self.name, size=self.size, version=core.VERSION,
+                                                      when=time.strftime("%Y-%m-%d %H:%M:%S")))
+
+    def _file(self, photo):
+        return self.edits / f"{photo}.json"
+
+    # ---- edit files, to and from the PC (unveil/edit_file.py)
+    def write_edits(self, out, everything=False):
+        """Put the edit of the open photo, or those of all photos, in a file. Says for how many."""
+        edits = []
+        for f in sorted(self.edits.glob("*.json")) if everything else []:
+            d = ir_files.read_json(f)
+            e = self._usable(d)
+            if e is not None and EF._ID.fullmatch(f.stem):
+                new = self._new_edit(e["filter"])
+                if any(e.get(k) != new.get(k) for k in {*e, *new} - {"params"}) or \
+                        dict(e["params"], spots_ref=None) != C.merge_params(new["params"]):
+                    edits.append(dict(photo=dict(id=f.stem, name=d.get("name") or "photo", size=d.get("size")),
+                                      edit=EF.outgoing(e), when=d.get("when", "")))
+        if not everything:
+            edits = [dict(photo=dict(id=self.id, name=self.name, size=self.size), edit=EF.outgoing(self.edit),
+                          when=time.strftime("%Y-%m-%d %H:%M:%S"))]
+        if edits:
+            EF.write(out, edits, "phone")
+        return json.dumps(dict(count=len(edits), name=edits[0]["photo"]["name"] if edits else ""))
+
+    def _here(self, box, edit):
+        """An edit of a file as the app works with it, with its masks in place."""
+        box.keep_masks(edit)
+        e = self._usable(dict(edit, raw_wb=EF.own_white_balance(edit) or RAW_WB[0]))
+        if e is None:
+            raise ValueError("the edit can't be used")
+        return e
+
+    def take_edits(self, path, anyway=False):
+        """Take the edits of a file. That of the open photo is used at once, and can be undone; the others wait
+        until their photo is opened. anyway: give the open photo the file's one edit, though it was made for another."""
+        box = EF.read(path)
+        mine = next((e for e in box.edits if e["photo"]["id"] == self.id), box.edits[0] if anyway else None) if self.path else None
+        taken, replaced, cant, fixed = [], 0, [], []
+        for e in box.edits:
+            photo = self.id if e is mine else e["photo"]["id"]
+            raw = self.is_raw if e is mine else H.is_raw(Path(e["photo"]["name"]))
+            new = self._here(box, e["edit"])
+            a, b = EF.differs(e["edit"], True, box.version, raw)
+            cant += a
+            fixed += b
+            taken.append(photo)
+            if e is mine:
+                self._use(new)
+                continue
+            old = ir_files.read_json(self._file(photo))
+            had = self._usable(old)
+            if had == new:
+                continue
+            replaced += had is not None
+            ir_files.write_json(self._file(photo), dict(
+                new, name=e["photo"]["name"], size=e["photo"]["size"], when=e["when"], version=core.VERSION,
+                **({"before": {k: v for k, v in old.items() if k != "before"}} if had else {})))
+        told = dict(count=len(taken), photos=taken, name=box.edits[0]["photo"]["name"], replaced=replaced, mine=mine is not None,
+                    cant=EF.in_words(cant), fixed=EF.in_words(fixed), bad=box.bad)
+        return json.dumps(dict(json.loads(self._done()), file=told)) if mine else json.dumps(dict(file=told))
+
+    def _use(self, new):
+        """Give the open photo another edit; the one it has stays if that doesn't work."""
+        old, self.edit = self.edit, new
+        try:
+            self._recipe, self.mask_shown = None, None
+            self._load(self.path)
+            self._frame()
+            self._find_waiting()
+            self._steps()
+        except Exception as e:                       # noqa: BLE001
+            self.edit, self._recipe = old, None
+            self._load(self.path)
+            self._frame()
+            raise ValueError("this edit can't be used on this photo") from e
 
     def slide(self, key, value, done=True):
         if key in FRAME:
@@ -798,6 +893,7 @@ class Phone:
     def use_look(self, name):
         e = self.edit
         e["look"] = name
+        (e.get("kept") or {}).get("top", {}).pop("action_label", None)                 # the PC's Photoshop action goes with the old look
         e["params"], e["steps"] = look_params(ALL_LOOKS[name], e["params"])
         ndvi = any(s.get("op") == "ndvi" for s in e["steps"])
         e["params"]["gamut"] = "clip" if ndvi else LB.gamut_for(e["filter"])       # NDVI is measured from the plain colours

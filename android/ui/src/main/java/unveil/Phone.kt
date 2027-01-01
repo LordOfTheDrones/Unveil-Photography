@@ -161,6 +161,36 @@ class Edit(json: String) {
     val underLooks = listOf(id, view, values["temp"], values["tint"], values["exposure"], look.takeIf { "NDVI" in it })
 }
 
+/** What an edit file held, and what came of it (take_edits in unveil_phone.py). */
+class Taken(j: JSONObject) {
+    val count = j.getInt("count")
+    val photos = j.getJSONArray("photos").strings()
+    val name: String = j.getString("name")
+    val mine = j.getBoolean("mine")                          // the open photo got its edit
+    private val replaced = j.getInt("replaced")
+    private val cant: String = j.getString("cant")
+    private val fixed: String = j.getString("fixed")
+    private val bad = j.getInt("bad")
+
+    /** There is more to say than what happened. */
+    val matters = cant.isNotEmpty() || fixed.isNotEmpty() || bad > 0
+
+    val happened: String = if (mine) "The photo has the edit from the file. Undo brings back the one before." + when (count) {
+        1 -> ""
+        2 -> " One more edit waits for its photo."
+        else -> " ${count - 1} more edits wait for their photos."
+    } else if (count == 1) "The edit of $name is in the app: open the photo to see it." +
+        (if (replaced > 0) " Undo there brings back the edit it had." else "")
+    else "The edits of $count photos are in the app: open a photo to see its edit." +
+        (if (replaced > 0) " $replaced of them had another edit here: Undo brings it back." else "")
+
+    val text = listOfNotNull(happened,
+        "The phone can't do this yet, so it looks different here: $cant. It is kept, and goes back to the PC with the edit."
+            .takeIf { cant.isNotEmpty() },
+        "This shows, but can only be changed on the PC: $fixed.".takeIf { fixed.isNotEmpty() },
+        "$bad of the edits in the file ${if (bad == 1) "is" else "are"} damaged and left out.".takeIf { bad > 0 }).joinToString("\n\n")
+}
+
 fun took(j: JSONObject): String =
     String.format(java.util.Locale.UK, "%.1f s, %,d MB memory", j.getDouble("seconds"), j.getInt("memory"))
 

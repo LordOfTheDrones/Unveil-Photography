@@ -23,6 +23,20 @@ Setting up on a computer (Windows 10/11)
 Setting up on Linux (Fedora, also Debian/Ubuntu)
   In a terminal in this folder:  bash install.sh   (see README-Linux.md)
 
+New in 1.51
+  Take your edits from the phone to the PC, and back
+  - Save edit file puts the edit of a photo in a small file that ends in .unveil, with its masks. On the PC the button is in
+    Develop, under the panel, and in the Library for all selected photos. In the phone app it is in the menu with the
+    three dots, and Save all edits is on the start screen. The app saves in Download/Unveil and offers to share the file.
+  - Get the file to the other side by cable, mail or a cloud folder. Open edit file gives the photos their edits. You can
+    also drop the file on Unveil's window, or tap it on the phone.
+  - The photos themselves aren't in the file: each side needs its own copy. Unveil knows a photo by what is in it, so
+    its name and folder don't matter.
+  - Unveil asks before an edit you made on the PC is replaced, and you can undo it. In the app, Undo brings it back too.
+  - The phone can't do everything the PC can, such as Darktable's RAW development, lens correction, flat fields and HDR.
+    The app says what looks different. Those settings stay with the edit and are still there when it comes back.
+  - An edit file from a newer Unveil works too: what this one doesn't know is kept and said.
+
 New in 1.48
   Masks that separate the whole photo (Develop > Masks)
   - "Find all parts of the photo" makes a mask each for clear sky, clouds, plants, ground, walls,

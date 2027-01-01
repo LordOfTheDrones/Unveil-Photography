@@ -147,7 +147,10 @@ One pass over what feels slow in the whole program, measured on Windows before a
   - Built in the folder `android`, made and tested by GitHub on an emulator. On a Pixel 9 Pro XL a 24-megapixel CR3 opens and is cleaned in 3.8 s, so cleaning can stay in the app.
 - [x] The first proper app: open, clean, looks, white balance, channel swaps, light and colour sliders, undo, save as JPEG (1.28, L)
   - Edits are kept for each photo in the app, and photos opened before are on the start screen.
-- [ ] Edits that move between the phone and the PC, both ways (M)
+- [x] Edits that move between the phone and the PC, both ways (1.51, M)
+  - By file (`.unveil`), for one or many photos. What one side can't do is said, and kept for the way back.
+- [ ] Edits by themselves over the home network, without handling a file (L)
+- [ ] The photo's saved versions in an edit file too; now only the edit it has (S)
 - [x] Crop, straighten and tilt, curves, colour grading, effects and detail (1.30, M)
 - [x] Masks (brush, gradient, ellipse, range) and retouching (1.30, L)
 - [x] Smart masks: sky, subject, background and objects (1.31, M)
