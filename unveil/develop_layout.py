@@ -173,7 +173,13 @@ class LayoutPart:
                           self.paste_btn, self.part_btn,
                           button("To more photos...", self.paste_more,
                                  "Give photos selected in the Library this edit, or parts of it, without saving them "
-                                 "as new files; with none selected, the Library opens so you can pick them")))
+                                 "as new files; with none selected, the Library opens so you can pick them"),
+                          button("Save edit file...", lambda: self.main.library.edit_files.save_open(),
+                                 "Save this photo's edit in a file, to open in Unveil on your phone or another computer. "
+                                 "The photo isn't in it"),
+                          button("Open edit file...", lambda: self.main.library.edit_files.open(),
+                                 "Use an edit from your phone or another computer. This photo and those in the Library's "
+                                 "folder are recognised by what is in them")))
         sl.addWidget(foot)
         rl.addWidget(side, 1)
         self.strip = ToolStrip(TOOLS)

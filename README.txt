@@ -28,13 +28,13 @@ New in 1.52
   - Twelve RAW photos that took 44 seconds now take 25, and 20 instead of 31 when no hotspot has to be taken
     out (4 cores, Linux). Saving TIFFs, taking out a hotspot and finding hot pixels are what got quicker.
   - Run Install_Unveil.bat once more (install.sh on Linux) for the quicker saving: it adds a small library.
-    Without it everything works, and TIFFs are saved as quickly as before. Cleaned TIFFs are about 3% bigger than in 1.47.
+    Without it everything works, and TIFFs are saved as quickly as before. Cleaned TIFFs are about 3% bigger than in 1.51.
   - Noise reduction no longer takes twigs, grass and other fine detail for noise in photos with little noise,
     so cleaned photos look crisper. The noisier a photo is, the closer it stays to how it was done before.
   - Photos you cleaned before keep their look. Clean them again if you want the difference. Edits in Develop
     look the same as before.
 
-New in 1.47
+New in 1.51.1
   Clean: Stop works at once, a log with pictures, and no sleep while it works
   - Stop ends the photos in progress straight away. Before, it could go on for as long as two whole
     rounds of photos, and those were saved without being counted. Now each photo is either finished,
@@ -48,6 +48,20 @@ New in 1.47
     the photos are done. It is on to begin with. On Windows the screen may still go dark; on Linux it
     stays on. While a folder is watched it only counts when a photo is being cleaned.
   - The diagnostics log ends with how many photos were done and whether it was stopped.
+
+New in 1.51
+  Take your edits from the phone to the PC, and back
+  - Save edit file puts the edit of a photo in a small file that ends in .unveil, with its masks. On the PC the button is in
+    Develop, under the panel, and in the Library for all selected photos. In the phone app it is in the menu with the
+    three dots, and Save all edits is on the start screen. The app saves in Download/Unveil and offers to share the file.
+  - Get the file to the other side by cable, mail or a cloud folder. Open edit file gives the photos their edits. You can
+    also drop the file on Unveil's window, or tap it on the phone.
+  - The photos themselves aren't in the file: each side needs its own copy. Unveil knows a photo by what is in it, so
+    its name and folder don't matter.
+  - Unveil asks before an edit you made on the PC is replaced, and you can undo it. In the app, Undo brings it back too.
+  - The phone can't do everything the PC can, such as Darktable's RAW development, lens correction, flat fields and HDR.
+    The app says what looks different. Those settings stay with the edit and are still there when it comes back.
+  - An edit file from a newer Unveil works too: what this one doesn't know is kept and said.
 
 New in 1.46
   Clean takes the hotspot out of dark parts too

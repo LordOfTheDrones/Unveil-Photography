@@ -60,7 +60,11 @@ S.read = _read
 def keep(m):
     """Save a finished mask; its name. The same mask is only kept once."""
     data = S.encode(m)
-    name = hashlib.sha256(data).hexdigest()[:20]
+    return take(hashlib.sha256(data).hexdigest()[:20], data)
+
+
+def take(name, data):
+    """Keep a finished mask that is a PNG already, such as one from an edit file."""
     f = folder() / f"{name}.png"
     if not f.exists():
         tmp = f.with_suffix(".tmp")

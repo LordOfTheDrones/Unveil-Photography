@@ -33,7 +33,7 @@ class Ask(val kind: String, val bytes: Long)
 class Area(val left: Float, val top: Float, val right: Float, val bottom: Float, val picture: Bitmap)
 
 /** A short message at the bottom, with a photo that can be shared if there is one. */
-class Note(val text: String, val share: Uri? = null)
+class Note(val text: String, val share: Uri? = null, val type: String = "image/jpeg")
 
 class SaveOptions(val longEdge: Int, val quality: Int, val place: Boolean)
 
@@ -72,6 +72,8 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
     var newObject by mutableStateOf(false); private set      // the object being picked gets a mask of its own
     var leaveOut by mutableStateOf(false)                    // the next tap is not part of the object
     var ask by mutableStateOf<Ask?>(null)
+    var letter by mutableStateOf<String?>(null)              // about an edit file, longer than a note
+    var other by mutableStateOf<Pair<Uri, String>?>(null)    // an edit file for another photo than the open one, and its name
     var stoppable by mutableStateOf(false); private set      // the job that is going on can be cancelled
     var downloaded by mutableStateOf(0L); private set        // bytes of the models that were downloaded
     var shaping by mutableStateOf<Shape?>(null); private set // a shape under a finger
@@ -182,6 +184,46 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
         }
     }
 
+    /** Open a file that can be a photo or have edits in it. */
+    fun openFile(from: Uri) {
+        val mine = opening
+        job("Opening") {
+            if (photos.holdsEdits(from)) takeEdits(from, false, mine) else ui { open(from) }
+        }
+    }
+
+    /** Give the open photo the edit of a file that was made for another photo. */
+    fun takeAnyway(from: Uri) {
+        val mine = opening
+        job("Opening") { takeEdits(from, true, mine) }
+    }
+
+    /** Take the edits of a file (on the worker's thread). */
+    private fun takeEdits(from: Uri, anyway: Boolean, mine: Int) {
+        val copy = photos.copyEdits(from)
+        try {
+            val answer = engine.call("take_edits", copy.path, anyway) as String
+            val got = Taken(JSONObject(answer).getJSONObject("file"))
+            if (got.mine) arrive(Edit(answer), mine) {
+                edit = it                                    // its masks and spots are others than those that were chosen
+                spot = -1
+                mask = -1
+                maskSeen = -1
+                showMask = false
+                if (tab == Tab.MASKS && it.masks.isNotEmpty()) chooseMask(0)
+            }
+            ui {
+                val again = if (edit == null && got.count == 1) recent.find { it.id == got.photos[0] } else null
+                if (!got.mine && got.count == 1 && edit != null && mine == opening) other = from to got.name
+                else if (got.matters) letter = got.text
+                else if (again == null) note = Note(got.happened)
+                if (again != null) open(Uri.parse(again.uri))
+            }
+        } finally {
+            copy.delete()
+        }
+    }
+
     private fun remember(kept: Boolean = recent.any { it.id == edit?.id }) {
         val e = edit ?: return
         val from = uri ?: return
@@ -240,24 +282,26 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
 
     private fun change(words: String?, method: String, vararg args: Any, then: (Edit) -> Unit = {}) {
         val mine = opening
-        job(words) {
-            val e = Edit(engine.call(method, *args) as String)
-            // another frame or another photo underneath: its pictures come with it, or it would be shown out of shape
-            val new = if (e.view != seen) bitmap(engine.call("preview", false)) to bitmap(engine.call("original")) else null
-            seen = e.view
-            ui {
-                if (mine != opening) return@ui
-                e.took?.let { results.add("Read again (cleaning: ${e.cleaning}): $it") }
-                if (e.said.isNotEmpty()) note = Note(e.said)
-                val same = edit?.let { it.framing == e.framing && it.width == e.width && it.height == e.height } == true
-                then(e)
-                new?.let { picture = it.first; original = it.second }
-                take(e, pictures = new == null)
-                if (new != null) {
-                    if (!same || !detailed) area = null
-                    showArea()
-                    remember()
-                }
+        job(words) { arrive(Edit(engine.call(method, *args) as String), mine, then) }
+    }
+
+    /** The open photo has changed (on the worker's thread). mine: `opening` when that was asked for. */
+    private fun arrive(e: Edit, mine: Int, then: (Edit) -> Unit = {}) {
+        // another frame or another photo underneath: its pictures come with it, or it would be shown out of shape
+        val new = if (e.view != seen) bitmap(engine.call("preview", false)) to bitmap(engine.call("original")) else null
+        seen = e.view
+        ui {
+            if (mine != opening) return@ui
+            e.took?.let { results.add("Read again (cleaning: ${e.cleaning}): $it") }
+            if (e.said.isNotEmpty()) note = Note(e.said)
+            val same = edit?.let { it.framing == e.framing && it.width == e.width && it.height == e.height } == true
+            then(e)
+            new?.let { picture = it.first; original = it.second }
+            take(e, pictures = new == null)
+            if (new != null) {
+                if (!same || !detailed) area = null
+                showArea()
+                remember()
             }
         }
     }
@@ -587,6 +631,25 @@ class Model(private val context: Context, private val makeEngine: () -> Phone) {
                 ui {
                     results.add("Save (${took.getInt("width")} x ${took.getInt("height")}): ${took(took)}")
                     note = Note("Saved in Pictures/Unveil", at)
+                }
+            } finally {
+                out.delete()
+            }
+        }
+    }
+
+    /** The edit of the open photo, or those of all photos, as a file for the PC. */
+    fun saveEdits(everything: Boolean) {
+        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.UK).format(java.util.Date())
+        val name = if (everything) "Edits $day" else edit?.name?.substringBeforeLast('.') ?: return
+        job("Saving the edit file") {
+            val out = File(context.cacheDir, "saved.unveil")
+            try {
+                val n = JSONObject(engine.call("write_edits", out.path, everything) as String).getInt("count")
+                if (n == 0) ui { note = Note("No photo has an edit yet") }
+                else {
+                    val at = photos.publishEdits(out, "$name.unveil")
+                    ui { note = Note("Saved $name.unveil in Download/Unveil. Open it in Unveil on the PC.", at, Photos.EDITS) }
                 }
             } finally {
                 out.delete()

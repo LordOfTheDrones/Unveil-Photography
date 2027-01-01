@@ -65,9 +65,9 @@ Needs: test shots of an evenly lit target, three each at f/4, f/8, f/11, f/16 an
 - [x] Batch rename (M)
 - [x] Keywords that other programs saved inside a JPEG or in `DSC_0001.xmp`, and keywords in exported files (S-M)
 - [x] Keywords inside CR3 and HEIC files, and star ratings that other programs saved inside a photo or in `DSC_0001.xmp` (S)
-- [x] Clean: Stop works at once, and only finished photos are saved and counted. (S, asked for by Nemo, 1.47)
-- [x] Clean: a log with pictures that shows what is being cleaned, how far it is and what was done to each photo. (M, asked for by Nemo, 1.47)
-- [x] Clean: a choice to keep the computer awake while it works. (S, asked for by Nemo, 1.47)
+- [x] Clean: Stop works at once, and only finished photos are saved and counted. (S, asked for by Nemo, 1.51.1)
+- [x] Clean: a log with pictures that shows what is being cleaned, how far it is and what was done to each photo. (M, asked for by Nemo, 1.51.1)
+- [x] Clean: a choice to keep the computer awake while it works. (S, asked for by Nemo, 1.51.1)
 - [x] Clean: fine detail stays in photos with little noise. (S, asked for by Nemo, 1.52)
 - [ ] Open HEIC and HIF photos: Unveil reads their keywords and stars, but can't show or develop them yet (M)
 - [x] Export: colour space, sharpening, watermark and metadata choices (M)
@@ -155,7 +155,10 @@ One pass over what feels slow in the whole program, measured on Windows before a
   - Built in the folder `android`, made and tested by GitHub on an emulator. On a Pixel 9 Pro XL a 24-megapixel CR3 opens and is cleaned in 3.8 s, so cleaning can stay in the app.
 - [x] The first proper app: open, clean, looks, white balance, channel swaps, light and colour sliders, undo, save as JPEG (1.28, L)
   - Edits are kept for each photo in the app, and photos opened before are on the start screen.
-- [ ] Edits that move between the phone and the PC, both ways (M)
+- [x] Edits that move between the phone and the PC, both ways (1.51, M)
+  - By file (`.unveil`), for one or many photos. What one side can't do is said, and kept for the way back.
+- [ ] Edits by themselves over the home network, without handling a file (L)
+- [ ] The photo's saved versions in an edit file too; now only the edit it has (S)
 - [x] Crop, straighten and tilt, curves, colour grading, effects and detail (1.30, M)
 - [x] Masks (brush, gradient, ellipse, range) and retouching (1.30, L)
 - [x] Smart masks: sky, subject, background and objects (1.31, M)

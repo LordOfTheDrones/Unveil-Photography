@@ -40,6 +40,7 @@ from .core import F, H
 from ir_files import plain_reason
 from .culling import LookPage
 from .date_list import DateList
+from .edit_file_window import EditFiles, Given
 from .filmstrip import norm
 from .keyword_panel import KeywordPanel
 from .lens_filter_bar import LensFilterBar
@@ -106,7 +107,8 @@ class LibraryTab(QtWidgets.QWidget):
         self._place_undo = []           # the places photos had before the last changes, for Undo on the map
         self.people = PeopleWork(self)  # looking for faces
         self.people.done.connect(self._people_done)
-        self._pastes = []               # what the last pastes changed, for Undo paste
+        self._pastes = []               # what the last pastes and edit files changed, for Undo paste
+        self.edit_files = EditFiles(self)
         self.large = ThumbCache()       # the thumbnails when they are larger than usual, as pixmaps
         kept = core.load_state().get("library_look")
         self.look = {k: kept[k] if isinstance(kept, dict) and type(kept.get(k)) is type(v) else v for k, v in LOOK.items()}
@@ -297,6 +299,12 @@ class LibraryTab(QtWidgets.QWidget):
         self.unpaste_btn.hide()
         s.row(even(2, button("Copy edit", self.copy_edit,
                              "Copy the Develop settings of the photo you clicked last ({library.copy})"), self.paste_btn,
+                   button("Save edit file...", self.edit_files.save_selected,
+                          "Save the edits of the selected photos in a file, to open in Unveil on your phone or another "
+                          "computer. The photos aren't in it"),
+                   button("Open edit file...", lambda: self.edit_files.open(),
+                          "Give photos the edits of a file from your phone or another computer. Photos are found by what "
+                          "is in them, in the open folder and where you edited before"),
                    (self.unpaste_btn, 2)))
         self.album_btn = button("Add to album...", self.album_menu,
                                 "Put the selected photos in an album. They stay in their folders ({library.album})")
@@ -486,6 +494,8 @@ class LibraryTab(QtWidgets.QWidget):
             out.append((f"Copying {self.importing} photos from the memory card (Library tab)", True))
         if self.pasting:
             out.append((f"Pasting an edit onto {self.pasting} photos (Library tab)", True))
+        if self.edit_files.busy:
+            out.append((f"{self.edit_files.busy} (Library tab)", True))
         if self.renaming:
             out.append((f"Renaming {self.renaming} photos (Library tab)", True))
         if self.keywording:
@@ -1423,6 +1433,7 @@ class LibraryTab(QtWidgets.QWidget):
         menu.addAction("Copy edit", self.copy_edit)
         a = menu.addAction(f"Paste edit onto {n} photos..." if n > 1 else "Paste edit...", self.paste_edit)
         a.setEnabled(bool(self.main.develop._clip_settings))
+        menu.addAction("Save edit file...", self.edit_files.save_selected)
         self._menu = menu                                      # kept for the self-test
         menu.popup(self.grid.viewport().mapToGlobal(pos))
 
@@ -1894,7 +1905,7 @@ class LibraryTab(QtWidgets.QWidget):
                 d["path"] = new(d["path"])
         self._exif = {moved.get(p, p): v for p, v in self._exif.items()}
         self._sigs.clear()
-        self._pastes = [{moved.get(p, p): v for p, v in done.items()} for done in self._pastes]
+        self._pastes = [type(done)({moved.get(p, p): v for p, v in done.items()}) for done in self._pastes]
         self._place_undo = [([[new(f) for f in files] for files in photos], {moved.get(f, f): p for f, p in before.items()})
                             for photos, before in self._place_undo]
         for tab in (self.main.clean, self.main.review, self.main.develop, self.main.combine,
@@ -2407,14 +2418,18 @@ class LibraryTab(QtWidgets.QWidget):
         self.batch_lbl.setText(text)
         self.status.emit(text)
         if done:
-            self._pastes.append(done)
-            del self._pastes[:-10]
-            self._edits_changed({p: after for p, (_b, after) in done.items()})
+            self.pasted(done)
+
+    def pasted(self, done):
+        """These photos have another edit, {photo: (before, after)}: show it, and offer to undo it."""
+        self._pastes.append(done)
+        del self._pastes[:-10]
+        self._edits_changed({p: after for p, (_b, after) in done.items()})
         self._show_unpaste()
 
     def undo_paste(self):
         from . import edit_copy as EC
-        if not self._pastes or self.pasting:
+        if not self._pastes or self.pasting or self.edit_files.busy:
             return
         self.main.develop.flush_settings()
         back, kept = EC.take_back(self._pastes.pop())
@@ -2429,6 +2444,8 @@ class LibraryTab(QtWidgets.QWidget):
 
     def _show_unpaste(self):
         self.unpaste_btn.setVisible(bool(self._pastes))
+        if self._pastes:
+            self.unpaste_btn.setText("Undo edit file" if isinstance(self._pastes[-1], Given) else "Undo paste")
 
     def _edits_changed(self, now):
         """These photos ({path: edit or None}) have another edit: Develop, the marks and thumbnails follow."""
