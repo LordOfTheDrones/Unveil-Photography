@@ -52,7 +52,7 @@ Unveil is free software under the GNU General Public License v3.0; see [LICENSE]
 - Lens and noise profiles come from a local Darktable install (lensfun, noiseprofiles.json), when present.
 - `unveil/world.npz`: coasts, lakes, borders and towns from [Natural Earth](https://www.naturalearthdata.com), public domain.
 - The detailed map, off until turned on, is loaded from [OpenStreetMap](https://www.openstreetmap.org/copyright), © OpenStreetMap contributors, available under the Open Database License.
-- The Python libraries in [requirements.txt](requirements.txt) are installed separately, each under its own licence.
+- The Python libraries in [requirements.txt](requirements.txt) are installed separately, each under its own licence. So is [isal](https://github.com/pycompression/python-isal) (PSF licence, with Intel's ISA-L, BSD licence), which makes saving TIFFs quicker and is optional.
 
 ## Credits
 
